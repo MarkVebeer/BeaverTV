@@ -1,0 +1,8 @@
+[package]
+name = "tv-input"
+version = "0.1.0"
+edition = "2024"
+description = "Remote and controller input shared by every screen"
+publish = false
+
+[dependencies]
