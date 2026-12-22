@@ -167,15 +167,33 @@ local function position()
     return seek_target or mp.get_property_number("time-pos", 0)
 end
 
+-- Several presses are one jump: each jump asks YouTube for new data, so one
+-- per press would make holding the button slow. "keyframes" lands a few
+-- seconds off at most, and starts at once.
+local seek_timer = mp.add_timeout(0.2, function()
+    local now = mp.get_property_number("time-pos")
+    if seek_target and now then
+        mp.commandv("seek", seek_target - now, "relative+keyframes")
+    end
+end, true)
 local function seek(secs)
     local dur = mp.get_property_number("duration", 0)
-    if dur > 0 then
-        seek_target = math.max(0, math.min(dur, position() + secs))
+    if dur <= 0 then
+        mp.commandv("seek", secs, "relative+keyframes")
+        return
     end
-    mp.commandv("seek", secs, "relative")
+    seek_target = math.max(0, math.min(dur, position() + secs))
+    seek_timer:kill()
+    seek_timer:resume()
 end
-mp.register_event("playback-restart", function() seek_target = nil end)
-mp.register_event("start-file", function() seek_target = nil end)
+-- The jump before may arrive while the next one is still being pressed.
+mp.register_event("playback-restart", function()
+    if not seek_timer:is_enabled() then seek_target = nil end
+end)
+mp.register_event("start-file", function()
+    seek_timer:kill()
+    seek_target = nil
+end)
 
 local open_menu -- defined below (the buttons table refers to it)
 local open_comments -- likewise
