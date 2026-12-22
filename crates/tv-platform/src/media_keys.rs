@@ -1,10 +1,11 @@
 //! The media buttons of remotes: Play/Pause, Stop, Fast Forward and Rewind.
 //!
 //! The window library does not report these keys, so this looks at the
-//! window's messages before it does. Depending on the remote, Windows sends
-//! them as keys or as "app commands".
+//! window's messages before it does. Windows sends an "app command" for
+//! them, and for most remotes a key message as well.
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::SystemServices::{
     APPCOMMAND_MEDIA_FAST_FORWARD, APPCOMMAND_MEDIA_PAUSE, APPCOMMAND_MEDIA_PLAY,
@@ -12,7 +13,7 @@ use windows_sys::Win32::System::SystemServices::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_MEDIA_PLAY_PAUSE, VK_MEDIA_STOP};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows_sys::Win32::UI::WindowsAndMessaging::{WM_APPCOMMAND, WM_KEYDOWN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_APPCOMMAND, WM_KEYDOWN, WM_KEYUP};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKey {
@@ -26,8 +27,47 @@ pub enum MediaKey {
 
 type Callback = Box<dyn FnMut(MediaKey) -> bool>;
 
+struct Watch {
+    callback: Callback,
+    presses: Presses,
+}
+
 thread_local! {
-    static CALLBACK: RefCell<Option<Callback>> = const { RefCell::new(None) };
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+}
+
+/// The two messages of one press come less than a millisecond apart.
+const SAME_PRESS: Duration = Duration::from_millis(100);
+/// A held key repeats sooner than this. It also ends a hold whose release
+/// went to another window.
+const HELD: Duration = Duration::from_millis(1200);
+
+/// Finds the presses among the messages.
+#[derive(Default)]
+struct Presses {
+    /// The last message, until its partner has come.
+    single: Option<(u32, MediaKey, Instant)>,
+    /// The last message of the key that is down.
+    held: Option<(MediaKey, Instant)>,
+}
+
+impl Presses {
+    /// Whether this message starts a new press.
+    fn starts(&mut self, message: u32, key: MediaKey, now: Instant) -> bool {
+        let repeat = self.held.is_some_and(|(k, at)| k == key && now - at < HELD);
+        let partner = self
+            .single
+            .is_some_and(|(m, k, at)| m != message && k == key && now - at < SAME_PRESS);
+        if repeat || message == WM_KEYDOWN {
+            self.held = Some((key, now));
+        }
+        self.single = (!partner).then_some((message, key, now));
+        !repeat && !partner
+    }
+
+    fn release(&mut self) {
+        self.held = None;
+    }
 }
 
 /// Call `callback` for every press that reaches the window, on the window's
@@ -36,7 +76,10 @@ thread_local! {
 ///
 /// Call this once, on the thread that made the window.
 pub fn watch(window: isize, callback: impl FnMut(MediaKey) -> bool + 'static) {
-    CALLBACK.set(Some(Box::new(callback)));
+    WATCH.set(Some(Watch {
+        callback: Box::new(callback),
+        presses: Presses::default(),
+    }));
     // SAFETY: the function has the signature Windows asks for and lives as
     // long as the program. A bad window handle only makes the call fail.
     if unsafe { SetWindowSubclass(window as HWND, Some(messages), 1, 0) } == 0 {
@@ -71,16 +114,20 @@ unsafe extern "system" fn messages(
     _data: usize,
 ) -> LRESULT {
     if let Some(key) = media_key(message, wparam, lparam) {
-        // Bit 30 of a key message: the key was already down.
-        let repeated = message == WM_KEYDOWN && lparam & (1 << 30) != 0;
-        let used = CALLBACK.with(|c| match c.try_borrow_mut() {
-            Ok(mut callback) => callback.as_mut().is_some_and(|c| repeated || c(key)),
-            Err(_) => false,
+        let used = WATCH.with(|w| match w.try_borrow_mut().as_deref_mut() {
+            Ok(Some(w)) => !w.presses.starts(message, key, Instant::now()) || (w.callback)(key),
+            _ => false,
         });
         if used {
             // "Handled" is 1 for an app command and 0 for a key.
             return LRESULT::from(message == WM_APPCOMMAND);
         }
+    } else if message == WM_KEYUP {
+        WATCH.with(|w| {
+            if let Ok(Some(w)) = w.try_borrow_mut().as_deref_mut() {
+                w.presses.release();
+            }
+        });
     }
     // SAFETY: passes on exactly what Windows gave us.
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
@@ -89,6 +136,55 @@ unsafe extern "system" fn messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_counts_once() {
+        let start = Instant::now();
+        let mut presses = Presses::default();
+        let mut starts = |message, ms| {
+            presses.starts(
+                message,
+                MediaKey::PlayPause,
+                start + Duration::from_millis(ms),
+            )
+        };
+        // Measured on Windows 11: the app command, then the key.
+        assert!(starts(WM_APPCOMMAND, 0));
+        assert!(!starts(WM_KEYDOWN, 1));
+        // Held down, both repeat.
+        for ms in [500, 533, 566] {
+            assert!(!starts(WM_APPCOMMAND, ms));
+            assert!(!starts(WM_KEYDOWN, ms + 1));
+        }
+        presses.release();
+        // A quick second press, in the other order.
+        let mut starts = |message, ms| {
+            presses.starts(
+                message,
+                MediaKey::PlayPause,
+                start + Duration::from_millis(ms),
+            )
+        };
+        assert!(starts(WM_KEYDOWN, 600));
+        assert!(!starts(WM_APPCOMMAND, 601));
+        // The release was lost.
+        assert!(starts(WM_APPCOMMAND, 3000));
+    }
+
+    #[test]
+    fn remotes_that_send_one_kind_of_message_work() {
+        let start = Instant::now();
+        let mut presses = Presses::default();
+        for i in 0..3 {
+            let now = start + Duration::from_millis(150 * i);
+            assert!(presses.starts(WM_APPCOMMAND, MediaKey::Rewind, now));
+        }
+        for i in 10..13 {
+            let now = start + Duration::from_millis(150 * i);
+            assert!(presses.starts(WM_KEYDOWN, MediaKey::Stop, now));
+            presses.release();
+        }
+    }
 
     #[test]
     fn keys_and_app_commands_mean_the_same() {
