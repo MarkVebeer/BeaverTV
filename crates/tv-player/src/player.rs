@@ -80,6 +80,9 @@ pub struct PlayOptions {
     /// Where to start, in seconds.
     pub start: f64,
     pub title: Option<String>,
+    /// More mpv options (name without dashes, value) for this video only.
+    /// Lists take one entry per item, for example `sub-files-append`.
+    pub options: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +110,9 @@ pub enum Event {
     Paused(bool),
     Back,
     Home,
+    /// Any other `script-message` from a script inside mpv, with all its
+    /// arguments.
+    Message(Vec<String>),
     /// mpv is gone without being asked. The next [`Player::play`] starts it
     /// again.
     Exited,
@@ -125,7 +131,7 @@ pub struct State {
 
 struct Running {
     // Dropped in this order: the connection first, then the process.
-    client: Client,
+    client: Arc<Client>,
     process: Process,
     state: Arc<Mutex<State>>,
     /// mpv counts its videos from 1 in every process; we never reuse an id.
@@ -210,7 +216,7 @@ impl Player {
             }
         }
         self.running = Some(Running {
-            client,
+            client: Arc::new(client),
             process,
             state,
             first_id,
@@ -237,6 +243,9 @@ impl Player {
         }
         if let Some(title) = &options.title {
             file_options.push(("force-media-title".into(), title.as_str().into()));
+        }
+        for (name, value) in &options.options {
+            file_options.push((name.clone(), value.as_str().into()));
         }
         running.client.set_property("pause", false)?;
         running.process.allow_foreground();
@@ -286,8 +295,9 @@ impl Player {
             .map(|_| ())
     }
 
-    /// The direct connection, for anything without a method here.
-    pub fn client(&self) -> io::Result<&Client> {
+    /// The direct connection, for anything without a method here. A clone
+    /// works on any thread and fails once this mpv is gone.
+    pub fn client(&self) -> io::Result<&Arc<Client>> {
         self.running
             .as_ref()
             .map(|r| &r.client)
@@ -491,11 +501,19 @@ impl Tracker {
                 }
                 None
             }
-            "client-message" => match message.get("args")?.as_arr()?.first()?.as_str()? {
-                "tv-back" => Some(Event::Back),
-                "tv-home" => Some(Event::Home),
-                _ => None,
-            },
+            "client-message" => {
+                let args: Vec<String> = message
+                    .get("args")?
+                    .as_arr()?
+                    .iter()
+                    .filter_map(|a| a.as_str().map(str::to_string))
+                    .collect();
+                match args.first()?.as_str() {
+                    "tv-back" => Some(Event::Back),
+                    "tv-home" => Some(Event::Home),
+                    _ => Some(Event::Message(args)),
+                }
+            }
             _ => None,
         }
     }

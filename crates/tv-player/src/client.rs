@@ -117,6 +117,14 @@ impl Client {
         self.request(&Value::Map(args).encode())
     }
 
+    /// Sends a command without waiting for the answer, so it is safe on the
+    /// thread that draws. mpv's reply is dropped.
+    pub fn send(&self, args: &[Value]) -> io::Result<()> {
+        let args: Vec<String> = args.iter().map(Value::encode).collect();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.write(&format!("[{}]", args.join(",")), id)
+    }
+
     pub fn set_property(&self, name: &str, value: impl Into<Value>) -> io::Result<()> {
         self.command(&["set_property".into(), name.into(), value.into()])
             .map(|_| ())
@@ -137,16 +145,7 @@ impl Client {
             .as_mut()
             .ok_or_else(closed)?
             .insert(id, send);
-        let line = format!("{{\"command\":{command},\"request_id\":{id}}}\n");
-        let written = {
-            let _one_line_at_a_time = self.write.lock().unwrap();
-            self.shared.stream.write_all(line.as_bytes())
-        };
-        if let Err(e) = written {
-            // Part of a line may be out, so the stream is of no more use.
-            self.shared.stream.close();
-            return Err(e);
-        }
+        self.write(command, id)?;
         match receive.recv_timeout(REPLY_TIMEOUT) {
             Ok(Ok(data)) => Ok(data),
             Ok(Err(e)) => Err(io::Error::other(format!("mpv: {e}"))),
@@ -161,6 +160,21 @@ impl Client {
                 ))
             }
         }
+    }
+}
+
+impl Client {
+    fn write(&self, command: &str, id: u64) -> io::Result<()> {
+        let line = format!("{{\"command\":{command},\"request_id\":{id}}}\n");
+        let written = {
+            let _one_line_at_a_time = self.write.lock().unwrap();
+            self.shared.stream.write_all(line.as_bytes())
+        };
+        if written.is_err() {
+            // Part of a line may be out, so the stream is of no more use.
+            self.shared.stream.close();
+        }
+        written
     }
 }
 

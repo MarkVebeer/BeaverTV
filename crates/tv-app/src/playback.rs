@@ -1,0 +1,176 @@
+//! Playing videos for a section.
+//!
+//! Every section has its own [`Playback`], and so its own idle mpv: mpv
+//! cannot unload a script, and this way no option of one section reaches the
+//! other. mpv waits between videos, so a video opens without a program
+//! start.
+//!
+//! A section watches a video with one closure, which has the [`Player`] to
+//! itself on a worker thread until the user leaves the video. The window's
+//! thread only forwards buttons ([`Playback::key`]) and picks up how it ended
+//! ([`Playback::finished`]).
+
+use eframe::egui;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tv_input::Action;
+use tv_player::{Client, Config, Event, Player};
+
+/// How a watch session ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    /// The video ended or the user left it: back to the screen before.
+    Back,
+    /// The user pressed Home.
+    Home,
+    /// It could not play. A sentence for the user.
+    Failed(String),
+}
+
+type Session = Box<dyn FnOnce(&mut Player) -> Exit + Send>;
+
+#[derive(Default)]
+struct Shared {
+    active: AtomicBool,
+    client: Mutex<Option<Arc<Client>>>,
+    exit: Mutex<Option<Exit>>,
+}
+
+impl Shared {
+    fn client(&self) -> MutexGuard<'_, Option<Arc<Client>>> {
+        self.client.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn exit(&self) -> MutexGuard<'_, Option<Exit>> {
+        self.exit.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct Playback {
+    sessions: Sender<Session>,
+    shared: Arc<Shared>,
+}
+
+impl Playback {
+    /// Starts mpv in the background.
+    pub fn new(ctx: &egui::Context, config: Config) -> Self {
+        let (sessions, queue) = channel::<Session>();
+        let shared = Arc::new(Shared::default());
+        let (ctx, for_worker) = (ctx.clone(), shared.clone());
+        std::thread::spawn(move || worker(&queue, &for_worker, config, &ctx));
+        Self { sessions, shared }
+    }
+
+    /// Watch something. Ignored while another session runs.
+    pub fn run(&self, session: impl FnOnce(&mut Player) -> Exit + Send + 'static) {
+        if self.shared.active.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if self.sessions.send(Box::new(session)).is_err() {
+            *self.shared.exit() = Some(Exit::Failed("The player stopped working".into()));
+            self.shared.active.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// A video plays, or is about to.
+    pub fn active(&self) -> bool {
+        self.shared.active.load(Ordering::SeqCst)
+    }
+
+    /// How the last session ended. Gives every ending once.
+    pub fn finished(&self) -> Option<Exit> {
+        if self.active() {
+            return None;
+        }
+        self.shared.exit().take()
+    }
+
+    /// Press a button in the player. The remote reaches mpv's window by
+    /// itself; this is for controllers, and for the time before that window
+    /// is open.
+    pub fn key(&self, action: Action) {
+        let Some(key) = key_name(action) else { return };
+        if let Some(client) = &*self.shared.client() {
+            let _ = client.send(&["keypress".into(), key.into()]);
+        }
+    }
+}
+
+fn key_name(action: Action) -> Option<&'static str> {
+    #[allow(unreachable_patterns)]
+    Some(match action {
+        Action::Up => "UP",
+        Action::Down => "DOWN",
+        Action::Left => "LEFT",
+        Action::Right => "RIGHT",
+        Action::Ok | Action::OkLong => "ENTER",
+        Action::Back => "ESC",
+        Action::Home => "HOME",
+        _ => return None,
+    })
+}
+
+fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui::Context) {
+    let mut player = Player::new(config);
+    start(&mut player, shared);
+    while let Ok(session) = queue.recv() {
+        // mpv may have gone since the last video.
+        let error = start(&mut player, shared);
+        // What the last video left behind.
+        while player.poll_event().is_some() {}
+        let exit = match error {
+            Some(e) => Exit::Failed(format!("The player did not start ({e})")),
+            None => session(&mut player),
+        };
+        let _ = player.stop();
+        *shared.exit() = Some(exit);
+        shared.active.store(false, Ordering::SeqCst);
+        ctx.request_repaint();
+    }
+}
+
+fn start(player: &mut Player, shared: &Shared) -> Option<std::io::Error> {
+    let error = player.start().err();
+    *shared.client() = player.client().ok().cloned();
+    error
+}
+
+/// Run slow work (a server request) on its own thread while the user can
+/// still leave with Back or Home. For use inside a session.
+pub fn wait_for<T: Send + 'static>(
+    player: &Player,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Exit> {
+    let (send, result) = channel();
+    std::thread::spawn(move || {
+        let _ = send.send(work());
+    });
+    loop {
+        match result.recv_timeout(Duration::from_millis(30)) {
+            Ok(value) => return Ok(value),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Exit::Failed("Something went wrong".into()));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        while let Some(event) = player.poll_event() {
+            match event {
+                Event::Back => return Err(Exit::Back),
+                Event::Home => return Err(Exit::Home),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Put a script that is built into the program where mpv can read it.
+pub fn script(name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let dir = tv_platform::dirs::cache_dir("tv-kliens");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(name);
+    std::fs::write(&path, text)?;
+    Ok(path)
+}

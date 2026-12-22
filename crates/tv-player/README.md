@@ -1,11 +1,11 @@
 # tv-player
 
-Egy mpv folyamatot indít az app elején, és azt használja minden videóhoz. Két videó között az mpv ablak nélkül vár.
+Egy mpv folyamatot indít az app elején, és azt használja minden videóhoz. Az appban a YouTube és a Jellyfin külön `Player` példányt kap, mert az mpv nem tud szkriptet eltávolítani. Két videó között az mpv ablak nélkül vár.
 
 ```rust
 let mut player = Player::new(Config::default());
 player.start()?;                                  // az app indulásakor, háttérszálon
-let id = player.play(Media::File(path), &PlayOptions { start: 90.0, title: None })?;
+let id = player.play(Media::File(path), &PlayOptions { start: 90.0, ..PlayOptions::default() })?;
 while let Some(event) = player.poll_event() { /* Loaded, Ended, Back, Home, ... */ }
 player.stop()?;                                   // az mpv tovább fut
 ```
@@ -14,6 +14,8 @@ player.stop()?;                                   // az mpv tovább fut
 - Az `Ended` esemény megadja az utolsó pozíciót, ebből lehet folytatni.
 - Ha az mpv leáll, a következő `play` újraindítja.
 - Ha az app összeomlik, a Windows az mpv-t is bezárja (Job Object).
+- A `PlayOptions::options` csak arra az egy videóra érvényes mpv beállításokat tartalmazza.
+- Az mpv-ben futó szkriptek üzenetei `Event::Message` eseményként érkeznek.
 - A `Config::waker` minden esemény után lefut. Egui alatt ide való a `request_repaint`.
 
 ## Gombok videó közben

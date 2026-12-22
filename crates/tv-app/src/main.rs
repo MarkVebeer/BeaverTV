@@ -6,6 +6,9 @@ mod keys;
 mod motion;
 mod nav;
 mod pad;
+// Used by the YouTube and Jellyfin sections, which are on their way.
+#[allow(dead_code)]
+mod playback;
 mod sample;
 mod theme;
 mod ui;

@@ -2351,6 +2351,8 @@ dependencies = [
  "eframe",
  "gilrs",
  "tv-input",
+ "tv-platform",
+ "tv-player",
 ]
 
 [[package]]

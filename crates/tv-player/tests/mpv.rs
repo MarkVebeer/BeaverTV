@@ -97,6 +97,7 @@ fn starts_pauses_and_seeks() {
         &PlayOptions {
             start: 5.0,
             title: Some("Cím, \"idézőjel\" = 100%".into()),
+            ..PlayOptions::default()
         },
     );
     player.set_paused(true).unwrap();
@@ -153,7 +154,7 @@ fn reports_the_end_and_a_bad_file() {
         &mut player,
         &PlayOptions {
             start: 11.0,
-            title: None,
+            ..PlayOptions::default()
         },
     );
     let event = wait_for(&player, "end", |e| matches!(e, Event::Ended { .. }));
@@ -241,6 +242,53 @@ fn remote_keys_reach_the_player_and_the_app() {
     // mpv's own keys are off: "q" would quit.
     press("q");
     assert!(pid(&player).is_some());
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn options_and_messages_belong_to_one_video() {
+    let mut player = player();
+    let header = |player: &Player| {
+        player
+            .client()
+            .unwrap()
+            .get_property("http-header-fields")
+            .unwrap()
+    };
+    play(
+        &mut player,
+        &PlayOptions {
+            options: vec![
+                // One header: the commas are part of it.
+                (
+                    "http-header-fields-append".into(),
+                    "Authorization: MediaBrowser Client=\"a\", Token=\"b\"".into(),
+                ),
+                ("sub-files-append".into(), "http://127.0.0.1:9/a.srt".into()),
+                ("sub-files-append".into(), "http://127.0.0.1:9/b.srt".into()),
+            ],
+            ..PlayOptions::default()
+        },
+    );
+    assert_eq!(
+        header(&player),
+        Json::Arr(vec![Json::Str(
+            "Authorization: MediaBrowser Client=\"a\", Token=\"b\"".into()
+        )])
+    );
+    let subs = player.client().unwrap().get_property("sub-files").unwrap();
+    assert_eq!(subs.as_arr().map(<[_]>::len), Some(2), "{subs:?}");
+
+    let client = player.client().unwrap().clone();
+    std::thread::spawn(move || {
+        client.send(&["script-message".into(), "hello".into(), "a b".into()])
+    });
+    wait_for(&player, "message", |e| {
+        *e == Event::Message(vec!["hello".into(), "a b".into()])
+    });
+
+    play(&mut player, &PlayOptions::default());
+    assert_eq!(header(&player), Json::Arr(vec![]));
 }
 
 #[test]
