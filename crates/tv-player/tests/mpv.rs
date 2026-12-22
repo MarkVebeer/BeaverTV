@@ -1,0 +1,275 @@
+//! Tests with a real mpv, without a window or sound. They need mpv beside the
+//! test program, on the PATH, or named in `TV_PLAYER_MPV`:
+//! `cargo test -p tv-player -- --ignored`
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tv_player::json::Json;
+use tv_player::{Config, EndReason, Event, Media, PlayOptions, Player};
+
+const VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/test.mp4");
+
+fn player() -> Player {
+    let mut player = Player::new(Config {
+        mpv: std::env::var_os("TV_PLAYER_MPV").map(Into::into),
+        fullscreen: false,
+        extra_args: vec!["--vo=null".into(), "--ao=null".into()],
+        waker: None,
+    });
+    player.start().unwrap();
+    player
+}
+
+fn wait_for(player: &Player, what: &str, matches: impl Fn(&Event) -> bool) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match player.wait_event(left) {
+            Some(event) if matches(&event) => return event,
+            _ => {}
+        }
+    }
+    panic!("no event: {what}");
+}
+
+fn play(player: &mut Player, options: &PlayOptions) -> u64 {
+    let id = player.play(Media::File(Path::new(VIDEO)), options).unwrap();
+    wait_for(player, "loaded", |e| *e == Event::Loaded { id });
+    id
+}
+
+fn until(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn pid(player: &Player) -> Option<f64> {
+    player
+        .client()
+        .ok()?
+        .get_property("pid")
+        .ok()
+        .as_ref()
+        .and_then(Json::as_f64)
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn one_mpv_plays_video_after_video() {
+    let mut player = player();
+    let first_pid = pid(&player);
+    assert!(first_pid.is_some());
+
+    let first = play(&mut player, &PlayOptions::default());
+    until("position", || player.state().position.is_some());
+    until("duration", || {
+        player
+            .state()
+            .duration
+            .is_some_and(|d| (d - 12.0).abs() < 0.5)
+    });
+
+    // Replaced without a stop in between.
+    let second = play(&mut player, &PlayOptions::default());
+    assert_ne!(first, second);
+    assert_eq!(player.state().id, Some(second));
+
+    player.stop().unwrap();
+    wait_for(
+        &player,
+        "stopped",
+        |e| matches!(e, Event::Ended { id, reason: EndReason::Stopped, .. } if *id == second),
+    );
+    assert_eq!(player.state().id, None);
+
+    play(&mut player, &PlayOptions::default());
+    assert_eq!(pid(&player), first_pid);
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn starts_pauses_and_seeks() {
+    let mut player = player();
+    play(
+        &mut player,
+        &PlayOptions {
+            start: 5.0,
+            title: Some("Cím, \"idézőjel\" = 100%".into()),
+        },
+    );
+    player.set_paused(true).unwrap();
+    until("paused", || player.state().paused);
+    until("start position", || {
+        player
+            .state()
+            .position
+            .is_some_and(|p| (4.9..7.0).contains(&p))
+    });
+    assert_eq!(
+        player
+            .client()
+            .unwrap()
+            .get_property("media-title")
+            .unwrap(),
+        Json::Str("Cím, \"idézőjel\" = 100%".into())
+    );
+
+    player.seek_to(2.0).unwrap();
+    until("seek", || {
+        player
+            .state()
+            .position
+            .is_some_and(|p| (p - 2.0).abs() < 0.1)
+    });
+    player.seek_by(6.0).unwrap();
+    until("relative seek", || {
+        player.state().position.is_some_and(|p| p > 6.0)
+    });
+
+    // The title and start of one video do not stay for the next, nor does
+    // the pause.
+    play(&mut player, &PlayOptions::default());
+    assert_eq!(
+        player
+            .client()
+            .unwrap()
+            .get_property("media-title")
+            .unwrap(),
+        Json::Str("test.mp4".into())
+    );
+    until("plays", || {
+        let state = player.state();
+        !state.paused && state.position.is_some_and(|p| p < 3.0)
+    });
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn reports_the_end_and_a_bad_file() {
+    let mut player = player();
+    let id = play(
+        &mut player,
+        &PlayOptions {
+            start: 11.0,
+            title: None,
+        },
+    );
+    let event = wait_for(&player, "end", |e| matches!(e, Event::Ended { .. }));
+    let Event::Ended {
+        id: ended,
+        reason,
+        position,
+    } = event
+    else {
+        unreachable!()
+    };
+    assert_eq!((ended, reason), (id, EndReason::Finished));
+    assert!(position.unwrap() > 11.0);
+
+    let bad = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let id = player
+        .play(Media::File(Path::new(bad)), &PlayOptions::default())
+        .unwrap();
+    wait_for(
+        &player,
+        "failed",
+        |e| matches!(e, Event::Ended { id: i, reason: EndReason::Failed(_), .. } if *i == id),
+    );
+    play(&mut player, &PlayOptions::default());
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn remote_keys_reach_the_player_and_the_app() {
+    let mut player = player();
+    play(&mut player, &PlayOptions::default());
+    let press = |key: &str| {
+        player
+            .client()
+            .unwrap()
+            .command(&["keypress".into(), key.into()])
+            .unwrap();
+    };
+    press("ENTER");
+    wait_for(&player, "paused", |e| *e == Event::Paused(true));
+
+    // Held down, OK still counts once, and Right keeps seeking.
+    let hold = |key: &str, time: u64| {
+        let client = player.client().unwrap();
+        client.command(&["keydown".into(), key.into()]).unwrap();
+        std::thread::sleep(Duration::from_millis(time));
+        client.command(&["keyup".into(), key.into()]).unwrap();
+    };
+    hold("ENTER", 1000);
+    wait_for(&player, "playing", |e| *e == Event::Paused(false));
+    assert_eq!(player.poll_event(), None);
+    player.set_paused(true).unwrap();
+    player.seek_to(0.0).unwrap();
+    until("back at the start", || {
+        player.state().position.is_some_and(|p| p < 0.1)
+    });
+    // One step is 10 s, the video 12 s: only a second step reaches the end.
+    hold("RIGHT", 1000);
+    wait_for(&player, "end", |e| {
+        matches!(
+            e,
+            Event::Ended {
+                reason: EndReason::Finished,
+                ..
+            }
+        )
+    });
+
+    play(&mut player, &PlayOptions::default());
+    let press = |key: &str| {
+        player
+            .client()
+            .unwrap()
+            .command(&["keypress".into(), key.into()])
+            .unwrap();
+    };
+    for key in ["ESC", "BS", "STOP"] {
+        press(key);
+        wait_for(&player, key, |e| *e == Event::Back);
+    }
+    for key in ["HOME", "HOMEPAGE"] {
+        press(key);
+        wait_for(&player, key, |e| *e == Event::Home);
+    }
+    // mpv's own keys are off: "q" would quit.
+    press("q");
+    assert!(pid(&player).is_some());
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn a_lost_mpv_comes_back_with_the_next_video() {
+    let mut player = player();
+    let first = play(&mut player, &PlayOptions::default());
+    let first_pid = pid(&player);
+    let _ = player.client().unwrap().command(&["quit".into()]);
+    wait_for(&player, "exited", |e| *e == Event::Exited);
+    assert!(player.toggle_pause().is_err());
+
+    let second = play(&mut player, &PlayOptions::default());
+    assert!(second > first);
+    assert_ne!(pid(&player), first_pid);
+}
+
+#[test]
+fn a_program_that_is_not_mpv_is_an_error() {
+    let program = if cfg!(windows) {
+        r"C:\Windows\System32\whoami.exe"
+    } else {
+        "/bin/false"
+    };
+    let mut player = Player::new(Config {
+        mpv: Some(program.into()),
+        ..Config::default()
+    });
+    let started = Instant::now();
+    assert!(player.start().is_err());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
