@@ -167,8 +167,9 @@ pub fn format_string(max_h: u32, codec: Codec, hdr: bool) -> String {
 pub const BUFFERS: [u32; 3] = [64, 256, 768];
 
 /// Countries for recommendations (YouTube's region codes).
-pub const REGIONS: [&str; 16] = [
-    "US", "GB", "IN", "CA", "AU", "DE", "FR", "ES", "IT", "NL", "BR", "MX", "JP", "KR", "PL", "TR",
+pub const REGIONS: [&str; 17] = [
+    "HU", "US", "GB", "IN", "CA", "AU", "DE", "FR", "ES", "IT", "NL", "BR", "MX", "JP", "KR", "PL",
+    "TR",
 ];
 
 pub const SPEEDS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];

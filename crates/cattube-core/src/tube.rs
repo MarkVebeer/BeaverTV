@@ -166,7 +166,7 @@ impl SettingGroup {
 
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Accounts => "cattube",
+            Self::Accounts => "play",
             Self::Video => "display",
             Self::Playback => "play",
             Self::SponsorBlock => "check",
@@ -206,6 +206,8 @@ pub fn setting_groups(rows: &[SettingRow]) -> Vec<(SettingGroup, std::ops::Range
     out
 }
 
+/// The rows this app has. CatTube also had Language and LinkPhone, whose
+/// other halves (translations, the phone remote service) are not here.
 pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
     let mut v: Vec<SettingRow> = (0..accounts).map(SettingRow::Account).collect();
     v.extend([
@@ -219,13 +221,11 @@ pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
         SettingRow::Autoplay,
         SettingRow::Buffer,
         SettingRow::Region,
-        SettingRow::Language,
         SettingRow::SponsorBlock,
     ]);
     if sponsorblock {
         v.extend((0..crate::community::CATEGORIES.len()).map(SettingRow::Category));
     }
-    v.push(SettingRow::LinkPhone);
     v.push(SettingRow::UpdateYtDlp);
     v
 }
@@ -2051,24 +2051,6 @@ mod tests {
         let all = setting_rows(0, true);
         assert!(all.contains(&SettingRow::Category(0)));
         assert_eq!(*all.last().unwrap(), SettingRow::UpdateYtDlp);
-        // The phone code: OK opens it, OK again asks for a fresh one.
-        let (mut p, _) = Tube::open(IN);
-        let at = setting_rows(OUT.accounts, OUT.sponsorblock)
-            .iter()
-            .position(|r| *r == SettingRow::LinkPhone)
-            .unwrap();
-        p.stack.push(Screen::Settings {
-            index: at,
-            groups: false,
-        });
-        assert_eq!(p.handle(Action::Ok, OUT, &no), vec![Effect::TvCode]);
-        p.on_tv_code(Result::Ok("961234567890".into()));
-        assert!(
-            matches!(p.stack.last(), Some(Screen::TvCode { code: Scan::Done(c) }) if c[0] == "961234567890")
-        );
-        assert_eq!(p.handle(Action::Ok, OUT, &no), vec![Effect::TvCode]);
-        p.handle(Back, OUT, &no);
-        assert!(matches!(p.stack.last(), Some(Screen::Settings { .. })));
         let (mut t, _) = Tube::open(IN);
         t.stack.push(Screen::Settings {
             index: 2,
@@ -2100,7 +2082,6 @@ mod tests {
                 SettingGroup::Video,
                 SettingGroup::Playback,
                 SettingGroup::SponsorBlock,
-                SettingGroup::Phone,
                 SettingGroup::About
             ]
         );

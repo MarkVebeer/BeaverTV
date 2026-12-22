@@ -10,6 +10,7 @@ name = "tv-kliens"
 path = "src/main.rs"
 
 [dependencies]
+cattube-core = { path = "../cattube-core" }
 tv-input = { path = "../tv-input" }
 tv-ui = { path = "../tv-ui" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -17,3 +18,4 @@ tv-platform = { path = "../tv-platform" }
 tv-player = { path = "../tv-player" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "glow"] }
 gilrs = "0.11.2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

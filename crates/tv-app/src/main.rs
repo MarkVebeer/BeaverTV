@@ -15,6 +15,7 @@ mod playback;
 mod sample;
 mod section;
 mod shell;
+mod youtube;
 
 use eframe::egui;
 use sample::Sample;
@@ -24,24 +25,22 @@ use std::time::Duration;
 use tv_input::{InputEvent, InputMapper};
 use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
+use youtube::YouTube;
 
 const TITLE: &str = "TV kliens";
 /// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
 const RENDERER: &str = "TV_KLIENS_RENDERER";
 
 /// The home screen's tiles, from left to right.
-fn apps() -> Vec<App> {
+fn apps(ctx: &egui::Context) -> Vec<App> {
+    const RED: theme::Rgb = (239, 68, 68);
     vec![
         App {
             name: "YouTube",
             subtitle: "Videos without ads",
             icon: "play",
-            tint: (239, 68, 68),
-            section: Box::new(Sample::new(
-                "YouTube",
-                "play",
-                &[("Home", 12), ("Subscriptions", 9), ("History", 5)],
-            )),
+            tint: RED,
+            section: Box::new(YouTube::new(ctx, RED)),
         },
         App {
             name: "Jellyfin",
@@ -74,7 +73,7 @@ impl Window {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
         Self {
-            shell: Shell::new(apps()),
+            shell: Shell::new(apps(&cc.egui_ctx)),
             mapper: InputMapper::new(),
             pads: pad::listen(cc.egui_ctx.clone()),
         }

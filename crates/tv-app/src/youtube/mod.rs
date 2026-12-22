@@ -1,0 +1,1016 @@
+//! The YouTube section: CatTube's screens inside our app.
+//!
+//! What is on screen and what a button does is decided in
+//! `cattube_core::tube`, which answers with [`Effect`]s. This file carries
+//! them out: requests on job threads, sign-in, settings, playback.
+//!
+//! | File | What it does |
+//! |---|---|
+//! | `screens` | draws every screen |
+//! | `auth`, `api`, `http` | sign-in, lists and actions, `curl` |
+//! | `pictures` | thumbnails and their cache |
+//! | `watch`, `extras` | a visit to the player, and its panels |
+//! | `tools` | yt-dlp and Deno |
+//! | `prefs` | the settings file |
+
+mod api;
+mod auth;
+mod extras;
+mod http;
+mod pictures;
+mod prefs;
+mod screens;
+mod tools;
+mod watch;
+
+use crate::playback::{self, Exit, Playback};
+use crate::section::{Flow, Section as AppSection};
+use cattube_core::account::{self, Accounts};
+use cattube_core::player::{self, Codec, RESOLUTIONS, SPEEDS};
+use cattube_core::scan::Scan;
+use cattube_core::tube::{Ctx, Effect, Screen, Section, SettingRow, Tube};
+use cattube_core::youtube::{self as ytc, Details, Page, Tile};
+use eframe::egui;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tv_input::Action;
+use tv_ui::canvas::Canvas;
+use tv_ui::images::Images;
+use tv_ui::jobs::Jobs;
+use tv_ui::theme::Rgb;
+use tv_ui::widgets;
+
+/// The control bar over a video.
+const OSD: &str = include_str!("../../../../assets/cattube-osd.lua");
+/// How long a message stays at the bottom of the screen.
+const TOAST: Duration = Duration::from_secs(4);
+/// Pictures downloaded at the same time.
+const PICTURE_JOBS: usize = 8;
+
+/// What the job threads send back. The numbers are the account or search
+/// they were started for: an answer that comes too late is dropped.
+enum Msg {
+    Page(u64, String, Result<Page, String>),
+    More(u64, String, String, Result<Page, String>),
+    Search(u64, String, Result<Page, String>),
+    SearchMore(u64, Result<Page, String>),
+    Suggestions(String, Vec<String>),
+    Details(String, Result<Details, String>),
+    Votes(String, Option<(u64, u64)>),
+    SignInCode(Result<(String, String), String>),
+    SignedIn(Result<(String, String, u64), String>),
+    AccountName(String, Option<(String, String)>),
+    Done(String),
+    /// A background job with nothing to show.
+    Quiet,
+    Image(String, Option<String>),
+    Tools(Result<String, String>),
+    PlaybackDone(watch::Ended),
+}
+
+pub struct YouTube {
+    tube: Tube,
+    accounts: Accounts,
+    prefs: prefs::Prefs,
+    config: PathBuf,
+    cache: PathBuf,
+    data: PathBuf,
+    jobs: Jobs<Msg>,
+    playback: Playback,
+    /// Nothing is loaded before the section is opened for the first time.
+    opened: bool,
+    /// The screens asked to go back to the home screen.
+    leave: bool,
+    images: Images,
+    /// Picture address → its file, `None` when it could not be fetched.
+    pictures: HashMap<String, Option<String>>,
+    /// Pictures the last frame wanted but did not have.
+    wanted: RefCell<Vec<String>>,
+    fetching: HashSet<String>,
+    toast: Option<(String, Instant)>,
+    /// Bumped to stop waiting for a sign-in code.
+    sign_in_wait: Arc<AtomicU64>,
+    positions: Vec<(String, f64)>,
+    votes: HashMap<String, (u64, u64)>,
+    tools: Scan<String>,
+    search_generation: u64,
+    search_query: String,
+    account_generation: u64,
+    page_requests: HashSet<(String, String)>,
+    home_prefetches: u8,
+}
+
+impl YouTube {
+    /// `tint` colours the control bar like the rest of the section.
+    pub fn new(ctx: &egui::Context, tint: Rgb) -> Self {
+        let config = cattube_core::env::config_dir();
+        let data = player::data_home();
+        let prefs = prefs::load(&config);
+        let accounts = account::load(&config);
+        let jobs = Jobs::new(ctx);
+        let for_tools = data.clone();
+        jobs.spawn(move || Msg::Tools(tools::ensure(&for_tools)));
+        let (mut tube, _) = Tube::open(Ctx::default());
+        // Forget what that asked for: `open` asks again, signed in or not.
+        tube.pages.clear();
+        tube.recent = recent_searches(&data);
+        Self {
+            tube,
+            accounts,
+            prefs,
+            cache: cattube_core::env::cache_dir(),
+            playback: Playback::new(ctx, player_config(&data, tint)),
+            opened: false,
+            leave: false,
+            images: Images::new(),
+            pictures: HashMap::new(),
+            wanted: RefCell::new(Vec::new()),
+            fetching: HashSet::new(),
+            toast: None,
+            sign_in_wait: Arc::new(AtomicU64::new(0)),
+            positions: player::load_positions(&data),
+            votes: HashMap::new(),
+            tools: Scan::Busy,
+            search_generation: 0,
+            search_query: String::new(),
+            account_generation: 0,
+            page_requests: HashSet::new(),
+            home_prefetches: 0,
+            config,
+            data,
+            jobs,
+        }
+    }
+
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            signed_in: self.accounts.active().is_some(),
+            accounts: self.accounts.list.len(),
+            sponsorblock: self.prefs.sponsorblock,
+            playing: false,
+        }
+    }
+
+    fn yt_ctx(&self) -> String {
+        ytc::context("en", &self.prefs.region)
+    }
+
+    fn refresh(&self) -> Option<String> {
+        self.accounts.active().map(|a| a.refresh_token.clone())
+    }
+
+    fn toast(&mut self, text: &str) {
+        self.toast = Some((text.to_string(), Instant::now() + TOAST));
+    }
+
+    fn save_accounts(&mut self) {
+        if let Err(e) = account::save(&self.config, &self.accounts) {
+            self.toast(&format!("Could not save the account ({e})"));
+        }
+    }
+
+    fn save_prefs(&mut self) {
+        if let Err(e) = prefs::save(&self.config, &self.prefs) {
+            self.toast(&format!("Could not save the settings ({e})"));
+        }
+    }
+
+    fn resume_at(&self, id: &str) -> Option<f64> {
+        self.positions
+            .iter()
+            .find(|(x, _)| x == id)
+            .map(|(_, s)| *s)
+    }
+
+    fn effect(&mut self, e: Effect) {
+        let yctx = self.yt_ctx();
+        let refresh = self.refresh();
+        let generation = self.account_generation;
+        match e {
+            // History is what was watched here.
+            Effect::Load(id) if id == ytc::feeds::HISTORY => {
+                self.positions = player::load_positions(&self.data);
+                let mut list = self.watched();
+                for tile in &mut list {
+                    if let Some(point) = player::checkpoint(&self.data, &tile.id) {
+                        tile.progress = if point.finished {
+                            Some(1.0)
+                        } else {
+                            point
+                                .duration
+                                .map(|d| (point.position / d).clamp(0.0, 1.0) as f32)
+                        };
+                        tile.meta = if point.finished {
+                            "Watched".into()
+                        } else {
+                            format!("Resume at {}", player::position_clock(point.position))
+                        };
+                        if tile.badge.is_empty()
+                            && let Some(d) = point.duration
+                        {
+                            tile.badge = player::position_clock(d);
+                        }
+                    }
+                }
+                self.tube
+                    .replace_page(&id, Ok(cattube_core::watched::page(&list)));
+            }
+            Effect::Load(id) if id == ytc::feeds::SUBSCRIPTIONS && refresh.is_some() => {
+                if !self.page_requests.insert((id.clone(), String::new())) {
+                    return;
+                }
+                self.jobs.spawn(move || {
+                    let r = api::subscriptions(&yctx, refresh.as_deref());
+                    Msg::Page(generation, id, r)
+                })
+            }
+            Effect::Load(id) => {
+                if !self.page_requests.insert((id.clone(), String::new())) {
+                    return;
+                }
+                if id == ytc::feeds::HOME {
+                    self.home_prefetches = 0;
+                }
+                self.jobs.spawn(move || {
+                    let mut r = api::page(&yctx, &id, refresh.as_deref());
+                    if id == ytc::feeds::HOME
+                        && let Ok(p) = r.as_mut()
+                    {
+                        ytc::tidy_home(p);
+                    }
+                    Msg::Page(generation, id, r)
+                })
+            }
+            Effect::LoadMore { browse_id, token } => {
+                if !self
+                    .page_requests
+                    .insert((browse_id.clone(), token.clone()))
+                {
+                    return;
+                }
+                self.jobs.spawn(move || {
+                    let mut r = api::more(&yctx, &token, refresh.as_deref());
+                    if browse_id == ytc::feeds::HOME
+                        && let Ok(p) = r.as_mut()
+                    {
+                        ytc::tidy_home(p);
+                    }
+                    Msg::More(generation, browse_id, token, r)
+                })
+            }
+            Effect::Search(q) => {
+                // Kept on this TV for next time (Search shows them first).
+                self.tube.remember_search(&q);
+                let list: String = self
+                    .tube
+                    .recent
+                    .iter()
+                    .map(|r| r.chars().filter(|c| !c.is_control()).collect::<String>() + "\n")
+                    .collect();
+                let _ = std::fs::create_dir_all(&self.data);
+                let _ = std::fs::write(self.data.join("searches.txt"), list);
+                self.search_generation += 1;
+                self.search_query = q.clone();
+                let generation = self.search_generation;
+                self.jobs.spawn(move || {
+                    let result = api::search(&yctx, &q, refresh.as_deref());
+                    Msg::Search(generation, q, result)
+                })
+            }
+            Effect::SearchMore(t) => {
+                let generation = self.search_generation;
+                self.jobs.spawn(move || {
+                    Msg::SearchMore(generation, api::search_more(&yctx, &t, refresh.as_deref()))
+                })
+            }
+            Effect::Suggest(q) => self.jobs.spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let s = api::suggestions(&q);
+                Msg::Suggestions(q, s)
+            }),
+            Effect::Details(id) => {
+                let id2 = id.clone();
+                self.jobs
+                    .spawn(move || Msg::Votes(id2.clone(), api::votes(&id2)));
+                self.jobs.spawn(move || {
+                    let r = api::details(&yctx, &id, refresh.as_deref());
+                    Msg::Details(id, r)
+                })
+            }
+            Effect::Play { tile, from_start } => {
+                // The rest of a playlist plays after it.
+                let queue = self.queue_after(&tile);
+                self.play(*tile, from_start, queue);
+            }
+            Effect::SignInStart => {
+                let generation = self.sign_in_wait.fetch_add(1, Ordering::SeqCst) + 1;
+                let wait = self.sign_in_wait.clone();
+                let device = self.accounts.device_id.clone();
+                let (tx, rctx) = self.jobs.sender();
+                std::thread::spawn(move || {
+                    let send = |m: Msg| {
+                        let _ = tx.send(m);
+                        rctx.request_repaint();
+                    };
+                    let code = match auth::sign_in_code(&device) {
+                        Ok(c) => c,
+                        Err(e) => return send(Msg::SignInCode(Err(e))),
+                    };
+                    let url = code
+                        .url
+                        .trim_start_matches("https://")
+                        .trim_start_matches("www.")
+                        .to_string();
+                    send(Msg::SignInCode(Ok((code.user_code.clone(), url))));
+                    let keep = || wait.load(Ordering::SeqCst) == generation;
+                    let r = auth::sign_in_wait(&code, &keep);
+                    if keep() {
+                        send(Msg::SignedIn(r));
+                    }
+                });
+            }
+            Effect::SignInStop => {
+                self.sign_in_wait.fetch_add(1, Ordering::SeqCst);
+            }
+            Effect::SwitchAccount(i) => {
+                if i < self.accounts.list.len() {
+                    self.accounts.active = i;
+                    self.reset_requests();
+                    self.save_accounts();
+                    let c = self.ctx();
+                    for e in self.tube.reset(c) {
+                        self.effect(e);
+                    }
+                }
+            }
+            Effect::SignOut(i) => {
+                // Cancelled at Google as well, in the background.
+                if let Some(refresh) = self.accounts.list.get(i).map(|a| a.refresh_token.clone()) {
+                    self.jobs.spawn(move || {
+                        if !auth::revoke(&refresh) {
+                            eprintln!("cattube: Google did not confirm the sign-out");
+                        }
+                        Msg::Quiet
+                    });
+                }
+                self.accounts.remove(i);
+                self.reset_requests();
+                self.save_accounts();
+                self.toast("Signed out");
+                let c = self.ctx();
+                for e in self.tube.reset(c) {
+                    self.effect(e);
+                }
+            }
+            Effect::Rate(id, r) => {
+                if let Some(rt) = refresh {
+                    self.jobs.spawn(move || {
+                        Msg::Done(match api::rate(&yctx, &id, r, &rt) {
+                            Ok(()) => match r {
+                                ytc::Rating::Like => "Liked".into(),
+                                ytc::Rating::Dislike => "Disliked".into(),
+                                ytc::Rating::None => "Rating removed".into(),
+                            },
+                            Err(e) => e,
+                        })
+                    });
+                }
+            }
+            Effect::Subscribe { channel_id, on } => {
+                if let Some(rt) = refresh {
+                    self.jobs.spawn(move || {
+                        Msg::Done(match api::subscribe(&yctx, &channel_id, on, &rt) {
+                            Ok(()) if on => "Subscribed".into(),
+                            Ok(()) => "Unsubscribed".into(),
+                            Err(e) => e,
+                        })
+                    });
+                }
+            }
+            Effect::WatchLater(id) => {
+                if let Some(rt) = refresh {
+                    self.jobs.spawn(move || {
+                        Msg::Done(match api::watch_later(&yctx, &id, &rt) {
+                            Ok(()) => "Saved to Watch later".into(),
+                            Err(e) => e,
+                        })
+                    });
+                }
+            }
+            Effect::Setting(row, d) => self.setting(row, d),
+            Effect::Close => self.leave = true,
+            Effect::Toast(t) => self.toast(&t),
+            // The phone remote and the video behind the lists are CatosTV's.
+            Effect::TvCode | Effect::ShowPlayer => {}
+        }
+    }
+
+    /// The tiles after `tile` in the row it was picked from (a playlist
+    /// plays on in order).
+    fn queue_after(&self, tile: &Tile) -> Vec<Tile> {
+        let page = match self.tube.screen() {
+            Some(Screen::Page { page, .. }) => page.items().first().cloned(),
+            Some(Screen::Search { results, .. }) => results.items().first().cloned(),
+            _ => self.tube.current().and_then(|p| p.items().first().cloned()),
+        };
+        let Some(p) = page else { return Vec::new() };
+        // Only a playlist plays on by itself; other rows leave it to
+        // YouTube's own "up next".
+        let playlist = matches!(self.tube.screen(), Some(Screen::Page { browse_id, .. }) if browse_id.starts_with("VL"));
+        if !playlist {
+            return Vec::new();
+        }
+        p.shelves
+            .iter()
+            .find(|s| s.tiles.iter().any(|t| t.id == tile.id))
+            .map(|s| {
+                s.tiles
+                    .iter()
+                    .skip_while(|t| t.id != tile.id)
+                    .skip(1)
+                    .filter(|t| t.playable())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn setting(&mut self, row: SettingRow, d: i32) {
+        match row {
+            SettingRow::Quality => {
+                self.prefs.max_height = prefs::cycle(&RESOLUTIONS, self.prefs.max_height, -d)
+            }
+            SettingRow::Codec => self.prefs.codec = prefs::cycle(&Codec::ALL, self.prefs.codec, d),
+            SettingRow::Hdr => self.prefs.hdr = !self.prefs.hdr,
+            SettingRow::Speed => self.prefs.speed = prefs::cycle(&SPEEDS, self.prefs.speed, d),
+            SettingRow::Subtitles => self.prefs.subs_on = !self.prefs.subs_on,
+            SettingRow::Buffer => {
+                self.prefs.buffer = prefs::cycle(&player::BUFFERS, self.prefs.buffer, d)
+            }
+            SettingRow::SubtitleLanguage => {
+                let languages = ["en", "hu", "de", "fr", "es"];
+                let cur = languages
+                    .iter()
+                    .copied()
+                    .find(|v| *v == self.prefs.sub_lang)
+                    .unwrap_or("en");
+                self.prefs.sub_lang = prefs::cycle(&languages, cur, d).to_string();
+            }
+            SettingRow::Region => {
+                let cur = player::REGIONS
+                    .iter()
+                    .copied()
+                    .find(|r| *r == self.prefs.region)
+                    .unwrap_or("US");
+                self.prefs.region = prefs::cycle(&player::REGIONS, cur, d).to_string();
+                self.reset_requests();
+                // The lists are for the old country: load them again, but
+                // stay on this row.
+                let at = match self.tube.screen() {
+                    Some(Screen::Settings { index, .. }) => *index,
+                    _ => 0,
+                };
+                let c = self.ctx();
+                let effects = self.tube.reset(c);
+                self.tube.stack.push(Screen::Settings {
+                    index: at,
+                    groups: false,
+                });
+                for e in effects {
+                    self.effect(e);
+                }
+            }
+            SettingRow::Autoplay => {
+                self.prefs.autoplay = prefs::cycle(&prefs::Autoplay::ALL, self.prefs.autoplay, d)
+            }
+            SettingRow::SponsorBlock => self.prefs.sponsorblock = !self.prefs.sponsorblock,
+            SettingRow::Category(i) => {
+                let key = cattube_core::community::CATEGORIES[i].0.to_string();
+                if self.prefs.skips(&key) {
+                    self.prefs.sb_categories.retain(|c| *c != key);
+                } else {
+                    self.prefs.sb_categories.push(key);
+                }
+            }
+            SettingRow::UpdateYtDlp => {
+                self.tools = Scan::Busy;
+                let data = self.data.clone();
+                self.jobs.spawn(move || Msg::Tools(tools::update(&data)));
+                return;
+            }
+            SettingRow::Account(_)
+            | SettingRow::AddAccount
+            | SettingRow::Language
+            | SettingRow::LinkPhone => return,
+        }
+        self.save_prefs();
+    }
+
+    fn watched(&self) -> Vec<Tile> {
+        std::fs::read_to_string(self.data.join("watched.conf"))
+            .map(|t| cattube_core::watched::parse(&t))
+            .unwrap_or_default()
+    }
+
+    fn play(&mut self, tile: Tile, from_start: bool, queue: Vec<Tile>) {
+        if !player::yt_dlp_path(&self.data).is_file() {
+            return self.toast("Getting the player ready, try again in a moment");
+        }
+        self.positions = player::load_positions(&self.data);
+        // A video that was watched to its end starts over.
+        let finished = player::checkpoint(&self.data, &tile.id).is_some_and(|p| p.finished);
+        let start = if from_start || finished {
+            0.0
+        } else {
+            self.resume_at(&tile.id).unwrap_or(0.0)
+        };
+        let session = watch::Session {
+            first: tile,
+            start,
+            queue,
+            ctx: self.yt_ctx(),
+            refresh: self.refresh(),
+            cache: self.cache.clone(),
+            data: self.data.clone(),
+            autoplay: self.prefs.autoplay,
+            sponsorblock: self
+                .prefs
+                .sponsorblock
+                .then(|| self.prefs.sb_categories.clone()),
+            max_height: self.prefs.max_height,
+            codec: self.prefs.codec,
+            hdr: self.prefs.hdr,
+            speed: self.prefs.speed,
+            subs_on: self.prefs.subs_on,
+            sub_lang: self.prefs.sub_lang.clone(),
+            buffer_mib: self.prefs.buffer,
+            region: self.prefs.region.clone(),
+        };
+        let (done, ctx) = self.jobs.sender();
+        self.playback.run(move |player| {
+            let (exit, ended) = watch::watch(player, &session);
+            save_positions(&session.data, &ended.positions);
+            let _ = done.send(Msg::PlaybackDone(ended));
+            ctx.request_repaint();
+            exit
+        });
+    }
+
+    fn message(&mut self, msg: Msg) {
+        let c = self.ctx();
+        match msg {
+            Msg::Page(generation, id, r) => {
+                if generation == self.account_generation {
+                    self.page_requests.remove(&(id.clone(), String::new()));
+                    self.tube.replace_page(&id, r);
+                    if id == ytc::feeds::HOME {
+                        self.prefetch_home();
+                    }
+                }
+            }
+            Msg::More(generation, id, tok, r) => {
+                if generation == self.account_generation {
+                    self.page_requests.remove(&(id.clone(), tok.clone()));
+                    match r {
+                        Ok(p) => {
+                            self.tube.on_more(&id, &tok, p);
+                            if id == ytc::feeds::HOME {
+                                self.prefetch_home();
+                            }
+                        }
+                        Err(e) => self.toast(&e),
+                    }
+                }
+            }
+            Msg::Search(generation, query, r) => {
+                if search_matches(&self.tube, self.search_generation, generation, &query) {
+                    self.tube.on_search(r);
+                }
+            }
+            Msg::SearchMore(generation, r) => {
+                if search_matches(
+                    &self.tube,
+                    self.search_generation,
+                    generation,
+                    &self.search_query,
+                ) {
+                    self.tube.on_search_more(r);
+                }
+            }
+            Msg::Suggestions(q, s) => self.tube.on_suggestions(&q, s),
+            Msg::Details(id, r) => self.tube.on_details(&id, r),
+            Msg::Votes(id, v) => {
+                if let Some(v) = v {
+                    self.votes.insert(id, v);
+                }
+            }
+            Msg::SignInCode(r) => self.tube.on_sign_in_code(r),
+            Msg::SignedIn(r) => match r {
+                Ok((refresh, access, expires_at)) => {
+                    auth::remember_token(&refresh, &access, expires_at);
+                    self.accounts.add(account::Account {
+                        name: "YouTube account".into(),
+                        refresh_token: refresh.clone(),
+                        ..account::Account::default()
+                    });
+                    self.reset_requests();
+                    self.save_accounts();
+                    self.toast("Signed in");
+                    let yctx = self.yt_ctx();
+                    self.jobs.spawn(move || {
+                        let n = auth::account_name(&yctx, &refresh);
+                        Msg::AccountName(refresh, n)
+                    });
+                    let c = self.ctx();
+                    for e in self.tube.on_signed_in(Ok(()), c) {
+                        self.effect(e);
+                    }
+                }
+                Err(e) => {
+                    for e in self.tube.on_signed_in(Err(e), c) {
+                        self.effect(e);
+                    }
+                }
+            },
+            Msg::AccountName(refresh, n) => {
+                if let Some((name, photo)) = n
+                    && let Some(a) = self
+                        .accounts
+                        .list
+                        .iter_mut()
+                        .find(|a| a.refresh_token == refresh)
+                {
+                    a.name = name;
+                    a.photo = photo;
+                    self.save_accounts();
+                }
+            }
+            Msg::Done(t) => self.toast(&t),
+            Msg::Quiet => {}
+            Msg::Image(url, path) => {
+                self.fetching.remove(&url);
+                self.pictures.insert(url, path);
+            }
+            Msg::Tools(r) => {
+                self.tools = match r {
+                    Ok(v) => Scan::Done(vec![v]),
+                    Err(e) => {
+                        self.toast(&e);
+                        Scan::Failed(e)
+                    }
+                };
+            }
+            Msg::PlaybackDone(ended) => self.played(&ended),
+        }
+    }
+
+    fn played(&mut self, ended: &watch::Ended) {
+        self.positions = player::load_positions(&self.data);
+        // The speed picked in the player is kept for the next video.
+        if let Some(speed) = ended.speed
+            && SPEEDS.iter().any(|x| (x - speed).abs() < 1e-6)
+            && (speed - self.prefs.speed).abs() > 1e-6
+        {
+            self.prefs.speed = speed;
+            self.save_prefs();
+        }
+        // History is kept here, so it is up to date at once.
+        if self.tube.pages.contains_key(ytc::feeds::HISTORY) {
+            self.effect(Effect::Load(ytc::feeds::HISTORY.into()));
+        }
+    }
+
+    fn reset_requests(&mut self) {
+        self.account_generation += 1;
+        self.search_generation += 1;
+        self.page_requests.clear();
+        self.home_prefetches = 0;
+    }
+
+    /// Show the first recommendations immediately, then fill out a short
+    /// Home page without making the user wait at its last row.
+    fn prefetch_home(&mut self) {
+        if self.accounts.active().is_none() || self.home_prefetches >= 2 {
+            return;
+        }
+        let Some(page) = self
+            .tube
+            .pages
+            .get(ytc::feeds::HOME)
+            .and_then(|p| p.items().first())
+        else {
+            return;
+        };
+        if page.shelves.len() >= 8 && page.tiles().len() >= 48 {
+            return;
+        }
+        if let Some(token) = page.continuation.clone() {
+            self.home_prefetches += 1;
+            self.effect(Effect::LoadMore {
+                browse_id: ytc::feeds::HOME.into(),
+                token,
+            });
+        }
+    }
+
+    fn fetch_pictures(&mut self) {
+        let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
+        for url in wanted {
+            if self.pictures.contains_key(&url)
+                || self.fetching.contains(&url)
+                || self.fetching.len() >= PICTURE_JOBS
+            {
+                continue;
+            }
+            self.fetching.insert(url.clone());
+            let cache = self.cache.clone();
+            self.jobs.spawn(move || {
+                let path = pictures::fetch_image(&cache, &url);
+                Msg::Image(url, path)
+            });
+        }
+    }
+
+    fn loading(&self) -> bool {
+        matches!(self.tube.current(), Some(Scan::Busy))
+            || matches!(self.tools, Scan::Busy)
+            || matches!(
+                self.tube.screen(),
+                Some(
+                    Screen::Page {
+                        page: Scan::Busy,
+                        ..
+                    } | Screen::Search {
+                        results: Scan::Busy,
+                        ..
+                    } | Screen::SignIn { .. }
+                        | Screen::Menu {
+                            details: Scan::Busy,
+                            ..
+                        }
+                )
+            )
+    }
+}
+
+impl AppSection for YouTube {
+    fn open(&mut self, _ctx: &egui::Context) {
+        if !self.opened {
+            self.opened = true;
+            let c = self.ctx();
+            for e in self.tube.reload(c) {
+                self.effect(e);
+            }
+        }
+    }
+
+    fn handle(&mut self, _ctx: &egui::Context, action: Action) -> Flow {
+        if self.playback.active() {
+            self.playback.key(action);
+            return Flow::Stay;
+        }
+        let c = self.ctx();
+        let positions = &self.positions;
+        let resumable = |id: &str| positions.iter().any(|(x, _)| x == id);
+        for e in self.tube.handle(action, c, &resumable) {
+            self.effect(e);
+        }
+        if std::mem::take(&mut self.leave) {
+            Flow::Leave
+        } else {
+            Flow::Stay
+        }
+    }
+
+    fn update(&mut self, _ctx: &egui::Context) -> Flow {
+        for msg in self.jobs.drain() {
+            self.message(msg);
+        }
+        self.fetch_pictures();
+        match self.playback.finished() {
+            Some(Exit::Home) => return Flow::Leave,
+            Some(Exit::Failed(e)) => self.toast(&e),
+            Some(Exit::Back) | None => {}
+        }
+        Flow::Stay
+    }
+
+    fn draw(&mut self, c: &Canvas, now: f64) {
+        let pics = screens::Pics {
+            images: &self.images,
+            cache: &self.pictures,
+            wanted: &self.wanted,
+        };
+        let view = screens::View {
+            tube: &self.tube,
+            accounts: &self.accounts,
+            prefs: &self.prefs,
+            pics: &pics,
+            positions: &self.positions,
+            votes: &self.votes,
+            tools: &self.tools,
+            now,
+        };
+        screens::draw(c, &view);
+        if let Some((text, until)) = &self.toast {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.toast = None;
+            } else {
+                widgets::toast(c, text, (left.as_secs_f32() / 0.3).min(1.0));
+            }
+        }
+        if !self.wanted.borrow().is_empty() || self.toast.is_some() || self.loading() {
+            c.ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn text_mode(&self) -> bool {
+        !self.playback.active() && self.tube.text_mode()
+    }
+
+    fn playing(&self) -> bool {
+        self.playback.active()
+    }
+}
+
+impl Drop for YouTube {
+    fn drop(&mut self) {
+        self.sign_in_wait.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn player_config(data: &Path, tint: Rgb) -> tv_player::Config {
+    let extra_args = match playback::script("cattube-osd.lua", OSD) {
+        Ok(script) => watch::mpv_args(data, &script, tint),
+        Err(e) => {
+            eprintln!("youtube: no control bar ({e})");
+            Vec::new()
+        }
+    };
+    tv_player::Config {
+        extra_args,
+        ..Default::default()
+    }
+}
+
+/// Unix time in seconds.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// What was searched lately, newest first.
+fn recent_searches(data: &Path) -> Vec<String> {
+    std::fs::read_to_string(data.join("searches.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(cattube_core::tube::RECENT_SEARCHES)
+        .map(str::to_string)
+        .collect()
+}
+
+fn search_matches(tube: &Tube, current: u64, received: u64, query: &str) -> bool {
+    current == received
+        && matches!(tube.screen(), Some(Screen::Search { osk, .. }) if osk.text().trim() == query.trim())
+}
+
+/// Add where videos stopped to `positions.conf`.
+fn save_positions(data: &std::path::Path, ended: &[(String, f64, Option<f64>)]) {
+    if ended.is_empty() {
+        return;
+    }
+    let path = data.join("positions.conf");
+    let mut list = std::fs::read_to_string(&path)
+        .map(|t| player::parse_positions(&t))
+        .unwrap_or_default();
+    for (id, pos, dur) in ended {
+        player::remember(&mut list, id, *pos, *dur);
+    }
+    let _ = std::fs::create_dir_all(data);
+    let _ = std::fs::write(&path, player::positions_text(&list));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_replies_follow_the_current_query_and_request() {
+        let (mut tube, _) = Tube::open(Ctx::default());
+        tube.header = true;
+        tube.header_index = Section::ALL
+            .iter()
+            .position(|s| *s == Section::Search)
+            .unwrap();
+        tube.handle(Action::Ok, Ctx::default(), &|_| false);
+        if let Some(Screen::Search { osk, .. }) = tube.stack.last_mut() {
+            osk.set_text("new query");
+        }
+        assert!(search_matches(&tube, 2, 2, "new query"));
+        assert!(!search_matches(&tube, 2, 1, "new query"));
+        assert!(!search_matches(&tube, 2, 2, "old query"));
+        tube.stack.pop();
+        assert!(!search_matches(&tube, 2, 2, "new query"));
+    }
+}
+
+/// Against the real YouTube: `cargo test -p tv-app live -- --ignored`.
+/// Nothing is signed in and the user's own files are not touched.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    fn data() -> PathBuf {
+        std::env::temp_dir().join("tv-youtube-live")
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn sign_in_gives_a_code() {
+        let code = auth::sign_in_code("0123456789abcdef0123456789abcdef").unwrap();
+        assert!(!code.user_code.is_empty() && code.url.contains("google.com"));
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn lists_search_and_pictures() {
+        let ctx = ytc::context("en", "HU");
+        let home = api::page(&ctx, ytc::feeds::HOME, None).unwrap();
+        assert!(home.tiles().iter().any(Tile::playable));
+        let found = api::search(&ctx, "árvíztűrő tükörfúrógép", None).unwrap();
+        let tile = found.tiles().into_iter().find(Tile::playable).unwrap();
+        api::details(&ctx, &tile.id, None).unwrap();
+        assert!(!api::suggestions("cica").is_empty());
+        let blurred = format!("{}#blur", tile.thumb);
+        let picture = pictures::fetch_image(&data().join("cache"), &blurred).unwrap();
+        assert!(tv_ui::images::decode_png(&picture).is_some());
+    }
+
+    /// Opens a small window with sound.
+    #[test]
+    #[ignore = "needs the internet and mpv"]
+    fn a_video_plays_and_back_leaves_it() {
+        println!("{}", tools::ensure(&data()).unwrap());
+        let mut config = player_config(&data(), (239, 68, 68));
+        config.fullscreen = false;
+        config
+            .extra_args
+            .extend(["--geometry=640x360".into(), "--volume=10".into()]);
+        let mut player = tv_player::Player::new(config);
+        player.start().unwrap();
+        let client = player.client().unwrap().clone();
+        let prefs = prefs::Prefs::default();
+        let session = watch::Session {
+            first: Tile {
+                id: "aqz-KE-bpKQ".into(),
+                title: "Big Buck Bunny".into(),
+                ..Tile::default()
+            },
+            start: 30.0,
+            queue: Vec::new(),
+            ctx: ytc::context("en", "HU"),
+            refresh: None,
+            cache: data().join("cache"),
+            data: data(),
+            autoplay: prefs.autoplay,
+            sponsorblock: Some(prefs.sb_categories),
+            max_height: 720,
+            codec: prefs.codec,
+            hdr: false,
+            speed: 1.0,
+            subs_on: false,
+            sub_lang: prefs.sub_lang,
+            buffer_mib: prefs.buffer,
+            region: prefs.region,
+        };
+        let started = Instant::now();
+        let viewer = std::thread::spawn(move || {
+            let place = || {
+                client
+                    .get_property("time-pos")
+                    .ok()
+                    .and_then(|p| p.as_f64())
+            };
+            while place().is_none_or(|p| p < 33.0) && started.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            println!("3 s played after {:?}", started.elapsed());
+            // Back, as the remote sends it.
+            let key = |k: &str| client.command(&["keypress".into(), k.into()]).unwrap();
+            key("ESC");
+        });
+        let (exit, ended) = watch::watch(&mut player, &session);
+        viewer.join().unwrap();
+        assert_eq!(exit, Exit::Back);
+        assert!(ended.positions[0].1 >= 33.0, "{ended:?}");
+        assert!(player::checkpoint(&data(), "aqz-KE-bpKQ").is_some());
+    }
+}

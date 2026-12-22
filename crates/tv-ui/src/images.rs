@@ -36,6 +36,20 @@ impl Images {
         Self::default()
     }
 
+    /// Texture for a picture file at up to `MAX_SIDE`. Small files load at
+    /// once, big ones on a worker.
+    pub fn get(&self, ctx: &egui::Context, path: &str) -> Option<egui::TextureId> {
+        self.get_inner(ctx, path, MAX_SIDE, false)
+    }
+
+    /// Width and height of a picture that [`Images::get`] has loaded.
+    pub fn size(&self, path: &str) -> Option<[usize; 2]> {
+        self.cache
+            .borrow()
+            .get(path)
+            .and_then(|t| t.as_ref().map(|t| t.size()))
+    }
+
     /// Texture for a PNG (or SVG) file, loading it on first use. An SVG
     /// returns `None` until its PNG has been rendered in the background.
     /// Artwork always decodes on a worker. Full-screen art keeps its 4K pixels;
@@ -149,7 +163,11 @@ impl Images {
 
 /// Apply dimension limits before allocating the decoded pixel buffer.
 pub fn decode_png(path: &str) -> Option<image::DynamicImage> {
-    let mut reader = image::ImageReader::open(path).ok()?;
+    // By content: a downloaded picture's name does not always tell its format.
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(DECODE_LIMIT);
     limits.max_image_height = Some(DECODE_LIMIT);
