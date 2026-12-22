@@ -15,7 +15,7 @@ Teljes képernyős Windows app, amitől a PC TV boxként működik. Három rész
 
 ## Indítás
 
-Windows 10 vagy 11 kell hozzá, a [Rust](https://rustup.rs), a Visual Studio C++ Build Tools és az [mpv](https://mpv.io) a PATH-on.
+Windows 10 vagy 11 kell hozzá, a [Rust](https://rustup.rs), a Visual Studio C++ Build Tools és az [mpv](https://mpv.io) 0.39 vagy újabb a PATH-on.
 
 ```powershell
 git clone https://github.com/MarkVebeer/tv-kliens

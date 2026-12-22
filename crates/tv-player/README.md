@@ -40,6 +40,7 @@ A keresés sorrendje: `mpv` mappa a program mellett, majd a PATH. A példa és a
 
 ## Feltételezések
 
+- Az mpv 0.39 vagy újabb. A régebbi nem ismeri a `--media-controls` kapcsolót, és nem indul el.
 - Várakozás közben az mpv-nek nincs ablaka (`--force-window=no`), így az app látszik. Beágyazva is csak videó közben van gyerekablaka.
 - A felhasználó saját mpv beállításai nem számítanak (`--no-config`).
 - A Back és a Home jelentéséről az app dönt, nem az mpv.

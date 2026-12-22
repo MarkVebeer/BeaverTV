@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use tv_player::json::Json;
 use tv_player::{Config, EndReason, Event, Media, PlayOptions, Player, Subtitle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, EnumWindows, FindWindowExW, GetClientRect, GetMessageW,
     GetWindowThreadProcessId, IsWindowVisible, MSG, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_POPUP,
@@ -414,6 +417,9 @@ fn windows_of(pid: u32, parent: HWND) -> (usize, Option<(i32, i32)>) {
 #[test]
 #[ignore = "needs mpv and a desktop"]
 fn a_video_stays_inside_the_window_it_is_given() {
+    // Like the app: sizes in real pixels at any display scaling.
+    // SAFETY: no pointers involved.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let (send, window) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // SAFETY: a plain window of a class Windows has. This thread made it

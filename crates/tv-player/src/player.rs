@@ -464,6 +464,11 @@ fn arguments(config: &Config, address: &str) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    if config.window.is_some() {
+        // Otherwise Windows gives the media buttons to mpv as well, also
+        // while another program is in front.
+        args.push("--media-controls=no".into());
+    }
     args.push(match config.window {
         // Window handles have 32 bits, and mpv takes no negative number.
         Some(window) => format!("--wid={}", window as u32),
