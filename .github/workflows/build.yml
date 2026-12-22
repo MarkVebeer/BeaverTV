@@ -27,3 +27,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libudev-dev
       - run: cargo +stable build --workspace --locked
       - run: cargo +stable test --workspace --locked --no-fail-fast
+      # The probe is its own workspace, so the steps above leave it out.
+      - if: runner.os == 'Windows'
+        run: cargo +stable build --locked --manifest-path probak/moonlight-home/Cargo.toml

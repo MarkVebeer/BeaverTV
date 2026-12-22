@@ -1,7 +1,7 @@
 //! A small JSON parser and string writer, enough for mpv's IPC.
 //!
 //! Taken from CatTube 1.0.6 (`cattube-core/src/mpv.rs`), MIT License,
-//! Copyright (c) 2026 coderastic. See `LICENSE-CatTube`.
+//! Copyright (c) 2026 coderastic. See `LICENSE-CatTube.txt`.
 
 /// A parsed JSON value.
 #[derive(Debug, Clone, PartialEq)]
