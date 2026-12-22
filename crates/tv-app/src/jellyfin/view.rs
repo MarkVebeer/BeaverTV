@@ -562,9 +562,10 @@ fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
         let rise = 1.0 - (1.0 - list.appear(("fin-row-in", ri), 0.35 + 0.1 * ri as f32)).powi(3);
         let y = y + 24.0 * (1.0 - rise);
         let tr = list.anim(("fin-row-t", ri), if row_focus { 1.0 } else { 0.0 });
+        // Clear of the ring around a selected card.
         list.text(
             64.0,
-            y,
+            y - 6.0,
             Align2::LEFT_TOP,
             &r.title,
             17.0 + 1.5 * tr,
@@ -963,7 +964,7 @@ fn draw_series(
         let t = focus_t(&list, ("fin-ep", i), in_episodes && i == index);
         let rise = 1.0 - (1.0 - list.appear(("fin-ep-in", i), 0.3 + 0.06 * i as f32)).powi(3);
         let y = y + 20.0 * (1.0 - rise);
-        // Glass focus inside the row.
+        // The shared row focus: accent fill and ring.
         let rect = list.r(64.0, y, 1152.0, rh);
         list.fill(rect, RADIUS, theme::rgba(theme::BG_TOP, 150));
         list.fill(rect, RADIUS, theme::rgba(theme::WHITE, 10));

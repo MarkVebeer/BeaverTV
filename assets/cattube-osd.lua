@@ -399,11 +399,11 @@ local function render()
         end
         a:draw_stop()
     end
-    -- Knob (bigger, with an accent ring, while the bar has focus).
+    -- Knob (bigger, with an accent and a white ring, while the bar has focus).
     local kr = on_bar and 14 or 10
     if on_bar then
         a:new_event()
-        a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" .. ACCENT .. "\\1a&H60&}")
+        a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\3c&HFFFFFF&\\3a&H00&\\1c" .. ACCENT .. "\\1a&H00&}")
         a:draw_start()
         a:round_rect_cw(tx + tw * frac - 22, ty - 18, tx + tw * frac + 22, ty + th + 18, 22)
         a:draw_stop()
@@ -450,7 +450,7 @@ local function render()
         local focused = i == focus and not on_bar
         a:new_event()
         if focused then
-            a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" .. ACCENT .. "\\1a&H00&}")
+            a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\3c&HFFFFFF&\\3a&H00&\\1c" .. ACCENT .. "\\1a&H00&}")
         else
             -- Solid dark, with a hairline: never tinted by the picture.
             a:append("{\\an7\\pos(0,0)\\bord1.5\\shad0\\3c&HFFFFFF&\\3a&HC8&\\1c&H14100E&\\1a&H48&}")
@@ -819,7 +819,7 @@ render_menu = function(a)
         local focused = i == menu.index
         if focused then
             a:new_event()
-            a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" .. ACCENT .. "\\1a&H00&}")
+            a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\3c&HFFFFFF&\\3a&H00&\\1c" .. ACCENT .. "\\1a&H00&}")
             a:draw_start()
             rect(a, px + 16, y, pw - 32, rh - 8, 14)
             a:draw_stop()
@@ -877,7 +877,7 @@ end
 local function pill(a, x, y, w, h, label, focused)
     a:new_event()
     if focused then
-        a:append("{\\an7\\pos(0,0)\\bord1.5\\shad0\\1c" .. ACCENT .. "\\1a&H00&\\3c&HFFFFFF&\\3a&H70&}")
+        a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\1c" .. ACCENT .. "\\1a&H00&\\3c&HFFFFFF&\\3a&H00&}")
     else
         a:append("{\\an7\\pos(0,0)\\bord1\\shad0\\1c&HFFFFFF&\\1a&HE6&\\3c&HFFFFFF&\\3a&HC8&}")
     end
@@ -1213,7 +1213,7 @@ render_related = function(a)
     local x = RX + fx.value
     local y = RY + fy.value - related_scroll * RSTEP
     a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\clip(108,388,1812,1048)\\1a&HFF&\\3c" .. ACCENT .. "\\3a&H00&}")
+    a:append("{\\an7\\pos(0,0)\\bord7\\shad0\\clip(108,388,1812,1048)\\1a&HFF&\\3c&HFFFFFF&\\3a&H00&}")
     a:draw_start()
     rect(a, x, y, RW, RH, 14)
     a:draw_stop()

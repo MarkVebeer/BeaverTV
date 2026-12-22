@@ -27,35 +27,45 @@ pub enum RowKind {
 
 // ---------------------------------------------------------------- focus
 //
-// One focus language for every screen ("subtle, like
-// tvOS"): nothing is drawn outside the focused element, there are no
-// coloured glows, rings or thick outlines, and every soft edge is a real
-// Gaussian (`Canvas::soft_shadow`), never stacked translucent shapes.
+// One focus language for every screen. It starts from CatOS TV's and is
+// stronger, so that the selected thing is obvious from the sofa. Three things
+// mark it everywhere: a white ring around it, light in the accent colour
+// behind it, and everything else staying darker.
 //
-// * Rows, list items, buttons, keys, chips and sheet cards: [`focus_pill`],
-//   a lighter pane inside the element's own bounds (white ~14 % at the
-//   top easing to ~10 %) and a 1-px highlight along its top edge. The
-//   focused label goes full white; the others stay dimmer.
-// * Tiles and posters: [`lifted`] the rect (×1.06 and up a little), draw
-//   [`focus_lift`] (a soft shadow) before the tile and [`focus_sheen`]
-//   (a white 12 % → 0 % sheen and a hairline) after its fill. Unfocused
-//   tiles stay flat.
-// * Motion: `Canvas::anim` eases out over 0.18 s; the scale and the
-//   gliding row highlight move together.
+// * Rows, list items, buttons, keys, chips and sheet cards: [`focus_pill`]
+//   fills the element with the accent and draws the ring.
+// * Tiles and posters: [`lifted`] the rect, draw [`focus_lift`] (shadow and
+//   light) before the tile and [`focus_sheen`] (the ring; a shade on every
+//   other tile) after its picture.
+// * Motion: `Canvas::anim` moves the scale, the ring and the fill together.
 
-/// Focus inside a row / button / key / chip / card (see the module notes).
+/// Room the ring takes outside the element. Lists that clip need as much.
+pub const RING: f32 = 5.0;
+
+/// The white ring around the selected element. A dark line inside it keeps it
+/// visible on bright pictures.
+pub fn focus_ring(c: &Canvas, rect: Rect, radius: f32, t: f32) {
+    if t <= 0.01 {
+        return;
+    }
+    let a = |v: f32| (v * t.min(1.0)) as u8;
+    let ring = |out: f32, width: f32, color: Color32| {
+        c.outline(rect.expand(c.len(out)), radius + out, width, color);
+    };
+    ring(2.0, 2.0, theme::rgba(theme::BG_BOTTOM, a(230.0)));
+    ring(RING, 3.0, theme::rgba(theme::WHITE, a(255.0)));
+}
+
+/// Focus of a row / button / key / chip / card. Draw it before the label.
 pub fn focus_pill(c: &Canvas, rect: Rect, radius: f32, t: f32) {
     if t <= 0.01 {
         return;
     }
-    c.rounded_gradient(
-        rect,
-        radius,
-        theme::WHITE,
-        (36.0 * t) as u8,
-        (26.0 * t) as u8,
-    );
-    c.top_highlight(rect, radius, theme::rgba(theme::WHITE, (120.0 * t) as u8));
+    let a = |v: f32| (v * t.min(1.0)) as u8;
+    c.soft_shadow(rect, radius, 12.0, 0.0, theme::accent_a(a(110.0)));
+    c.fill(rect, radius, theme::accent_a(a(170.0)));
+    c.rounded_gradient(rect, radius, theme::WHITE, a(36.0), a(10.0));
+    focus_ring(c, rect, radius, t);
 }
 
 /// Colour between `a` and `b` (t = 0 → a, 1 → b).
@@ -88,14 +98,15 @@ pub fn bar_pill(c: &Canvas, rect: Rect, radius: f32, t: f32) {
         radius,
         theme::rgba(theme::WHITE, (60.0 + 100.0 * t) as u8),
     );
+    focus_ring(c, rect, radius, t);
 }
 
 /// How much a focused tile grows in lists, and on the home screen, where the
 /// focused tile is the one thing to look at.
-pub const LIFT: f32 = 0.06;
+pub const LIFT: f32 = 0.08;
 pub const HOME_LIFT: f32 = 0.14;
 
-/// A focused tile's rect: scaled up 6 % and lifted.
+/// A focused tile's rect: scaled up 8 % and lifted.
 pub fn lifted(c: &Canvas, rect: Rect, t: f32) -> Rect {
     lifted_by(c, rect, t, LIFT)
 }
@@ -121,7 +132,7 @@ pub fn home_glow(c: &Canvas, rect: Rect, radius: f32, t: f32, tint: theme::Rgb) 
     );
 }
 
-/// The soft shadow under a focused tile (draw before the tile).
+/// The shadow and the light behind a focused tile (draw before the tile).
 pub fn focus_lift(c: &Canvas, rect: Rect, radius: f32, t: f32) {
     if t <= 0.01 {
         return;
@@ -133,21 +144,19 @@ pub fn focus_lift(c: &Canvas, rect: Rect, radius: f32, t: f32) {
         12.0 * t,
         theme::rgba(theme::BLACK, (150.0 * t) as u8),
     );
+    c.soft_shadow(rect, radius, 18.0, 0.0, theme::accent_a((150.0 * t) as u8));
 }
 
-/// The light on a focused tile (draw after its fill).
+/// The ring on a focused tile and the shade on the others (draw after the
+/// tile's picture).
 pub fn focus_sheen(c: &Canvas, rect: Rect, radius: f32, t: f32) {
+    let shade = 80.0 * (1.0 - t.clamp(0.0, 1.0));
+    c.fill(rect, radius, theme::rgba(theme::BLACK, shade as u8));
     if t <= 0.01 {
         return;
     }
     c.rounded_gradient(rect, radius, theme::WHITE, (31.0 * t) as u8, 0);
-    c.outline(
-        rect,
-        radius,
-        1.0,
-        theme::rgba(theme::WHITE, (34.0 * t) as u8),
-    );
-    c.top_highlight(rect, radius, theme::rgba(theme::WHITE, (90.0 * t) as u8));
+    focus_ring(c, rect, radius, t);
 }
 
 fn lerp(a: u8, b: u8, t: f32) -> u8 {
@@ -177,13 +186,12 @@ pub fn section(c: &Canvas, x: f32, y: f32, text: &str) {
 pub fn filter_chip(c: &Canvas, rect: Rect, label: &str, selected: bool, t: f32) {
     let r = rect.height() / c.s / 2.0;
     if selected {
-        c.fill(rect, r, theme::rgba(theme::INK, 245));
-        c.top_highlight(rect, r, theme::rgba(theme::WHITE, (150.0 * t) as u8));
+        c.fill(rect, r, theme::rgba(theme::INK, lerp(245, 0, t)));
     } else {
         c.fill(rect, r, theme::rgba(theme::WHITE, 14));
         c.outline(rect, r, 1.0, theme::border());
-        focus_pill(c, rect, r, t);
     }
+    focus_pill(c, rect, r, t);
     c.painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -196,10 +204,10 @@ pub fn filter_chip(c: &Canvas, rect: Rect, label: &str, selected: bool, t: f32) 
                 Weight::Medium
             },
         ),
-        if selected {
-            theme::rgb((12, 14, 22))
-        } else if t > 0.5 {
+        if t > 0.5 {
             theme::text()
+        } else if selected {
+            theme::rgb((12, 14, 22))
         } else {
             theme::text2()
         },
@@ -242,7 +250,16 @@ pub enum ButtonStyle {
 pub fn button(c: &Canvas, rect: Rect, label: &str, style: ButtonStyle, t: f32) {
     let radius = rect.height() / c.s / 2.0;
     let (fill, ink) = match style {
-        ButtonStyle::Primary => (theme::accent(), theme::on_accent()),
+        // Full accent only with focus: next to a focused button, a full one
+        // would look selected as well.
+        ButtonStyle::Primary => (
+            theme::accent_a(lerp(100, 255, t)),
+            if t > 0.5 {
+                theme::on_accent()
+            } else {
+                theme::text()
+            },
+        ),
         ButtonStyle::Secondary => (
             theme::rgba(theme::WHITE, lerp(12, 44, t)),
             if t > 0.5 {
@@ -252,8 +269,6 @@ pub fn button(c: &Canvas, rect: Rect, label: &str, style: ButtonStyle, t: f32) {
             },
         ),
     };
-    // Focus stays inside the pill: the filled styles brighten and
-    // get the frosted band and a light edge; Secondary is glass focus.
     c.fill(rect, radius, fill);
     match style {
         ButtonStyle::Secondary => {
@@ -262,7 +277,7 @@ pub fn button(c: &Canvas, rect: Rect, label: &str, style: ButtonStyle, t: f32) {
         }
         _ if t > 0.01 => {
             c.rounded_gradient(rect, radius, theme::WHITE, (34.0 * t) as u8, 0);
-            c.top_highlight(rect, radius, theme::rgba(theme::WHITE, (150.0 * t) as u8));
+            focus_ring(c, rect, radius, t);
         }
         _ => {}
     }
@@ -389,6 +404,8 @@ pub fn toggle(c: &Canvas, x: f32, y: f32, on: Option<bool>) {
         c.shadow(track, 13.0, 0.0, 14.0, theme::accent_a(90));
     }
     c.fill(track, 13.0, fill);
+    // Keeps the switch apart from a focused row, which is accent too.
+    c.outline(track, 13.0, 1.5, theme::rgba(theme::WHITE, 90));
     c.circle(knob_x, y + 13.0, 10.0, theme::rgb(theme::WHITE));
 }
 
@@ -414,8 +431,8 @@ fn list_row_focus(c: &Canvas, rect: Rect, row: &ListRow, t: f32, own_focus: bool
         return primary_row(c, rect, row, t);
     }
     let radius = ROW_RADIUS;
-    // Resting glass: a faint pane and hairline (no outer glow, no
-    // lift; the focus stays inside the row and the panel).
+    // Resting glass: a faint pane and hairline. A focused row does not lift,
+    // so the list stays still.
     c.fill(rect, radius, theme::rgba(theme::WHITE, 12));
     c.outline(rect, radius, 1.0, theme::rgba(theme::WHITE, 14));
     if own_focus {
@@ -423,13 +440,18 @@ fn list_row_focus(c: &Canvas, rect: Rect, row: &ListRow, t: f32, own_focus: bool
     }
     let (x, y) = c.to_design(rect.min);
     let (w, h) = c.dsize(rect);
-    // The focused row's text is full white; the others a little dimmer.
-    let ink = if row.disabled {
-        theme::text3()
-    } else if t > 0.5 {
-        theme::text()
-    } else {
+    // The focused row's text is full white, and its small text one step
+    // brighter, to read well on the accent.
+    let focused = t > 0.5;
+    let ink = match (row.disabled, focused) {
+        (false, true) => theme::text(),
+        (true, false) => theme::text3(),
+        _ => theme::text2(),
+    };
+    let small = if focused {
         theme::text2()
+    } else {
+        theme::text3()
     };
     let mut tx = x + 22.0;
     if let Some(icon) = row.icon {
@@ -478,7 +500,7 @@ fn list_row_focus(c: &Canvas, rect: Rect, row: &ListRow, t: f32, own_focus: bool
             Align2::LEFT_CENTER,
             &c.fit(row.subtitle, text_w, 13.0, Weight::Regular),
             13.0,
-            theme::text3(),
+            small,
             Weight::Regular,
         );
     }
@@ -509,7 +531,7 @@ fn list_row_focus(c: &Canvas, rect: Rect, row: &ListRow, t: f32, own_focus: bool
             icons::draw(c, "back", rx - 36.0 - vw, cy, 13.0, col);
         }
         Some(RowKind::Action) => {
-            icons::draw(c, "chevron", rx - 6.0, cy, 14.0, theme::text3());
+            icons::draw(c, "chevron", rx - 6.0, cy, 14.0, small);
             if !row.value.is_empty() {
                 value_text(c, rx - 24.0, theme::text2());
             }
@@ -536,6 +558,7 @@ fn primary_row(c: &Canvas, rect: Rect, row: &ListRow, t: f32) {
         1.0 + 0.5 * t,
         theme::rgba(lighten(accent, 0.45 * t), lerp(90, 210, t)),
     );
+    focus_ring(c, rect, radius, t);
     let (x, y) = c.to_design(rect.min);
     let (w, h) = c.dsize(rect);
     let r = (h * 0.32).min(20.0);
