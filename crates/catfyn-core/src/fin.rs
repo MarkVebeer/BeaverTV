@@ -760,9 +760,14 @@ impl Fin {
                         *items = Scan::Busy;
                         return vec![FinEffect::LoadLibrary(lib.id.clone())];
                     }
-                    Action::Ok | Action::OkLong if *index < n => {
+                    Action::Ok if *index < n => {
                         let it = items.items()[*index].clone();
                         return self.open_item(it);
+                    }
+                    // The same menu as on the first page.
+                    Action::OkLong | Action::Options if *index < n => {
+                        let item = items.items()[*index].clone();
+                        self.stack.push(Screen::Details { item, index: 0 });
                     }
                     a => {
                         if let Some(i) = crate::util::grid_move(*index, a, GRID_COLS, n) {
@@ -817,7 +822,8 @@ impl Fin {
             Screen::Details { item, index } => {
                 let acts = detail_actions(item);
                 match action {
-                    Action::Back => return self.back(),
+                    // The menu button also closes what it opened.
+                    Action::Back | Action::Options => return self.back(),
                     Action::Left | Action::Up => *index = index.saturating_sub(1),
                     Action::Right | Action::Down => {
                         *index = (*index + 1).min(acts.len().saturating_sub(1))
@@ -980,6 +986,10 @@ impl Fin {
             }
             Action::Options | Action::OkLong => {
                 if let Some(it) = self.focused_item() {
+                    // A library has nothing to choose from.
+                    if it.kind() == Kind::Library {
+                        return self.open_item(it);
+                    }
                     self.stack.push(Screen::Details { item: it, index: 0 });
                 }
             }
@@ -1548,6 +1558,28 @@ mod tests {
             osk.set_focus(r, c);
         }
         f.handle(Ok, a)
+    }
+
+    #[test]
+    fn the_menu_button_opens_and_closes_an_items_page_in_a_library() {
+        let a = signed_in();
+        let (mut f, _) = Fin::open(&a);
+        f.stack.push(Screen::Library {
+            lib: item("lib", "CollectionFolder"),
+            items: Scan::Done(vec![item("m1", "Movie"), item("s1", "Series")]),
+            index: 1,
+        });
+        for open in [Options, OkLong] {
+            assert!(f.handle(open, &a).is_empty());
+            assert!(
+                matches!(f.stack.last(), Some(Screen::Details { item, .. }) if item.id == "s1")
+            );
+            f.handle(Options, &a);
+            assert!(matches!(
+                f.stack.last(),
+                Some(Screen::Library { index: 1, .. })
+            ));
+        }
     }
 
     #[test]

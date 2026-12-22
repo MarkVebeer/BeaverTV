@@ -773,7 +773,8 @@ impl Tube {
                 let subscribed = details.items().first().is_some_and(|d| d.subscribed);
                 let items = menu_items(tile, ctx.signed_in, resumable(&tile.id));
                 match action {
-                    Action::Back => self.back(),
+                    // The menu button also closes what it opened.
+                    Action::Back | Action::Options => self.back(),
                     Action::Up => {
                         *index = index.saturating_sub(1);
                         vec![]
@@ -1784,6 +1785,10 @@ mod tests {
             t.handle(OkLong, IN, &resumable),
             vec![Effect::Details("aaaaaaaaaaa".into())]
         );
+        // The menu button closes the menu and opens it again.
+        t.handle(Options, IN, &resumable);
+        assert!(matches!(t.stack.last(), Some(Screen::Browse)));
+        t.handle(Options, IN, &resumable);
         // Play, Start over, Channel, Like, Dislike, Subscribe, Watch later.
         t.handle(Down, IN, &resumable);
         assert!(matches!(
