@@ -78,7 +78,7 @@ tv-kliens/
 ```
 
 - Minden rész a `tv-app` egy modulja, és a `section.rs` `Section` felületén kapcsolódik a kezdőlaphoz. A YouTube kódja a `tv-app/src/youtube`, a Jellyfiné a `tv-app/src/jellyfin` mappában van.
-- Minden résznek saját mpv folyamata van. Ezt a `tv-app/src/playback.rs` intézi.
+- Minden résznek saját mpv folyamata van, és a videó az app ablakában megy. Ezt a `tv-app/src/playback.rs` intézi.
 - A két motor a `tv-platform` crate-en keresztül éri el a Windowst.
 - Az mpv-t csak a `tv-player` vezérli. A motorok az mpv indítási kapcsolóit állítják össze.
 - A motorok ablak és hálózat nélkül tesztelhetők.
