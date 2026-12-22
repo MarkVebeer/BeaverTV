@@ -570,7 +570,8 @@ impl Canvas {
         // Frost: a veil that softens the colour into a glassy haze, and a
         // faint sheen along the top edge.
         self.fill(self.screen, 0.0, theme::rgba(theme::BG_TOP, 50));
-        let sheen = self.r(0.0, 0.0, 1280.0, 240.0);
+        let mut sheen = self.screen;
+        sheen.max.y = self.p(0.0, 240.0).y;
         self.vgradient(
             sheen,
             theme::rgba(theme::WHITE, 8),
