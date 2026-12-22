@@ -157,6 +157,7 @@ fn key_name(action: Action) -> Option<&'static str> {
         Action::Right => "RIGHT",
         Action::Ok | Action::OkLong => "ENTER",
         Action::Back => "ESC",
+        Action::Options => "MENU",
         _ => return None,
     })
 }

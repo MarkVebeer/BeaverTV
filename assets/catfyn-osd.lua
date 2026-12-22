@@ -847,6 +847,11 @@ local function on_back()
     if shown then hide() else mp.commandv("script-message", "tv-back") end
 end
 
+-- The menu button opens the control bar, and closes what is open.
+local function on_menu()
+    if vol or card or menu or shown then on_back() else on_ok() end
+end
+
 for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do
     mp.add_forced_key_binding(k, "catfyn-ok-" .. k, on_ok)
 end
@@ -856,6 +861,7 @@ mp.add_forced_key_binding("UP", "catfyn-up", on_up)
 mp.add_forced_key_binding("DOWN", "catfyn-down", on_down)
 mp.add_forced_key_binding("ESC", "catfyn-back", on_back)
 mp.add_forced_key_binding("BS", "catfyn-back-bs", on_back)
+mp.add_forced_key_binding("MENU", "catfyn-menu", on_menu)
 -- mpv's default double-click binding takes the video out of full screen.
 mp.add_forced_key_binding("MBTN_LEFT_DBL", "catfyn-no-fullscreen", function() end)
 -- Media keys keep working through the input conf; the bar follows pause.

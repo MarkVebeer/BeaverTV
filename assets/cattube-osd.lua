@@ -1433,6 +1433,11 @@ local function on_back()
     end
 end
 
+-- The menu button opens the control bar, and closes what is open.
+local function on_menu()
+    if card or related or menu or shown then on_back() else on_ok() end
+end
+
 for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do
     mp.add_forced_key_binding(k, "cattube-ok-" .. k, on_ok)
 end
@@ -1443,6 +1448,7 @@ mp.add_forced_key_binding("DOWN", "cattube-down", on_down, { repeatable = true }
 mp.add_forced_key_binding("ESC", "cattube-back", on_back)
 mp.add_forced_key_binding("BS", "cattube-back-bs", on_back)
 mp.add_forced_key_binding("GO_BACK", "cattube-back-remote", on_back)
+mp.add_forced_key_binding("MENU", "cattube-menu", on_menu)
 -- Media keys keep working through the input conf; the bar follows pause.
 mp.observe_property("pause", "native", function(_, paused)
     if not related then
