@@ -44,7 +44,7 @@ A keresés sorrendje: `mpv` mappa a program mellett, majd a PATH. A példa és a
 - Várakozás közben az mpv-nek nincs ablaka (`--force-window=no`), így az app látszik. Beágyazva is csak videó közben van gyerekablaka.
 - A felhasználó saját mpv beállításai nem számítanak (`--no-config`).
 - A Back és a Home jelentéséről az app dönt, nem az mpv.
-- A YouTube-hoz szükséges yt-dlp beállítások és a két eredeti vezérlősáv még nincsenek bekötve. Az `extra_args` erre való.
+- A YouTube yt-dlp beállításait és a két vezérlősávot a `tv-app` adja át, az `extra_args` és a `PlayOptions::options` mezőben.
 
 ## Az mpv mellékelése
 
