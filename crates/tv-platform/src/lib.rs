@@ -7,7 +7,6 @@ compile_error!("tv-kliens is for Windows only. Build with --target x86_64-pc-win
 
 pub mod dirs;
 pub mod fs;
-pub mod home_key;
-pub mod media_keys;
 pub mod process;
+pub mod remote_keys;
 pub mod system;

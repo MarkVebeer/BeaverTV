@@ -24,7 +24,7 @@ use shell::{App, Shell};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use tv_input::{InputEvent, InputMapper, RawKey, Source};
-use tv_platform::{home_key, media_keys};
+use tv_platform::remote_keys::{self, RemoteKey};
 use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
 use youtube::YouTube;
@@ -65,32 +65,32 @@ fn apps(ctx: &egui::Context) -> Vec<App> {
 struct Window {
     shell: Shell,
     mapper: InputMapper,
-    /// Controllers and the Browser Home key, which do not come through the
-    /// window.
+    /// Controllers and the buttons that the window library does not report.
     outside: Receiver<InputEvent>,
 }
 
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
+        let (tx, outside) = channel();
+        pad::listen(cc.egui_ctx.clone(), tx.clone());
         if let Ok(handle) = cc.window_handle()
             && let RawWindowHandle::Win32(window) = handle.as_raw()
         {
             playback::set_window(window.hwnd.get());
-            media_keys::watch(window.hwnd.get(), playback::media_key);
-        }
-        let (tx, outside) = channel();
-        pad::listen(cc.egui_ctx.clone(), tx.clone());
-        let ctx = cc.egui_ctx.clone();
-        home_key::watch(move |down| {
-            let source = Source::Key(RawKey::BrowserHome);
-            let _ = tx.send(if down {
-                InputEvent::Press(source)
-            } else {
-                InputEvent::Release(source)
+            let ctx = cc.egui_ctx.clone();
+            remote_keys::watch(window.hwnd.get(), move |key| {
+                let source = Source::Key(match key {
+                    RemoteKey::Home => RawKey::BrowserHome,
+                    RemoteKey::Menu => RawKey::Menu,
+                    _ => return playback::media_key(key),
+                });
+                let _ = tx.send(InputEvent::Press(source));
+                let _ = tx.send(InputEvent::Release(source));
+                ctx.request_repaint();
+                true
             });
-            ctx.request_repaint();
-        });
+        }
         Self {
             shell: Shell::new(apps(&cc.egui_ctx)),
             mapper: InputMapper::new(),
@@ -102,7 +102,6 @@ impl Window {
         let mut events = keys::collect(ctx);
         events.extend(self.outside.try_iter());
         let active = ctx.input(|i| i.focused);
-        home_key::set_wanted(active);
         if !active {
             // Another program is in front, for example a game in Moonlight.
             self.mapper.reset();

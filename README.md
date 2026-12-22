@@ -35,7 +35,7 @@ Ha a kép nem jelenik meg, kapcsolj OpenGL-re a `TV_KLIENS_RENDERER=glow` körny
 | OK | Enter, Space, bal kattintás | A |
 | Back | Escape, Backspace, Browser Back, jobb kattintás | B |
 | Home | Home, Browser Home, Alt+Home | View, Xbox gomb |
-| Menü a kijelölt elemhez | OK nyomva tartva, F2 | A nyomva tartva, Menu |
+| Menü a kijelölt elemhez | OK nyomva tartva, menü billentyű, F2 | A nyomva tartva, Menu |
 
 Egy gombnyomás egy lépés. A Back arra a csempére visz vissza, ahol voltál. A Home bárhonnan a kezdőlapra visz.
 

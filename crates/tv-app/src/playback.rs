@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tv_input::Action;
-use tv_platform::media_keys::MediaKey;
+use tv_platform::remote_keys::RemoteKey;
 use tv_player::{Client, Config, Event, Player};
 
 /// The app's window. Videos play in it.
@@ -35,18 +35,20 @@ pub fn set_window(window: isize) {
 }
 
 /// Press a media button in the video that plays. False when none does.
-pub fn media_key(key: MediaKey) -> bool {
+pub fn media_key(key: RemoteKey) -> bool {
     let playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(client) = &*playing else {
         return false;
     };
     let key = match key {
-        MediaKey::PlayPause => "PLAYPAUSE",
-        MediaKey::Play => "PLAY",
-        MediaKey::Pause => "PAUSE",
-        MediaKey::Stop => "STOP",
-        MediaKey::FastForward => "FORWARD",
-        MediaKey::Rewind => "REWIND",
+        RemoteKey::PlayPause => "PLAYPAUSE",
+        RemoteKey::Play => "PLAY",
+        RemoteKey::Pause => "PAUSE",
+        RemoteKey::Stop => "STOP",
+        RemoteKey::FastForward => "FORWARD",
+        RemoteKey::Rewind => "REWIND",
+        // These come as an `Action`.
+        RemoteKey::Home | RemoteKey::Menu => return false,
     };
     client.send(&["keypress".into(), key.into()]).is_ok()
 }

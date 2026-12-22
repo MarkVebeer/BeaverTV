@@ -1,8 +1,12 @@
-//! The media buttons of remotes: Play/Pause, Stop, Fast Forward and Rewind.
+//! The buttons of remotes that the window library does not report: Home,
+//! Menu, Play/Pause, Stop, Fast Forward and Rewind.
 //!
-//! The window library does not report these keys, so this looks at the
-//! window's messages before it does. Windows sends an "app command" for
-//! them, and for most remotes a key message as well.
+//! This looks at the window's messages before the library does. Windows
+//! sends an "app command" for most of them, a key message, or both.
+//!
+//! A low-level keyboard hook is no use for this: Windows does not call it
+//! while a window of the same program is in front, because the window library
+//! reads raw input.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -12,12 +16,18 @@ use windows_sys::Win32::System::SystemServices::{
     APPCOMMAND_MEDIA_PLAY, APPCOMMAND_MEDIA_PLAY_PAUSE, APPCOMMAND_MEDIA_REWIND,
     APPCOMMAND_MEDIA_STOP,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_MEDIA_PLAY_PAUSE, VK_MEDIA_STOP};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_APPS, VK_BROWSER_HOME, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_STOP,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_APPCOMMAND, WM_KEYDOWN, WM_KEYUP};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaKey {
+pub enum RemoteKey {
+    /// "Browser Home". Windows would open the web browser for it.
+    Home,
+    /// The menu key of keyboards.
+    Menu,
     PlayPause,
     Play,
     Pause,
@@ -26,7 +36,7 @@ pub enum MediaKey {
     Rewind,
 }
 
-type Callback = Box<dyn FnMut(MediaKey) -> bool>;
+type Callback = Box<dyn FnMut(RemoteKey) -> bool>;
 
 struct Watch {
     callback: Callback,
@@ -47,14 +57,14 @@ const HELD: Duration = Duration::from_millis(1200);
 #[derive(Default)]
 struct Presses {
     /// The last message, until its partner has come.
-    single: Option<(u32, MediaKey, Instant)>,
+    single: Option<(u32, RemoteKey, Instant)>,
     /// The last message of the key that is down.
-    held: Option<(MediaKey, Instant)>,
+    held: Option<(RemoteKey, Instant)>,
 }
 
 impl Presses {
     /// Whether this message starts a new press.
-    fn starts(&mut self, message: u32, key: MediaKey, now: Instant) -> bool {
+    fn starts(&mut self, message: u32, key: RemoteKey, now: Instant) -> bool {
         let repeat = self.held.is_some_and(|(k, at)| k == key && now - at < HELD);
         let partner = self
             .single
@@ -76,7 +86,7 @@ impl Presses {
 /// the program that plays music, for example.
 ///
 /// Call this once, on the thread that made the window.
-pub fn watch(window: isize, callback: impl FnMut(MediaKey) -> bool + 'static) {
+pub fn watch(window: isize, callback: impl FnMut(RemoteKey) -> bool + 'static) {
     WATCH.set(Some(Watch {
         callback: Box::new(callback),
         presses: Presses::default(),
@@ -84,26 +94,25 @@ pub fn watch(window: isize, callback: impl FnMut(MediaKey) -> bool + 'static) {
     // SAFETY: the function has the signature Windows asks for and lives as
     // long as the program. A bad window handle only makes the call fail.
     if unsafe { SetWindowSubclass(window as HWND, Some(messages), 1, 0) } == 0 {
-        eprintln!("tv-kliens: cannot watch the media buttons");
+        eprintln!("tv-kliens: cannot watch the buttons of remotes");
     }
 }
 
-/// The command is in the high word; its top four bits name the device.
-fn app_command(lparam: LPARAM) -> u32 {
-    (lparam >> 16) as u32 & 0x0FFF
-}
-
-fn media_key(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<MediaKey> {
+fn remote_key(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<RemoteKey> {
     match message {
-        WM_KEYDOWN if wparam == usize::from(VK_MEDIA_PLAY_PAUSE) => Some(MediaKey::PlayPause),
-        WM_KEYDOWN if wparam == usize::from(VK_MEDIA_STOP) => Some(MediaKey::Stop),
-        WM_APPCOMMAND => match app_command(lparam) {
-            APPCOMMAND_MEDIA_PLAY_PAUSE => Some(MediaKey::PlayPause),
-            APPCOMMAND_MEDIA_PLAY => Some(MediaKey::Play),
-            APPCOMMAND_MEDIA_PAUSE => Some(MediaKey::Pause),
-            APPCOMMAND_MEDIA_STOP => Some(MediaKey::Stop),
-            APPCOMMAND_MEDIA_FAST_FORWARD => Some(MediaKey::FastForward),
-            APPCOMMAND_MEDIA_REWIND => Some(MediaKey::Rewind),
+        WM_KEYDOWN if wparam == usize::from(VK_BROWSER_HOME) => Some(RemoteKey::Home),
+        WM_KEYDOWN if wparam == usize::from(VK_APPS) => Some(RemoteKey::Menu),
+        WM_KEYDOWN if wparam == usize::from(VK_MEDIA_PLAY_PAUSE) => Some(RemoteKey::PlayPause),
+        WM_KEYDOWN if wparam == usize::from(VK_MEDIA_STOP) => Some(RemoteKey::Stop),
+        // The command is in the high word; its top four bits name the device.
+        WM_APPCOMMAND => match (lparam >> 16) as u32 & 0x0FFF {
+            APPCOMMAND_BROWSER_HOME => Some(RemoteKey::Home),
+            APPCOMMAND_MEDIA_PLAY_PAUSE => Some(RemoteKey::PlayPause),
+            APPCOMMAND_MEDIA_PLAY => Some(RemoteKey::Play),
+            APPCOMMAND_MEDIA_PAUSE => Some(RemoteKey::Pause),
+            APPCOMMAND_MEDIA_STOP => Some(RemoteKey::Stop),
+            APPCOMMAND_MEDIA_FAST_FORWARD => Some(RemoteKey::FastForward),
+            APPCOMMAND_MEDIA_REWIND => Some(RemoteKey::Rewind),
             _ => None,
         },
         _ => None,
@@ -118,12 +127,7 @@ unsafe extern "system" fn messages(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    if message == WM_APPCOMMAND && app_command(lparam) == APPCOMMAND_BROWSER_HOME {
-        // Otherwise Windows opens the web browser.
-        crate::home_key::app_command();
-        return 1;
-    }
-    if let Some(key) = media_key(message, wparam, lparam) {
+    if let Some(key) = remote_key(message, wparam, lparam) {
         let used = WATCH.with(|w| match w.try_borrow_mut().as_deref_mut() {
             Ok(Some(w)) => !w.presses.starts(message, key, Instant::now()) || (w.callback)(key),
             _ => false,
@@ -154,7 +158,7 @@ mod tests {
         let mut starts = |message, ms| {
             presses.starts(
                 message,
-                MediaKey::PlayPause,
+                RemoteKey::PlayPause,
                 start + Duration::from_millis(ms),
             )
         };
@@ -171,7 +175,7 @@ mod tests {
         let mut starts = |message, ms| {
             presses.starts(
                 message,
-                MediaKey::PlayPause,
+                RemoteKey::PlayPause,
                 start + Duration::from_millis(ms),
             )
         };
@@ -187,24 +191,28 @@ mod tests {
         let mut presses = Presses::default();
         for i in 0..3 {
             let now = start + Duration::from_millis(150 * i);
-            assert!(presses.starts(WM_APPCOMMAND, MediaKey::Rewind, now));
+            assert!(presses.starts(WM_APPCOMMAND, RemoteKey::Rewind, now));
         }
         for i in 10..13 {
             let now = start + Duration::from_millis(150 * i);
-            assert!(presses.starts(WM_KEYDOWN, MediaKey::Stop, now));
+            assert!(presses.starts(WM_KEYDOWN, RemoteKey::Stop, now));
             presses.release();
         }
     }
 
     #[test]
     fn keys_and_app_commands_mean_the_same() {
-        let key = media_key(WM_KEYDOWN, usize::from(VK_MEDIA_PLAY_PAUSE), 1);
-        assert_eq!(key, Some(MediaKey::PlayPause));
+        let key = remote_key(WM_KEYDOWN, usize::from(VK_MEDIA_PLAY_PAUSE), 1);
+        assert_eq!(key, Some(RemoteKey::PlayPause));
         // 0x8000: from a mouse. 0x1000: from a remote.
         for device in [0, 0x1000, 0x8000] {
             let lparam = ((APPCOMMAND_MEDIA_PLAY_PAUSE | device) as LPARAM) << 16;
-            assert_eq!(media_key(WM_APPCOMMAND, 0, lparam), key);
+            assert_eq!(remote_key(WM_APPCOMMAND, 0, lparam), key);
         }
-        assert_eq!(media_key(WM_KEYDOWN, 0x41, 1), None);
+        let home = Some(RemoteKey::Home);
+        assert_eq!(remote_key(WM_KEYDOWN, 0xAC, 1), home);
+        let lparam = (APPCOMMAND_BROWSER_HOME as LPARAM) << 16;
+        assert_eq!(remote_key(WM_APPCOMMAND, 0, lparam), home);
+        assert_eq!(remote_key(WM_KEYDOWN, 0x41, 1), None);
     }
 }

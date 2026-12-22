@@ -12,7 +12,7 @@
 //! | `OkLong`                         | the same, held for 0.6 s     | the same, held for 0.6 s     |
 //! | `Back`                           | Escape, Backspace, Browser Back, right click | B            |
 //! | `Home`                           | Home, Browser Home, Alt+Home | View, Xbox button            |
-//! | `Options`                        | F2                           | Menu                         |
+//! | `Options`                        | F2, menu key                 | Menu                         |
 //!
 //! An air mouse remote sends its OK as a left click and often its Back as a
 //! right click. Pointer movement means nothing.
@@ -53,6 +53,8 @@ pub enum RawKey {
     BrowserBack,
     Home,
     BrowserHome,
+    /// The menu key of keyboards.
+    Menu,
     F2,
 }
 
@@ -121,7 +123,7 @@ impl From<RawKey> for Button {
             RawKey::Enter | RawKey::Space => Self::Ok,
             RawKey::Escape | RawKey::Backspace | RawKey::BrowserBack => Self::Back,
             RawKey::Home | RawKey::BrowserHome => Self::Home,
-            RawKey::F2 => Self::Options,
+            RawKey::F2 | RawKey::Menu => Self::Options,
         }
     }
 }
