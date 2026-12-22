@@ -24,6 +24,24 @@ fn runnable(p: PathBuf) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// The folders on `PATH`. A stray quote in one entry must not hide the rest, as
+/// it does with `std::env::split_paths`: real PCs have such entries, and
+/// Windows itself copes with them.
+pub fn path_dirs() -> Vec<PathBuf> {
+    split_dirs(
+        &std::env::var_os("PATH")
+            .unwrap_or_default()
+            .to_string_lossy(),
+    )
+}
+
+fn split_dirs(path: &str) -> Vec<PathBuf> {
+    path.split(';')
+        .map(|dir| PathBuf::from(dir.replace('"', "").trim()))
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
 /// Find an executable on `PATH` (or check an absolute/relative path).
 pub fn find_executable(name: &str) -> Option<PathBuf> {
     if name.is_empty() {
@@ -32,13 +50,21 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
     if name.contains(std::path::is_separator) || Path::new(name).is_absolute() {
         return runnable(PathBuf::from(name));
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| runnable(dir.join(name)))
+    path_dirs()
+        .into_iter()
+        .find_map(|dir| runnable(dir.join(name)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stray_quote_on_path_does_not_hide_later_folders() {
+        let dirs = split_dirs(r#"C:\A;"C:\B b";C:\GitHub CLI";;relative;D:\mpv"#);
+        let want = [r"C:\A", r"C:\B b", r"C:\GitHub CLI", r"D:\mpv"];
+        assert_eq!(dirs, want.map(PathBuf::from));
+    }
 
     #[test]
     fn finds_the_system_shell() {

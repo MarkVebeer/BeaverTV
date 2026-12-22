@@ -12,11 +12,8 @@ pub fn find_mpv() -> Option<PathBuf> {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.join("mpv").join(MPV)));
-    let on_path = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default()
+    let on_path = tv_platform::process::path_dirs()
         .into_iter()
-        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(MPV));
     beside.into_iter().chain(on_path).find(|p| p.is_file())
 }

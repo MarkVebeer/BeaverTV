@@ -7,6 +7,7 @@ publish = false
 description = "Keeps one mpv process running and controls it over JSON IPC"
 
 [dependencies]
+tv-platform = { path = "../tv-platform" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
