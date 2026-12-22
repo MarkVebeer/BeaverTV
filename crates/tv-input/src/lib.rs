@@ -1,4 +1,5 @@
-//! Remote and controller input, shared by every screen.
+//! Remote and controller input, and the on-screen keyboard ([`osk`]), shared
+//! by every screen.
 //!
 //! Devices report [`InputEvent`]s. [`InputMapper`] turns them into
 //! [`Action`]s. Screens only ever see actions, so a remote and a controller
@@ -11,6 +12,10 @@
 //! | `OkLong`                         | the same, held for 0.6 s     | the same, held for 0.6 s     |
 //! | `Back`                           | Escape, Backspace, Browser Back | B                         |
 //! | `Home`                           | Home                         | View, Xbox button            |
+//! | `Options`                        | F2                           | Menu                         |
+//!
+//! In text mode, while an on-screen keyboard is open, a real keyboard types:
+//! characters arrive as `Char`, Space types a space and Backspace is `Erase`.
 //!
 //! Rules:
 //!
@@ -21,6 +26,8 @@
 //!
 //! The long press model and the key table come from CatTube (MIT, see
 //! `LICENSE-CatTube.txt`).
+
+pub mod osk;
 
 /// How long OK must be held to count as a long press, in seconds.
 pub const LONG_PRESS_SECS: f64 = 0.6;
@@ -42,6 +49,7 @@ pub enum RawKey {
     Backspace,
     BrowserBack,
     Home,
+    F2,
 }
 
 /// A controller button that the app reacts to, by its place on the pad.
@@ -55,6 +63,8 @@ pub enum PadButton {
     South,
     /// B on Xbox, Circle on PlayStation.
     East,
+    /// Menu on Xbox, Options on PlayStation.
+    Start,
     /// View on Xbox, Create on PlayStation.
     Select,
     /// The Xbox or PS button. Windows may keep this one for itself.
@@ -87,6 +97,7 @@ pub enum Button {
     Ok,
     Back,
     Home,
+    Options,
 }
 
 impl From<RawKey> for Button {
@@ -99,6 +110,7 @@ impl From<RawKey> for Button {
             RawKey::Enter | RawKey::Space => Self::Ok,
             RawKey::Escape | RawKey::Backspace | RawKey::BrowserBack => Self::Back,
             RawKey::Home => Self::Home,
+            RawKey::F2 => Self::Options,
         }
     }
 }
@@ -112,6 +124,7 @@ impl From<PadButton> for Button {
             PadButton::DPadRight => Self::Dir(Direction::Right),
             PadButton::South => Self::Ok,
             PadButton::East => Self::Back,
+            PadButton::Start => Self::Options,
             PadButton::Select | PadButton::Guide => Self::Home,
         }
     }
@@ -148,6 +161,8 @@ impl Source {
 pub enum InputEvent {
     Press(Source),
     Release(Source),
+    /// A character typed on a real keyboard.
+    Text(char),
     /// A controller was unplugged or fell asleep: its buttons are up now.
     PadGone(usize),
 }
@@ -165,6 +180,13 @@ pub enum Action {
     OkLong,
     Back,
     Home,
+    /// Opens the menu of the selected thing, like `OkLong`.
+    Options,
+    /// A typed character. Outside text mode only visible ones arrive, and a
+    /// screen with a search can start typing with them.
+    Char(char),
+    /// Delete the last character. Text mode only.
+    Erase,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -193,12 +215,23 @@ impl InputMapper {
         Self::default()
     }
 
-    /// Process the events since the last call, then the timers.
-    pub fn map(&mut self, events: &[InputEvent], now: f64) -> Vec<Action> {
+    /// Process the events since the last call, then the timers. `text_mode` is
+    /// true while an on-screen keyboard is open.
+    pub fn map(&mut self, events: &[InputEvent], now: f64, text_mode: bool) -> Vec<Action> {
         let mut out = Vec::new();
         for event in events {
             match *event {
+                // The space itself arrives as text.
+                InputEvent::Press(Source::Key(RawKey::Space)) if text_mode => {}
+                InputEvent::Press(Source::Key(RawKey::Backspace)) if text_mode => {
+                    out.push(Action::Erase);
+                }
                 InputEvent::Press(source) => self.press(source, now, &mut out),
+                InputEvent::Text(c) => {
+                    if !c.is_control() && (text_mode || !c.is_whitespace()) {
+                        out.push(Action::Char(c));
+                    }
+                }
                 InputEvent::Release(source) => self.release(source, &mut out),
                 InputEvent::PadGone(id) => {
                     self.arrow = self.arrow.filter(|a| a.source.pad() != Some(id));
@@ -239,6 +272,10 @@ impl InputMapper {
             Button::Home => {
                 self.reset();
                 out.push(Action::Home);
+            }
+            Button::Options => {
+                self.reset();
+                out.push(Action::Options);
             }
         }
     }
@@ -352,7 +389,7 @@ mod tests {
         let mut steps = Vec::new();
         for frame in 1..=((to - from) * fps) as u32 {
             let t = from + f64::from(frame) / fps;
-            steps.extend(m.map(&[], t).iter().map(|_| t));
+            steps.extend(m.map(&[], t, false).iter().map(|_| t));
         }
         steps
     }
@@ -361,10 +398,10 @@ mod tests {
     fn one_press_is_one_step_on_every_device() {
         for source in [RIGHT, PAD_RIGHT, Source::Stick(0, Direction::Right)] {
             let mut m = InputMapper::new();
-            assert_eq!(m.map(&[Press(source)], 0.0), [Action::Right]);
-            assert_eq!(m.map(&[], 0.2), []);
-            assert_eq!(m.map(&[Release(source)], 0.3), []);
-            assert_eq!(m.map(&[], 5.0), []);
+            assert_eq!(m.map(&[Press(source)], 0.0, false), [Action::Right]);
+            assert_eq!(m.map(&[], 0.2, false), []);
+            assert_eq!(m.map(&[Release(source)], 0.3, false), []);
+            assert_eq!(m.map(&[], 5.0, false), []);
             assert_eq!(m.next_deadline(), None);
         }
     }
@@ -374,14 +411,14 @@ mod tests {
         let mut m = InputMapper::new();
         let tap = [Press(RIGHT), Release(RIGHT)];
         let events = [tap, tap, tap].concat();
-        assert_eq!(m.map(&events, 0.0), [Action::Right; 3]);
+        assert_eq!(m.map(&events, 0.0, false), [Action::Right; 3]);
     }
 
     #[test]
     fn a_held_arrow_repeats_evenly_at_any_frame_rate() {
         for fps in [30.0, 60.0, 144.0] {
             let mut m = InputMapper::new();
-            m.map(&[Press(DOWN)], 0.0);
+            m.map(&[Press(DOWN)], 0.0, false);
             let steps = hold(&mut m, 0.0, 2.45, fps);
             assert_eq!(steps.len(), 19, "{fps} fps");
             assert!(steps[0] >= REPEAT_DELAY_SECS);
@@ -395,41 +432,41 @@ mod tests {
     #[test]
     fn a_late_frame_makes_one_step_not_a_jump() {
         let mut m = InputMapper::new();
-        m.map(&[Press(DOWN)], 0.0);
-        assert_eq!(m.map(&[], 3.0), [Action::Down]);
-        assert_eq!(m.map(&[], 3.01), []);
+        m.map(&[Press(DOWN)], 0.0, false);
+        assert_eq!(m.map(&[], 3.0, false), [Action::Down]);
+        assert_eq!(m.map(&[], 3.01, false), []);
         // The release is handled before the timer: no step after letting go.
-        assert_eq!(m.map(&[Release(DOWN)], 6.0), []);
+        assert_eq!(m.map(&[Release(DOWN)], 6.0, false), []);
     }
 
     #[test]
     fn the_newest_arrow_wins() {
         let mut m = InputMapper::new();
-        m.map(&[Press(RIGHT)], 0.0);
-        assert_eq!(m.map(&[Press(DOWN)], 0.1), [Action::Down]);
-        assert_eq!(m.map(&[Release(RIGHT)], 0.2), []);
-        assert_eq!(m.map(&[], 0.5), [Action::Down]);
+        m.map(&[Press(RIGHT)], 0.0, false);
+        assert_eq!(m.map(&[Press(DOWN)], 0.1, false), [Action::Down]);
+        assert_eq!(m.map(&[Release(RIGHT)], 0.2, false), []);
+        assert_eq!(m.map(&[], 0.5, false), [Action::Down]);
     }
 
     #[test]
     fn ok_fires_once_on_release() {
         for source in [ENTER, Source::Key(RawKey::Space), PAD_A] {
             let mut m = InputMapper::new();
-            assert_eq!(m.map(&[Press(source)], 0.0), []);
+            assert_eq!(m.map(&[Press(source)], 0.0, false), []);
             assert_eq!(m.next_deadline(), Some(LONG_PRESS_SECS));
-            assert_eq!(m.map(&[Release(source)], 0.1), [Action::Ok]);
-            assert_eq!(m.map(&[Release(source)], 0.2), []);
+            assert_eq!(m.map(&[Release(source)], 0.1, false), [Action::Ok]);
+            assert_eq!(m.map(&[Release(source)], 0.2, false), []);
         }
     }
 
     #[test]
     fn held_ok_fires_one_long_press_and_no_ok() {
         let mut m = InputMapper::new();
-        m.map(&[Press(ENTER)], 0.0);
-        assert_eq!(m.map(&[], 0.3), []);
-        assert_eq!(m.map(&[], 0.7), [Action::OkLong]);
-        assert_eq!(m.map(&[], 1.5), []);
-        assert_eq!(m.map(&[Release(ENTER)], 1.6), []);
+        m.map(&[Press(ENTER)], 0.0, false);
+        assert_eq!(m.map(&[], 0.3, false), []);
+        assert_eq!(m.map(&[], 0.7, false), [Action::OkLong]);
+        assert_eq!(m.map(&[], 1.5, false), []);
+        assert_eq!(m.map(&[Release(ENTER)], 1.6, false), []);
     }
 
     #[test]
@@ -441,9 +478,9 @@ mod tests {
             (RawKey::Home, Action::Home),
         ] {
             let mut m = InputMapper::new();
-            m.map(&[Press(RIGHT)], 0.0);
-            assert_eq!(m.map(&[Press(Source::Key(key))], 0.1), [action]);
-            assert_eq!(m.map(&[], 9.0), []);
+            m.map(&[Press(RIGHT)], 0.0, false);
+            assert_eq!(m.map(&[Press(Source::Key(key))], 0.1, false), [action]);
+            assert_eq!(m.map(&[], 9.0, false), []);
         }
         assert_eq!(Button::from(PadButton::East), Button::Back);
         assert_eq!(Button::from(PadButton::Select), Button::Home);
@@ -453,16 +490,37 @@ mod tests {
     #[test]
     fn losing_focus_or_the_controller_stops_everything() {
         let mut m = InputMapper::new();
-        m.map(&[Press(RIGHT), Press(ENTER)], 0.0);
+        m.map(&[Press(RIGHT), Press(ENTER)], 0.0, false);
         m.reset();
-        assert_eq!(m.map(&[Release(ENTER)], 5.0), []);
+        assert_eq!(m.map(&[Release(ENTER)], 5.0, false), []);
 
-        m.map(&[Press(PAD_RIGHT)], 6.0);
-        assert_eq!(m.map(&[PadGone(1)], 6.5), [Action::Right]);
-        assert_eq!(m.map(&[PadGone(0)], 9.0), []);
+        m.map(&[Press(PAD_RIGHT)], 6.0, false);
+        assert_eq!(m.map(&[PadGone(1)], 6.5, false), [Action::Right]);
+        assert_eq!(m.map(&[PadGone(0)], 9.0, false), []);
         // A controller that leaves does not stop the remote.
-        m.map(&[Press(RIGHT)], 10.0);
-        assert_eq!(m.map(&[PadGone(0)], 10.5), [Action::Right]);
+        m.map(&[Press(RIGHT)], 10.0, false);
+        assert_eq!(m.map(&[PadGone(0)], 10.5, false), [Action::Right]);
+    }
+
+    #[test]
+    fn a_real_keyboard_types_in_text_mode() {
+        let mut m = InputMapper::new();
+        let events = [
+            InputEvent::Text('a'),
+            Press(Source::Key(RawKey::Space)),
+            InputEvent::Text(' '),
+            Release(Source::Key(RawKey::Space)),
+            Press(Source::Key(RawKey::Backspace)),
+        ];
+        assert_eq!(
+            m.map(&events, 0.0, true),
+            [Action::Char('a'), Action::Char(' '), Action::Erase]
+        );
+        // Outside text mode Space is OK and Backspace is Back.
+        assert_eq!(
+            m.map(&events, 1.0, false),
+            [Action::Char('a'), Action::Ok, Action::Back]
+        );
     }
 
     #[test]

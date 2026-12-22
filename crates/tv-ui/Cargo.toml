@@ -1,0 +1,11 @@
+[package]
+name = "tv-ui"
+version = "0.1.0"
+edition = "2024"
+description = "The shared look: drawing surface, widgets, icons and motion"
+publish = false
+
+[dependencies]
+tv-input = { path = "../tv-input" }
+egui = "=0.36.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

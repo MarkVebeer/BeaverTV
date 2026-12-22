@@ -14,7 +14,7 @@
 //! * Moving past an edge returns [`OskEvent::Edge`] so the parent screen can
 //!   move focus elsewhere (e.g. from the Search keyboard to its results).
 
-use crate::input::Action;
+use crate::Action;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {

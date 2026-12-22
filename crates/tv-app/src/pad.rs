@@ -15,6 +15,7 @@ fn raw(button: Button) -> Option<PadButton> {
         Button::DPadRight => PadButton::DPadRight,
         Button::South => PadButton::South,
         Button::East => PadButton::East,
+        Button::Start => PadButton::Start,
         Button::Select => PadButton::Select,
         Button::Mode => PadButton::Guide,
         _ => return None,

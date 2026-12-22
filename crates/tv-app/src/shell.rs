@@ -1,0 +1,174 @@
+//! The home screen's state and the way between it and the sections.
+
+use crate::section::{Flow, Section};
+use eframe::egui;
+use tv_input::Action;
+use tv_ui::theme::Rgb;
+
+/// A section and its tile on the home screen.
+pub struct App {
+    pub name: &'static str,
+    pub subtitle: &'static str,
+    pub icon: &'static str,
+    /// The tile's colour, and the accent while the section is open.
+    pub tint: Rgb,
+    pub section: Box<dyn Section>,
+}
+
+pub struct Shell {
+    apps: Vec<App>,
+    /// The selected home tile. It is also the section that is open.
+    focus: usize,
+    open: bool,
+}
+
+impl Shell {
+    /// There must be at least one app.
+    pub fn new(apps: Vec<App>) -> Self {
+        assert!(!apps.is_empty(), "the home screen needs a tile");
+        Self {
+            apps,
+            focus: 0,
+            open: false,
+        }
+    }
+
+    pub fn apps(&self) -> &[App] {
+        &self.apps
+    }
+
+    pub fn focus(&self) -> usize {
+        self.focus
+    }
+
+    pub fn current(&self) -> &App {
+        &self.apps[self.focus]
+    }
+
+    pub fn open_section(&mut self) -> Option<&mut dyn Section> {
+        self.open
+            .then(|| self.apps[self.focus].section.as_mut() as &mut dyn Section)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn text_mode(&self) -> bool {
+        self.open && self.current().section.text_mode()
+    }
+
+    pub fn playing(&self) -> bool {
+        self.open && self.current().section.playing()
+    }
+
+    pub fn handle(&mut self, ctx: &egui::Context, action: Action) {
+        if self.open {
+            let home = action == Action::Home && !self.playing();
+            if home || self.apps[self.focus].section.handle(ctx, action) == Flow::Leave {
+                self.open = false;
+            }
+            return;
+        }
+        match action {
+            Action::Left => self.focus = self.focus.saturating_sub(1),
+            Action::Right => self.focus = (self.focus + 1).min(self.apps.len() - 1),
+            Action::Ok | Action::OkLong => {
+                self.open = true;
+                self.apps[self.focus].section.open(ctx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Let every section take its finished jobs, also the hidden ones.
+    pub fn update(&mut self, ctx: &egui::Context) {
+        for (i, app) in self.apps.iter_mut().enumerate() {
+            if app.section.update(ctx) == Flow::Leave && i == self.focus {
+                self.open = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample::Sample;
+    use Action::*;
+
+    fn shell() -> Shell {
+        Shell::new(
+            ["a", "b", "c"]
+                .map(|name| App {
+                    name,
+                    subtitle: "",
+                    icon: "play",
+                    tint: (0, 0, 0),
+                    section: Box::new(Sample::new(name, "play", &[("Row", 5), ("Row", 5)])),
+                })
+                .into(),
+        )
+    }
+
+    fn run(shell: &mut Shell, actions: &[Action]) -> (usize, bool) {
+        for a in actions {
+            shell.handle(&egui::Context::default(), *a);
+        }
+        (shell.focus(), shell.is_open())
+    }
+
+    #[test]
+    fn home_moves_one_tile_per_step_and_stops_at_the_edges() {
+        let mut s = shell();
+        let places =
+            [Left, Right, Right, Right, Left, Up, Down, Back, Home].map(|a| run(&mut s, &[a]).0);
+        assert_eq!(places, [0, 1, 2, 2, 1, 1, 1, 1, 1]);
+        assert!(!s.is_open());
+    }
+
+    #[test]
+    fn back_goes_one_screen_up_to_the_same_tile() {
+        let mut s = shell();
+        // Open a section, move in it and open a tile's page.
+        assert_eq!(run(&mut s, &[Right, Ok, Down, Right, Ok]), (1, true));
+        assert_eq!(run(&mut s, &[Back]), (1, true));
+        assert_eq!(run(&mut s, &[Back]), (1, false));
+    }
+
+    #[test]
+    fn home_leaves_from_any_depth() {
+        for path in [&[Ok][..], &[Ok, Ok], &[Ok, Down, Right, Ok]] {
+            let mut s = shell();
+            run(&mut s, &[Right, Right]);
+            run(&mut s, path);
+            assert_eq!(run(&mut s, &[Home]), (2, false));
+        }
+    }
+
+    struct Player(Vec<Action>);
+    impl Section for Player {
+        fn handle(&mut self, _: &egui::Context, action: Action) -> Flow {
+            self.0.push(action);
+            if action == Home {
+                Flow::Leave
+            } else {
+                Flow::Stay
+            }
+        }
+        fn draw(&mut self, _: &tv_ui::canvas::Canvas, _: f64) {}
+        fn playing(&self) -> bool {
+            self.0.is_empty()
+        }
+    }
+
+    #[test]
+    fn home_goes_through_the_section_while_a_video_plays() {
+        let mut s = shell();
+        s.apps[0].section = Box::new(Player(Vec::new()));
+        run(&mut s, &[Ok]);
+        assert!(s.playing());
+        assert_eq!(run(&mut s, &[Home]), (0, false));
+        assert!(!s.apps[0].section.playing(), "the section saw Home");
+    }
+}

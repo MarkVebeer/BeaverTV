@@ -5,11 +5,9 @@
 pub mod env;
 pub mod error;
 pub mod fin;
-pub mod input;
 pub mod jellyfin;
 pub mod mpv;
 pub mod net;
-pub mod osk;
 pub mod plex;
 pub mod process;
 pub mod scan;
@@ -17,3 +15,4 @@ pub mod upnext;
 pub mod util;
 
 pub use error::{Error, Result};
+pub use tv_input::{self as input, osk};

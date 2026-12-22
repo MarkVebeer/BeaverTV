@@ -1,42 +1,80 @@
 //! TV client: one full-screen window, driven by a remote or a controller.
+//!
+//! `Window` turns input into actions. `Shell` decides where they go: the home
+//! screen or the open section.
 
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod browse;
+mod home;
 mod keys;
-mod motion;
-mod nav;
 mod pad;
 // Used by the YouTube and Jellyfin sections, which are on their way.
 #[allow(dead_code)]
 mod playback;
 mod sample;
-mod theme;
-mod ui;
+mod section;
+mod shell;
 
 use eframe::egui;
-use nav::Nav;
+use sample::Sample;
+use shell::{App, Shell};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use tv_input::{InputEvent, InputMapper};
+use tv_ui::canvas::Canvas;
+use tv_ui::{motion, theme};
 
 const TITLE: &str = "TV kliens";
 /// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
 const RENDERER: &str = "TV_KLIENS_RENDERER";
 
-struct App {
-    nav: Nav,
-    view: ui::View,
+/// The home screen's tiles, from left to right.
+fn apps() -> Vec<App> {
+    vec![
+        App {
+            name: "YouTube",
+            subtitle: "Videos without ads",
+            icon: "play",
+            tint: (239, 68, 68),
+            section: Box::new(Sample::new(
+                "YouTube",
+                "play",
+                &[("Home", 12), ("Subscriptions", 9), ("History", 5)],
+            )),
+        },
+        App {
+            name: "Jellyfin",
+            subtitle: "Movies and shows",
+            icon: "media",
+            tint: (124, 92, 255),
+            section: Box::new(Sample::new(
+                "Jellyfin",
+                "media",
+                &[("Continue Watching", 4), ("Next Up", 7), ("Movies", 14)],
+            )),
+        },
+        App {
+            name: "Moonlight",
+            subtitle: "Games from your PC",
+            icon: "game",
+            tint: (14, 165, 233),
+            section: Box::new(Sample::new("Moonlight", "game", &[("Games", 8)])),
+        },
+    ]
+}
+
+struct Window {
+    shell: Shell,
     mapper: InputMapper,
     pads: Receiver<InputEvent>,
 }
 
-impl App {
+impl Window {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
-        let nav = Nav::new(sample::rows);
         Self {
-            view: ui::View::new(&nav, 0.0),
-            nav,
+            shell: Shell::new(apps()),
             mapper: InputMapper::new(),
             pads: pad::listen(cc.egui_ctx.clone()),
         }
@@ -45,30 +83,49 @@ impl App {
     fn input(&mut self, ctx: &egui::Context, now: f64) {
         let mut events = keys::collect(ctx);
         events.extend(self.pads.try_iter());
-        if !ctx.input(|i| i.focused) {
+        if !ctx.input(|i| i.focused) && !self.shell.playing() {
             // Another program is in front, for example a game in Moonlight.
             self.mapper.reset();
             return;
         }
-        for action in self.mapper.map(&events, now) {
-            self.nav.handle(action);
+        for action in self.mapper.map(&events, now, self.shell.text_mode()) {
+            self.shell.handle(ctx, action);
         }
         if let Some(at) = self.mapper.next_deadline() {
             ctx.request_repaint_after(Duration::from_secs_f64((at - now).max(0.0)));
         }
     }
+
+    fn draw(&mut self, ui: &egui::Ui, now: f64) {
+        let c = Canvas::new(ui, 0);
+        let open = self.shell.is_open();
+        // The colour of the page glides along with the selection.
+        let (r, g, b) = self.shell.current().tint;
+        let glide = |id, v: u8| c.anim(("tint", id), f32::from(v)).round() as u8;
+        let tint = (glide("r", r), glide("g", g), glide("b", b));
+        theme::set_accent(tint);
+        // The drifting light belongs to the home screen. Sections draw their
+        // own pictures behind their content.
+        c.background_at(Some(tint), !open, now);
+        let place = (open, self.shell.focus() * usize::from(open));
+        let enter = c.entrance("place", place, motion::PAGE);
+        let content = c.translated(0.0, 14.0 * (1.0 - enter)).opacity(enter);
+        match self.shell.open_section() {
+            Some(section) => section.draw(&content, now),
+            None => home::draw(&content, &self.shell),
+        }
+    }
 }
 
-impl eframe::App for App {
+impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
+        self.shell.update(&ctx);
         self.input(&ctx, now);
         // No mouse anywhere.
         ctx.set_cursor_icon(egui::CursorIcon::None);
-        if self.view.draw(ui, &self.nav, now) {
-            ctx.request_repaint();
-        }
+        self.draw(ui, now);
     }
 }
 
@@ -86,7 +143,7 @@ fn main() -> eframe::Result {
         renderer,
         ..Default::default()
     };
-    let result = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc)))));
+    let result = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(Window::new(cc)))));
     if let Err(e) = &result
         && chosen.is_none()
     {

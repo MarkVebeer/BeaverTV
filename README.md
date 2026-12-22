@@ -34,6 +34,7 @@ Ha a kép nem jelenik meg, kapcsolj OpenGL-re a `TV_KLIENS_RENDERER=glow` körny
 | OK | Enter, Space | A |
 | Back | Escape, Backspace, Browser Back | B |
 | Home | Home | View, Xbox gomb |
+| Menü a kijelölt elemhez | OK nyomva tartva, F2 | A nyomva tartva, Menu |
 
 Egy gombnyomás egy lépés. A Back arra a csempére visz vissza, ahol voltál. A Home bárhonnan a kezdőlapra visz.
 
@@ -43,6 +44,7 @@ Egy gombnyomás egy lépés. A Back arra a csempére visz vissza, ahol voltál. 
 tv-kliens/
 ├── crates/
 │   ├── tv-app/         az app: ablak, kezdőlap, navigáció
+│   ├── tv-ui/         közös kinézet: rajzfelület, elemek, ikonok, animációk
 │   ├── tv-input/       gombokból műveletek, távirányítóhoz és kontrollerhez
 │   ├── tv-player/      egy folyamatosan futó mpv vezérlése
 │   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok
@@ -85,12 +87,13 @@ cargo test -p tv-player -- --ignored
 
 ## Források és licencek
 
-A két motor szerzője [coderastic](https://github.com/coderastic), a licencük MIT. A `tv-app`, a `tv-input` és a `tv-player` is használ részeket a CatTube-ból. A Linuxos kódjukat kivettem, mert az app csak Windowsra készül. A licencszövegek a crate-ek mappájában és az `assets` mappában vannak.
+A két motor szerzője [coderastic](https://github.com/coderastic), a licencük MIT. A `tv-ui` a CatOS TV, a CatTube és a Catfyn felületéből készült. A `tv-input` és a `tv-player` is használ részeket a CatTube-ból. A Linuxos kódjukat kivettem, mert az app csak Windowsra készül. A licencszövegek a crate-ek mappájában és az `assets` mappában vannak.
 
 | Forrás | Verzió | Licenc |
 |---|---|---|
 | [CatTube](https://github.com/coderastic/CatTube) | 1.0.6, `9828d24` | MIT |
 | [Catfyn](https://github.com/coderastic/Catfyn) | 1.0.5, `d64354e` | MIT |
+| [CatOS TV](https://github.com/CatosTV/CatOSTV) | 1.0.3.21 | MIT |
 | [Inter](https://github.com/rsms/inter) betűtípus | | SIL OFL 1.1 |
 
 Az mpv és a Moonlight külön program, a kódjuk nincs a repóban.

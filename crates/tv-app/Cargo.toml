@@ -2,7 +2,7 @@
 name = "tv-app"
 version = "0.1.0"
 edition = "2024"
-description = "Full-screen TV client: home screen and navigation"
+description = "Full-screen TV client: window, home screen and the three sections"
 publish = false
 
 [[bin]]
@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 tv-input = { path = "../tv-input" }
+tv-ui = { path = "../tv-ui" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tv-platform = { path = "../tv-platform" }
 tv-player = { path = "../tv-player" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "wgpu", "glow"] }

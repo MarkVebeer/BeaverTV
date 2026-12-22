@@ -6,4 +6,5 @@ license = "MIT"
 description = "CatTube's logic: YouTube's TV interface, screens, player control"
 
 [dependencies]
+tv-input = { path = "../tv-input" }
 tv-platform = { path = "../tv-platform" }
