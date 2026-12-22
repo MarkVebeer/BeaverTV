@@ -2610,6 +2610,7 @@ dependencies = [
  "tv-player",
  "tv-ui",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -35,8 +35,8 @@ pub trait Section {
         false
     }
 
-    /// A video covers the app. The player window has the focus then, so the
-    /// shell passes on controller buttons without it, `Home` included.
+    /// A video or a game covers the app. The section gets every button then,
+    /// `Home` included.
     fn playing(&self) -> bool {
         false
     }

@@ -9,9 +9,9 @@ mod browse;
 mod home;
 mod jellyfin;
 mod keys;
+mod moonlight;
 mod pad;
 mod playback;
-mod sample;
 mod section;
 mod shell;
 mod youtube;
@@ -19,7 +19,7 @@ mod youtube;
 use eframe::egui;
 use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use jellyfin::Jellyfin;
-use sample::Sample;
+use moonlight::Moonlight;
 use shell::{App, Shell};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -33,8 +33,8 @@ const TITLE: &str = "TV kliens";
 /// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
 const RENDERER: &str = "TV_KLIENS_RENDERER";
 
-/// The home screen's tiles, from left to right.
-fn apps(ctx: &egui::Context) -> Vec<App> {
+/// The home screen's tiles, from left to right. `window` is the app's own.
+fn apps(ctx: &egui::Context, window: isize) -> Vec<App> {
     const RED: theme::Rgb = (239, 68, 68);
     const VIOLET: theme::Rgb = (124, 92, 255);
     vec![
@@ -57,7 +57,7 @@ fn apps(ctx: &egui::Context) -> Vec<App> {
             subtitle: "Games from your PC",
             icon: "game",
             tint: (14, 165, 233),
-            section: Box::new(Sample::new("Moonlight", "game", &[("Games", 8)])),
+            section: Box::new(Moonlight::new(ctx, window)),
         },
     ]
 }
@@ -73,13 +73,15 @@ impl Window {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
         let (tx, outside) = channel();
+        let mut own = 0;
         pad::listen(cc.egui_ctx.clone(), tx.clone());
         if let Ok(handle) = cc.window_handle()
             && let RawWindowHandle::Win32(window) = handle.as_raw()
         {
-            playback::set_window(window.hwnd.get());
+            own = window.hwnd.get();
+            playback::set_window(own);
             let ctx = cc.egui_ctx.clone();
-            remote_keys::watch(window.hwnd.get(), move |key| {
+            remote_keys::watch(own, move |key| {
                 let source = Source::Key(match key {
                     RemoteKey::Home => RawKey::BrowserHome,
                     RemoteKey::Menu => RawKey::Menu,
@@ -92,7 +94,7 @@ impl Window {
             });
         }
         Self {
-            shell: Shell::new(apps(&cc.egui_ctx)),
+            shell: Shell::new(apps(&cc.egui_ctx, own)),
             mapper: InputMapper::new(),
             outside,
         }

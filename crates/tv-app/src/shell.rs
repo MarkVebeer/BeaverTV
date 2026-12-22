@@ -94,8 +94,26 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sample::Sample;
     use Action::*;
+
+    /// Two screens: a list, and the page of a tile.
+    #[derive(Default)]
+    struct Pages {
+        page: bool,
+    }
+
+    impl Section for Pages {
+        fn handle(&mut self, _: &egui::Context, action: Action) -> Flow {
+            match action {
+                Back if !self.page => return Flow::Leave,
+                Back => self.page = false,
+                Ok => self.page = true,
+                _ => {}
+            }
+            Flow::Stay
+        }
+        fn draw(&mut self, _: &tv_ui::canvas::Canvas, _: f64) {}
+    }
 
     fn shell() -> Shell {
         Shell::new(
@@ -105,7 +123,7 @@ mod tests {
                     subtitle: "",
                     icon: "play",
                     tint: (0, 0, 0),
-                    section: Box::new(Sample::new(name, "play", &[("Row", 5), ("Row", 5)])),
+                    section: Box::<Pages>::default(),
                 })
                 .into(),
         )

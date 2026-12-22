@@ -2,7 +2,7 @@
 
 Teljes képernyős Windows app, amitől a PC TV boxként működik. Három része van: YouTube, Jellyfin és Moonlight. Távirányítóval vagy kontrollerrel kezeled, egér nem kell hozzá. Rustban készül.
 
-**Állapot: fejlesztés alatt.** A kezdőlap, az irányítás, a YouTube és a Jellyfin megy. A Moonlight még próbaadatokat mutat.
+**Állapot: fejlesztés alatt.** Mindhárom rész be van kötve. A Moonlight valódi streammel még nincs kipróbálva.
 
 | Rész | Hol tart |
 |---|---|
@@ -10,7 +10,7 @@ Teljes képernyős Windows app, amitől a PC TV boxként működik. Három rész
 | mpv lejátszó | Kész |
 | YouTube | Bekötve: belépés, listák, keresés, lejátszás, SponsorBlock |
 | Jellyfin | Bekötve: belépés, könyvtárak, lejátszás, folytatás, következő rész |
-| Moonlight | Külön próbaprogram, valódi streammel még nincs kipróbálva |
+| Moonlight | Bekötve: gép hozzáadása, párosítás, játékok, indítás, bezárás, képbeállítások. Valódi streammel még nincs kipróbálva |
 | Telepítő | Még nincs |
 
 ## Indítás
@@ -60,6 +60,17 @@ Az app elküldi a szervernek, hol tartasz, így más eszközön is folytathatod 
 
 A fiókok helye: `%APPDATA%\catfyn`.
 
+## Moonlight
+
+Kell hozzá a [Moonlight](https://moonlight-stream.org) 6.2 ezen a gépen, és Sunshine vagy Apollo a játékos gépen. A Moonlight saját ablakát nem kell megnyitnod.
+
+1. Nyisd meg a Moonlight csempét, válaszd az Add a PC gombot, és írd be a gép címét.
+2. Az app egy négyjegyű kódot mutat, és kiírja, melyik oldalon kell beírni. A párosítás után a gép játékai megjelennek.
+3. OK a játékon: elindul. A Home gomb leállítja a streamet, és a kezdőlapra visz. A játék a másik gépen tovább fut.
+4. A futó játékon Running felirat van. Az OK gombbal folytathatod vagy bezárhatod.
+
+Az app 5 másodpercenként megkérdezi, mi fut a gépeken, és percenként a játékok listáját. A Picture settings alatt a felbontást, a képkockaszámot, a bitrátát és a HDR-t állíthatod. Ezek helye: `%APPDATA%\tv-kliens\moonlight.conf`.
+
 ## Hogyan épül fel
 
 ```
@@ -69,7 +80,7 @@ tv-kliens/
 │   ├── tv-ui/          közös kinézet: rajzfelület, elemek, ikonok, animációk
 │   ├── tv-input/       gombokból műveletek, távirányítóhoz és kontrollerhez
 │   ├── tv-player/      egy folyamatosan futó mpv vezérlése
-│   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok, 16:9 videóablak
+│   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok, ablakok, Home gomb, 16:9 videóablak
 │   ├── cattube-core/   YouTube motor (CatTube)
 │   └── catfyn-core/    Jellyfin motor (Catfyn)
 ├── assets/             az eredeti appok mpv vezérlősávja és gombkiosztása
@@ -77,10 +88,11 @@ tv-kliens/
     └── moonlight-home/ önálló próba: Moonlight indítása és a Home gomb
 ```
 
-- Minden rész a `tv-app` egy modulja, és a `section.rs` `Section` felületén kapcsolódik a kezdőlaphoz. A YouTube kódja a `tv-app/src/youtube`, a Jellyfiné a `tv-app/src/jellyfin` mappában van.
-- Minden résznek saját mpv folyamata van, és a videó az app ablakában megy. Ezt a `tv-app/src/playback.rs` intézi.
+- Minden rész a `tv-app` egy modulja, és a `section.rs` `Section` felületén kapcsolódik a kezdőlaphoz. A YouTube kódja a `tv-app/src/youtube`, a Jellyfiné a `tv-app/src/jellyfin`, a Moonlighté a `tv-app/src/moonlight` mappában van.
+- A YouTube-nak és a Jellyfinnek saját mpv folyamata van, és a videó az app ablakában megy. Ezt a `tv-app/src/playback.rs` intézi.
 - A két motor a `tv-platform` crate-en keresztül éri el a Windowst.
 - Az mpv-t csak a `tv-player` vezérli. A motorok az mpv indítási kapcsolóit állítják össze.
+- A Moonlight külön programként fut. Az app parancsokkal vezérli (`list`, `pair`, `stream`, `quit`), a párosított gépeket a Moonlight beállításaiból olvassa.
 - A motorok ablak és hálózat nélkül tesztelhetők.
 
 További leírás: [tv-player](crates/tv-player/README.md), [Moonlight próba](probak/moonlight-home/README.md).
@@ -106,8 +118,18 @@ A YouTube az igazi oldallal is tesztelhető. Belépés nem kell hozzá, és egy 
 cargo test -p tv-app live -- --ignored
 ```
 
+A Moonlight indítása és a Home gomb egy utánzó programmal tesztelhető. Ablakokat nyit, és megnyomja a Home gombot:
+
+```
+cargo test -p tv-app stream_test::home -- --ignored
+```
+
+Másik Moonlight programot a `TV_KLIENS_MOONLIGHT` környezeti változóval adhatsz meg.
+
 ### Ismert hiányok
 
+- Párosított gépet az app nem tud törölni, mert a Moonlightnak nincs rá parancsa.
+- Stream alatt a kontroller Home gombja nem az appnak szól. Ott a Moonlight saját kombinációja lép ki: Start, Select, L1 és R1 együtt.
 - A YouTube telefonos párosítása (Link with TV code) még nincs bekötve.
 - A képernyő-billentyűzeten nincsenek magyar ékezetes betűk. Igazi billentyűzettel beírhatók.
 - A `catfyn-osd.lua` hangerőpanelje a CatosTV rendszeré, az appban nem jelenik meg.
