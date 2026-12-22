@@ -1,0 +1,244 @@
+//! mpv's JSON IPC (mpv manual, "JSON IPC"): one JSON object per line.
+
+use crate::json::{Json, json_string, parse_json};
+use crate::transport::Stream;
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// How long a command may take. mpv answers from its main loop, so this only
+/// runs out when mpv hangs.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+/// A longer line than this is not a reply we asked for.
+const MAX_LINE: usize = 4 * 1024 * 1024;
+
+/// A value sent to mpv.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Str(String),
+    Num(f64),
+    Bool(bool),
+    Map(Vec<(String, Value)>),
+}
+
+impl From<&str> for Value {
+    fn from(v: &str) -> Self {
+        Self::Str(v.into())
+    }
+}
+impl From<f64> for Value {
+    fn from(v: f64) -> Self {
+        Self::Num(v)
+    }
+}
+impl From<bool> for Value {
+    fn from(v: bool) -> Self {
+        Self::Bool(v)
+    }
+}
+
+impl Value {
+    fn encode(&self) -> String {
+        match self {
+            Self::Str(s) => json_string(s),
+            Self::Num(n) if n.is_finite() => n.to_string(),
+            Self::Num(_) => "0".into(),
+            Self::Bool(b) => b.to_string(),
+            Self::Map(entries) => {
+                let entries: Vec<String> = entries
+                    .iter()
+                    .map(|(k, v)| format!("{}:{}", json_string(k), v.encode()))
+                    .collect();
+                format!("{{{}}}", entries.join(","))
+            }
+        }
+    }
+}
+
+type Reply = Result<Json, String>;
+/// Commands waiting for a reply. `None` once the connection is gone.
+type Pending = Mutex<Option<HashMap<u64, SyncSender<Reply>>>>;
+
+struct Shared {
+    stream: Stream,
+    pending: Pending,
+}
+
+/// One connection. A thread reads it for as long as it is open.
+pub struct Client {
+    shared: Arc<Shared>,
+    write: Mutex<()>,
+    next_id: AtomicU64,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl Client {
+    /// `on_event` gets every event line on the reader thread, then `None`
+    /// when the connection ends. It must not send commands itself: the
+    /// replies come through the same thread.
+    pub fn new(
+        stream: Stream,
+        mut on_event: impl FnMut(Option<&Json>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            stream,
+            pending: Mutex::new(Some(HashMap::new())),
+        });
+        let for_reader = shared.clone();
+        let reader = std::thread::Builder::new()
+            .name("mpv-ipc".into())
+            .spawn(move || {
+                read_loop(&for_reader, &mut on_event);
+                // Dropping the senders fails the waiting commands.
+                *for_reader.pending.lock().unwrap() = None;
+                on_event(None);
+            })?;
+        Ok(Self {
+            shared,
+            write: Mutex::new(()),
+            next_id: AtomicU64::new(1),
+            reader: Some(reader),
+        })
+    }
+
+    /// Runs a command with positional arguments.
+    pub fn command(&self, args: &[Value]) -> io::Result<Json> {
+        let args: Vec<String> = args.iter().map(Value::encode).collect();
+        self.request(&format!("[{}]", args.join(",")))
+    }
+
+    /// Runs a command with named arguments. `loadfile` needs these: its
+    /// positional arguments changed in mpv 0.38.
+    pub fn command_named(&self, args: Vec<(String, Value)>) -> io::Result<Json> {
+        self.request(&Value::Map(args).encode())
+    }
+
+    pub fn set_property(&self, name: &str, value: impl Into<Value>) -> io::Result<()> {
+        self.command(&["set_property".into(), name.into(), value.into()])
+            .map(|_| ())
+    }
+
+    pub fn get_property(&self, name: &str) -> io::Result<Json> {
+        self.command(&["get_property".into(), name.into()])
+    }
+
+    fn request(&self, command: &str) -> io::Result<Json> {
+        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "mpv is not running");
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (send, receive) = sync_channel(1);
+        self.shared
+            .pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .ok_or_else(closed)?
+            .insert(id, send);
+        let line = format!("{{\"command\":{command},\"request_id\":{id}}}\n");
+        let written = {
+            let _one_line_at_a_time = self.write.lock().unwrap();
+            self.shared.stream.write_all(line.as_bytes())
+        };
+        if let Err(e) = written {
+            // Part of a line may be out, so the stream is of no more use.
+            self.shared.stream.close();
+            return Err(e);
+        }
+        match receive.recv_timeout(REPLY_TIMEOUT) {
+            Ok(Ok(data)) => Ok(data),
+            Ok(Err(e)) => Err(io::Error::other(format!("mpv: {e}"))),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(closed()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(pending) = self.shared.pending.lock().unwrap().as_mut() {
+                    pending.remove(&id);
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "mpv did not answer",
+                ))
+            }
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.shared.stream.close();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+fn read_loop(shared: &Shared, on_event: &mut impl FnMut(Option<&Json>)) {
+    let mut buffer = Vec::new();
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        let count = match shared.stream.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        buffer.extend_from_slice(&chunk[..count]);
+        let mut start = 0;
+        while let Some(end) = buffer[start..].iter().position(|b| *b == b'\n') {
+            handle_line(shared, &buffer[start..start + end], on_event);
+            start += end + 1;
+        }
+        buffer.drain(..start);
+        if buffer.len() > MAX_LINE {
+            return;
+        }
+    }
+}
+
+fn handle_line(shared: &Shared, line: &[u8], on_event: &mut impl FnMut(Option<&Json>)) {
+    // mpv passes on names from files, which need not be valid UTF-8.
+    let Some(message) = parse_json(&String::from_utf8_lossy(line)) else {
+        return;
+    };
+    if message.get("event").is_some() {
+        on_event(Some(&message));
+        return;
+    }
+    let Some(id) = message.get("request_id").and_then(Json::as_f64) else {
+        return;
+    };
+    let waiting = shared
+        .pending
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|p| p.remove(&(id as u64)));
+    if let Some(waiting) = waiting {
+        let reply = match message.get("error").and_then(Json::as_str) {
+            Some("success") => Ok(message.get("data").cloned().unwrap_or(Json::Null)),
+            Some(e) => Err(e.to_string()),
+            None => Err("reply without a status".into()),
+        };
+        let _ = waiting.send(reply);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_encode_as_json() {
+        let value = Value::Map(vec![
+            ("url".into(), r"C:\Videók\a, b=c.mkv".into()),
+            ("start".into(), 1.5.into()),
+            ("on".into(), true.into()),
+            ("bad".into(), f64::NAN.into()),
+        ]);
+        assert_eq!(
+            value.encode(),
+            r#"{"url":"C:\\Videók\\a, b=c.mkv","start":1.5,"on":true,"bad":0}"#
+        );
+    }
+}

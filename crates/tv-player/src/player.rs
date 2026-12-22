@@ -1,0 +1,566 @@
+//! The player the app uses: one mpv process, kept running between videos.
+
+use crate::client::{Client, Value};
+use crate::json::Json;
+use crate::process::{Process, find_mpv};
+use crate::transport::{Stream, unique_address};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The first start after a boot reads mpv from disk and past the virus
+/// scanner, so this is generous.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The first command of a list decides if a held key repeats. `cycle` alone
+/// does, and would flicker between pause and play. (The `nonrepeatable`
+/// prefix is newer than mpv 0.37.)
+const TOGGLE_PAUSE: &str = "ignore; cycle pause";
+
+/// Keys while the video window has the focus. Back and Home only report to
+/// the app, which decides what they mean on the current screen.
+const KEYS: &[(&str, &str)] = &[
+    ("LEFT", "osd-msg-bar seek -10"),
+    ("RIGHT", "osd-msg-bar seek 10"),
+    ("REWIND", "osd-msg-bar seek -10"),
+    ("FORWARD", "osd-msg-bar seek 10"),
+    ("ENTER", TOGGLE_PAUSE),
+    ("KP_ENTER", TOGGLE_PAUSE),
+    ("SPACE", TOGGLE_PAUSE),
+    ("PLAYPAUSE", TOGGLE_PAUSE),
+    ("PLAY", "set pause no"),
+    ("PAUSE", "set pause yes"),
+    ("ESC", "script-message tv-back"),
+    ("BS", "script-message tv-back"),
+    ("GO_BACK", "script-message tv-back"),
+    // The name of GO_BACK in mpv 0.37.
+    ("BACK", "script-message tv-back"),
+    ("STOP", "script-message tv-back"),
+    ("CLOSE_WIN", "script-message tv-back"),
+    ("HOME", "script-message tv-home"),
+    ("HOMEPAGE", "script-message tv-home"),
+];
+
+/// Called on the reader thread after each new [`Event`], for example to
+/// repaint the app. It must not call the [`Player`].
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Config {
+    /// mpv's program file. `None` looks beside our program, then on the PATH.
+    pub mpv: Option<PathBuf>,
+    pub fullscreen: bool,
+    /// More mpv options, after our own.
+    pub extra_args: Vec<String>,
+    pub waker: Option<Waker>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            mpv: None,
+            fullscreen: true,
+            extra_args: Vec::new(),
+            waker: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Media<'a> {
+    File(&'a Path),
+    /// `http://` or `https://`.
+    Url(&'a str),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlayOptions {
+    /// Where to start, in seconds.
+    pub start: f64,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EndReason {
+    /// Played to the end.
+    Finished,
+    /// Stopped, or replaced by another video.
+    Stopped,
+    Failed(String),
+}
+
+/// `id` is what [`Player::play`] returned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The video is open and starts to play.
+    Loaded {
+        id: u64,
+    },
+    Ended {
+        id: u64,
+        reason: EndReason,
+        /// The last known position, to resume from.
+        position: Option<f64>,
+    },
+    Paused(bool),
+    Back,
+    Home,
+    /// mpv is gone without being asked. The next [`Player::play`] starts it
+    /// again.
+    Exited,
+}
+
+/// What plays now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
+    /// The current video, `None` when idle.
+    pub id: Option<u64>,
+    pub loaded: bool,
+    pub paused: bool,
+    pub position: Option<f64>,
+    pub duration: Option<f64>,
+}
+
+struct Running {
+    // Dropped in this order: the connection first, then the process.
+    client: Client,
+    process: Process,
+    state: Arc<Mutex<State>>,
+    /// mpv counts its videos from 1 in every process; we never reuse an id.
+    first_id: u64,
+}
+
+/// The methods wait for mpv's answer. Starting takes longest, so call
+/// [`Player::start`] when the app opens, away from the thread that draws.
+pub struct Player {
+    config: Config,
+    running: Option<Running>,
+    events: Receiver<Event>,
+    send: Sender<Event>,
+    next_first_id: u64,
+}
+
+impl Player {
+    pub fn new(config: Config) -> Self {
+        let (send, events) = channel();
+        Self {
+            config,
+            running: None,
+            events,
+            send,
+            next_first_id: 0,
+        }
+    }
+
+    /// Starts mpv if it is not running.
+    pub fn start(&mut self) -> io::Result<()> {
+        if let Some(running) = &mut self.running
+            && running.process.exit_status().is_none()
+            && running.client.get_property("pid").is_ok()
+        {
+            return Ok(());
+        }
+        self.end_process();
+        let program = match &self.config.mpv {
+            Some(path) => path.clone(),
+            None => find_mpv()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "mpv is not installed"))?,
+        };
+        let address = unique_address();
+        let mut process = Process::start(&program, &arguments(&self.config, &address))?;
+        let stream = match connect(&address, &mut process) {
+            Ok(stream) => stream,
+            Err(e) => {
+                process.finish(Duration::ZERO);
+                return Err(e);
+            }
+        };
+        // The open connection stays; its name in the file system can go.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&address);
+
+        let first_id = self.next_first_id;
+        let state = Arc::new(Mutex::new(State::default()));
+        let mut tracker = Tracker {
+            state: state.clone(),
+            first_id,
+        };
+        let send = self.send.clone();
+        let waker = self.config.waker.clone();
+        let client = Client::new(stream, move |message| {
+            if let Some(event) = tracker.handle(message) {
+                let _ = send.send(event);
+                if let Some(waker) = &waker {
+                    waker();
+                }
+            }
+        })?;
+        for (i, name) in ["time-pos", "duration", "pause"].iter().enumerate() {
+            client.command(&[
+                "observe_property".into(),
+                Value::Num(i as f64 + 1.0),
+                (*name).into(),
+            ])?;
+        }
+        for (key, command) in KEYS {
+            // Key names differ between mpv versions. An unknown one is no
+            // reason not to play.
+            match client.command(&["keybind".into(), (*key).into(), (*command).into()]) {
+                Err(e) if e.kind() != io::ErrorKind::Other => return Err(e),
+                _ => {}
+            }
+        }
+        self.running = Some(Running {
+            client,
+            process,
+            state,
+            first_id,
+        });
+        Ok(())
+    }
+
+    /// Plays a video in place of the current one and returns its id. It
+    /// returns before the video is open: [`Event::Loaded`] or
+    /// [`Event::Ended`] follows.
+    pub fn play(&mut self, media: Media, options: &PlayOptions) -> io::Result<u64> {
+        let url = address_of(media)?;
+        self.start()?;
+        let Some(running) = &self.running else {
+            return Err(not_running());
+        };
+        let mut file_options = Vec::new();
+        if options.start.is_finite() && options.start > 0.0 {
+            // "+" keeps a time from being read as anything else.
+            file_options.push((
+                "start".into(),
+                format!("+{:.3}", options.start).as_str().into(),
+            ));
+        }
+        if let Some(title) = &options.title {
+            file_options.push(("force-media-title".into(), title.as_str().into()));
+        }
+        running.client.set_property("pause", false)?;
+        running.process.allow_foreground();
+        let reply = running.client.command_named(vec![
+            ("name".into(), "loadfile".into()),
+            ("url".into(), url.as_str().into()),
+            ("flags".into(), "replace".into()),
+            ("options".into(), Value::Map(file_options)),
+        ])?;
+        let entry = reply
+            .get("playlist_entry_id")
+            .and_then(Json::as_f64)
+            .ok_or_else(|| io::Error::other("mpv did not name the new video"))?;
+        let id = running.first_id + entry as u64;
+        self.next_first_id = self.next_first_id.max(id);
+        Ok(id)
+    }
+
+    /// Ends the video. mpv closes its window and waits for the next one.
+    pub fn stop(&self) -> io::Result<()> {
+        self.client()?.command(&["stop".into()]).map(|_| ())
+    }
+
+    pub fn set_paused(&self, paused: bool) -> io::Result<()> {
+        self.client()?.set_property("pause", paused)
+    }
+
+    pub fn toggle_pause(&self) -> io::Result<()> {
+        self.client()?
+            .command(&["cycle".into(), "pause".into()])
+            .map(|_| ())
+    }
+
+    /// Moves by `seconds`, back when negative.
+    pub fn seek_by(&self, seconds: f64) -> io::Result<()> {
+        self.seek(seconds, "relative")
+    }
+
+    /// Moves to `seconds` from the start, exactly.
+    pub fn seek_to(&self, seconds: f64) -> io::Result<()> {
+        self.seek(seconds, "absolute+exact")
+    }
+
+    fn seek(&self, seconds: f64, how: &str) -> io::Result<()> {
+        self.client()?
+            .command(&["seek".into(), seconds.into(), how.into()])
+            .map(|_| ())
+    }
+
+    /// The direct connection, for anything without a method here.
+    pub fn client(&self) -> io::Result<&Client> {
+        self.running
+            .as_ref()
+            .map(|r| &r.client)
+            .ok_or_else(not_running)
+    }
+
+    pub fn state(&self) -> State {
+        self.running
+            .as_ref()
+            .map(|r| r.state.lock().unwrap().clone())
+            .unwrap_or_default()
+    }
+
+    /// The next event, if there is one.
+    pub fn poll_event(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+
+    /// The next event, waiting for it up to `timeout`.
+    pub fn wait_event(&self, timeout: Duration) -> Option<Event> {
+        self.events.recv_timeout(timeout).ok()
+    }
+
+    fn end_process(&mut self) {
+        if let Some(Running {
+            client,
+            mut process,
+            ..
+        }) = self.running.take()
+        {
+            let asked = client.command(&["quit".into()]).is_ok();
+            process.finish(Duration::from_secs(if asked { 2 } else { 0 }));
+            drop(client);
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.end_process();
+    }
+}
+
+fn not_running() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "mpv is not running")
+}
+
+fn arguments(config: &Config, address: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        // Settings of an mpv the user has for themselves stay out.
+        "--no-config",
+        "--idle=yes",
+        // No window while idle, so the app shows.
+        "--force-window=no",
+        "--keep-open=no",
+        "--no-terminal",
+        "--save-position-on-quit=no",
+        "--resume-playback=no",
+        // Only our keys. The on-screen controller needs a mouse.
+        "--input-default-bindings=no",
+        "--osc=no",
+        "--osd-bar-align-y=0.86",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.push(format!(
+        "--fullscreen={}",
+        if config.fullscreen { "yes" } else { "no" }
+    ));
+    args.push(format!("--input-ipc-server={address}"));
+    args.extend(config.extra_args.iter().cloned());
+    args
+}
+
+fn connect(address: &str, process: &mut Process) -> io::Result<Stream> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        // Until mpv has made the pipe this fails with "not found", and with
+        // "busy" while mpv prepares the next instance.
+        let error = match Stream::connect(address) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => e,
+        };
+        if let Some(status) = process.exit_status() {
+            return Err(io::Error::other(format!("mpv did not start ({status})")));
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("mpv is not reachable: {error}"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn address_of(media: Media) -> io::Result<String> {
+    let invalid = |text: &str| io::Error::new(io::ErrorKind::InvalidInput, text.to_string());
+    match media {
+        Media::File(path) => {
+            // Absolute, so no file name can look like one of mpv's protocols.
+            let path = std::path::absolute(path)?;
+            if !path.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("no such file: {}", path.display()),
+                ));
+            }
+            path.to_str()
+                .map(str::to_string)
+                .ok_or_else(|| invalid("the file name is not valid Unicode"))
+        }
+        Media::Url(url) => {
+            let (scheme, rest) = url.split_once("://").unwrap_or_default();
+            let http = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+            if !http || rest.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(invalid("not a web address"));
+            }
+            Ok(url.into())
+        }
+    }
+}
+
+/// Turns mpv's events into [`State`] and [`Event`].
+struct Tracker {
+    state: Arc<Mutex<State>>,
+    first_id: u64,
+}
+
+impl Tracker {
+    fn handle(&mut self, message: Option<&Json>) -> Option<Event> {
+        let mut state = self.state.lock().unwrap();
+        let Some(message) = message else {
+            *state = State::default();
+            return Some(Event::Exited);
+        };
+        let text = |key: &str| message.get(key).and_then(Json::as_str);
+        let id = || {
+            message
+                .get("playlist_entry_id")
+                .and_then(Json::as_f64)
+                .map(|n| self.first_id + n as u64)
+        };
+        match text("event")? {
+            "start-file" => {
+                *state = State {
+                    id: id(),
+                    paused: state.paused,
+                    ..State::default()
+                };
+                None
+            }
+            "file-loaded" => {
+                state.loaded = true;
+                state.id.map(|id| Event::Loaded { id })
+            }
+            "end-file" => {
+                let id = id()?;
+                let current = state.id == Some(id);
+                let position = state.position.filter(|_| current);
+                if current {
+                    *state = State {
+                        paused: state.paused,
+                        ..State::default()
+                    };
+                }
+                let reason = match text("reason") {
+                    Some("eof") => EndReason::Finished,
+                    Some("error") => {
+                        EndReason::Failed(text("file_error").unwrap_or("unknown error").into())
+                    }
+                    _ => EndReason::Stopped,
+                };
+                Some(Event::Ended {
+                    id,
+                    reason,
+                    position,
+                })
+            }
+            "property-change" => {
+                let data = message.get("data");
+                let number = data.and_then(Json::as_f64);
+                match text("name")? {
+                    // mpv clears these before end-file; the last value is the
+                    // place to resume from.
+                    "time-pos" if state.id.is_some() && number.is_some() => {
+                        state.position = number;
+                    }
+                    "duration" if state.id.is_some() && number.is_some() => {
+                        state.duration = number;
+                    }
+                    "pause" => {
+                        let paused = data.and_then(Json::as_bool)?;
+                        if state.paused != paused {
+                            state.paused = paused;
+                            return Some(Event::Paused(paused));
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            }
+            "client-message" => match message.get("args")?.as_arr()?.first()?.as_str()? {
+                "tv-back" => Some(Event::Back),
+                "tv-home" => Some(Event::Home),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::parse_json;
+
+    #[test]
+    fn only_files_and_web_addresses_play() {
+        for bad in [
+            "--script=x",
+            "file:///etc/passwd",
+            "ytdl://x",
+            "http://",
+            "http://a b",
+        ] {
+            assert!(address_of(Media::Url(bad)).is_err(), "{bad}");
+        }
+        assert!(address_of(Media::Url("HTTPS://example.com/a?b=c")).is_ok());
+        assert!(address_of(Media::File(Path::new("no-such-file.mkv"))).is_err());
+        let file = address_of(Media::File(Path::new("Cargo.toml"))).unwrap();
+        assert!(Path::new(&file).is_absolute());
+    }
+
+    #[test]
+    fn a_replaced_video_does_not_end_the_new_one() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let mut tracker = Tracker {
+            state: state.clone(),
+            first_id: 10,
+        };
+        let mut send = |line: &str| tracker.handle(Some(&parse_json(line).unwrap()));
+        send(r#"{"event":"start-file","playlist_entry_id":1}"#);
+        assert_eq!(
+            send(r#"{"event":"file-loaded"}"#),
+            Some(Event::Loaded { id: 11 })
+        );
+        send(r#"{"event":"property-change","name":"time-pos","data":7.5}"#);
+        send(r#"{"event":"property-change","name":"time-pos"}"#);
+        assert_eq!(
+            send(r#"{"event":"end-file","reason":"stop","playlist_entry_id":1}"#),
+            Some(Event::Ended {
+                id: 11,
+                reason: EndReason::Stopped,
+                position: Some(7.5)
+            })
+        );
+        send(r#"{"event":"start-file","playlist_entry_id":2}"#);
+        send(r#"{"event":"property-change","name":"time-pos","data":1}"#);
+        // A late end of the first video leaves the second alone.
+        assert_eq!(
+            send(r#"{"event":"end-file","reason":"stop","playlist_entry_id":1}"#),
+            Some(Event::Ended {
+                id: 11,
+                reason: EndReason::Stopped,
+                position: None
+            })
+        );
+        assert_eq!(state.lock().unwrap().id, Some(12));
+        assert_eq!(state.lock().unwrap().position, Some(1.0));
+    }
+}
