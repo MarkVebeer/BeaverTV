@@ -2,10 +2,11 @@
 //! test program, on the PATH, or named in `TV_PLAYER_MPV`:
 //! `cargo test -p tv-player -- --ignored`
 
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tv_player::json::Json;
-use tv_player::{Config, EndReason, Event, Media, PlayOptions, Player};
+use tv_player::{Config, EndReason, Event, Media, PlayOptions, Player, Subtitle};
 
 const VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/test.mp4");
 
@@ -264,20 +265,18 @@ fn options_and_messages_belong_to_one_video() {
                     "http-header-fields-append".into(),
                     "Authorization: MediaBrowser Client=\"a\", Token=\"b\"".into(),
                 ),
-                ("sub-files-append".into(), "http://127.0.0.1:9/a.srt".into()),
-                ("sub-files-append".into(), "http://127.0.0.1:9/b.srt".into()),
+                ("http-header-fields-append".into(), "X-Second: 2".into()),
             ],
             ..PlayOptions::default()
         },
     );
     assert_eq!(
         header(&player),
-        Json::Arr(vec![Json::Str(
-            "Authorization: MediaBrowser Client=\"a\", Token=\"b\"".into()
-        )])
+        Json::Arr(vec![
+            Json::Str("Authorization: MediaBrowser Client=\"a\", Token=\"b\"".into()),
+            Json::Str("X-Second: 2".into()),
+        ])
     );
-    let subs = player.client().unwrap().get_property("sub-files").unwrap();
-    assert_eq!(subs.as_arr().map(<[_]>::len), Some(2), "{subs:?}");
 
     let client = player.client().unwrap().clone();
     std::thread::spawn(move || {
@@ -289,6 +288,90 @@ fn options_and_messages_belong_to_one_video() {
 
     play(&mut player, &PlayOptions::default());
     assert_eq!(header(&player), Json::Arr(vec![]));
+}
+
+/// A server with one subtitle. It never answers for any other address.
+fn subtitle_server() -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut silent = Vec::new();
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let mut request = [0; 4096];
+            let count = stream.read(&mut request).unwrap_or(0);
+            if request[..count].starts_with(b"GET /good.srt ") {
+                let body = "1\n00:00:00,000 --> 00:00:12,000\nSzia\n";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            } else {
+                silent.push(stream);
+            }
+        }
+    });
+    address
+}
+
+/// Titles of the separate subtitle files, and which one is on.
+fn external_subtitles(player: &Player) -> Vec<(String, bool)> {
+    let tracks = player.client().unwrap().get_property("track-list").unwrap();
+    let is = |t: &Json, key: &str| t.get(key).and_then(Json::as_bool) == Some(true);
+    tracks
+        .as_arr()
+        .unwrap()
+        .iter()
+        .filter(|t| is(t, "external"))
+        .map(|t| {
+            let title = t.get("title").and_then(Json::as_str).unwrap_or_default();
+            (title.to_string(), is(t, "selected"))
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn dead_subtitles_do_not_hold_up_a_video() {
+    let server = subtitle_server();
+    let subtitle = |url: String, title: &str, select| Subtitle {
+        url,
+        title: title.into(),
+        lang: "hun".into(),
+        select,
+    };
+    let options = PlayOptions {
+        subtitles: vec![
+            subtitle("http://127.0.0.1:9/refused.srt".into(), "Refused", true),
+            subtitle(format!("http://{server}/silent.srt"), "Silent", false),
+            subtitle(format!("http://{server}/good.srt"), "Jó", true),
+        ],
+        ..PlayOptions::default()
+    };
+    let mut player = player();
+    // Twice: the second video must not wait for the subtitles of the first.
+    for _ in 0..2 {
+        let started = Instant::now();
+        play(&mut player, &options);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        until("the good subtitle", || {
+            external_subtitles(&player) == [("Jó".to_string(), true)]
+        });
+    }
+    let started = Instant::now();
+    play(&mut player, &PlayOptions::default());
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(external_subtitles(&player), []);
+
+    // Leaving at once, before the subtitles are even asked for.
+    player
+        .play(Media::File(Path::new(VIDEO)), &options)
+        .unwrap();
+    player.stop().unwrap();
+    play(&mut player, &options);
+    let started = Instant::now();
+    drop(player);
+    assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 #[test]

@@ -15,6 +15,7 @@ player.stop()?;                                   // az mpv tovább fut
 - Ha az mpv leáll, a következő `play` újraindítja.
 - Ha az app összeomlik, a Windows az mpv-t is bezárja (Job Object).
 - A `PlayOptions::options` csak arra az egy videóra érvényes mpv beállításokat tartalmazza.
+- A `PlayOptions::subtitles` külön feliratfájljai a videó indulása után töltődnek be, egymástól függetlenül. Így egy elérhetetlen cím nem tartja fel a videót. A `select` mondja meg, melyik kapcsoljon be, mert az mpv nyelv szerinti választása (`slang`) ezeket nem látja.
 - Az mpv-ben futó szkriptek üzenetei `Event::Message` eseményként érkeznek.
 - A `Config::waker` minden esemény után lefut. Egui alatt ide való a `request_repaint`.
 

@@ -7,7 +7,7 @@ use crate::transport::{Stream, unique_address};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// The first start after a boot reads mpv from disk and past the virus
@@ -81,8 +81,25 @@ pub struct PlayOptions {
     pub start: f64,
     pub title: Option<String>,
     /// More mpv options (name without dashes, value) for this video only.
-    /// Lists take one entry per item, for example `sub-files-append`.
+    /// Lists take one entry per item, for example
+    /// `http-header-fields-append`. Subtitles on a server belong in
+    /// `subtitles`: mpv opens `sub-files` before it starts the video.
     pub options: Vec<(String, String)>,
+    /// Separate subtitle files. They load while the video already plays, so
+    /// one that cannot be reached holds nothing up.
+    pub subtitles: Vec<Subtitle>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Subtitle {
+    pub url: String,
+    /// Shown in the list of subtitles.
+    pub title: String,
+    /// Language code, such as `eng`. May be empty.
+    pub lang: String,
+    /// Turn it on when it has loaded. mpv's own choice (`slang`) is made
+    /// before that and does not see these files.
+    pub select: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,11 +146,40 @@ pub struct State {
     pub duration: Option<f64>,
 }
 
+/// What the reader thread knows about the videos.
+#[derive(Default)]
+struct Progress {
+    now: Mutex<Now>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Now {
+    state: State,
+    /// The highest id that has ended.
+    ended: u64,
+    /// mpv is gone.
+    gone: bool,
+}
+
+impl Progress {
+    /// Waits until a video is open. False when it ended before that.
+    fn wait_loaded(&self, id: u64) -> bool {
+        let over = |now: &Now| now.gone || now.ended >= id;
+        let loaded = |now: &Now| now.state.id == Some(id) && now.state.loaded;
+        let now = self
+            .changed
+            .wait_while(self.now.lock().unwrap(), |now| !over(now) && !loaded(now))
+            .unwrap();
+        !over(&now)
+    }
+}
+
 struct Running {
     // Dropped in this order: the connection first, then the process.
     client: Arc<Client>,
     process: Process,
-    state: Arc<Mutex<State>>,
+    progress: Arc<Progress>,
     /// mpv counts its videos from 1 in every process; we never reuse an id.
     first_id: u64,
 }
@@ -146,6 +192,9 @@ pub struct Player {
     events: Receiver<Event>,
     send: Sender<Event>,
     next_first_id: u64,
+    /// Counts the calls of `play`. Held while subtitles are sent, so they
+    /// cannot land on the video after theirs.
+    turn: Arc<Mutex<u64>>,
 }
 
 impl Player {
@@ -157,6 +206,7 @@ impl Player {
             events,
             send,
             next_first_id: 0,
+            turn: Arc::default(),
         }
     }
 
@@ -185,9 +235,9 @@ impl Player {
         };
 
         let first_id = self.next_first_id;
-        let state = Arc::new(Mutex::new(State::default()));
+        let progress = Arc::new(Progress::default());
         let mut tracker = Tracker {
-            state: state.clone(),
+            progress: progress.clone(),
             first_id,
         };
         let send = self.send.clone();
@@ -218,7 +268,7 @@ impl Player {
         self.running = Some(Running {
             client: Arc::new(client),
             process,
-            state,
+            progress,
             first_id,
         });
         Ok(())
@@ -247,6 +297,11 @@ impl Player {
         for (name, value) in &options.options {
             file_options.push((name.clone(), value.as_str().into()));
         }
+        let turn = {
+            let mut turn = self.turn.lock().unwrap();
+            *turn += 1;
+            *turn
+        };
         running.client.set_property("pause", false)?;
         running.process.allow_foreground();
         let reply = running.client.command_named(vec![
@@ -261,6 +316,21 @@ impl Player {
             .ok_or_else(|| io::Error::other("mpv did not name the new video"))?;
         let id = running.first_id + entry as u64;
         self.next_first_id = self.next_first_id.max(id);
+        if !options.subtitles.is_empty() {
+            let (client, progress) = (running.client.clone(), running.progress.clone());
+            let (turns, subtitles) = (self.turn.clone(), options.subtitles.clone());
+            std::thread::Builder::new()
+                .name("mpv-subtitles".into())
+                .spawn(move || {
+                    if !progress.wait_loaded(id) {
+                        return;
+                    }
+                    let now = turns.lock().unwrap();
+                    if *now == turn {
+                        add_subtitles(&client, &subtitles);
+                    }
+                })?;
+        }
         Ok(id)
     }
 
@@ -307,7 +377,7 @@ impl Player {
     pub fn state(&self) -> State {
         self.running
             .as_ref()
-            .map(|r| r.state.lock().unwrap().clone())
+            .map(|r| r.progress.now.lock().unwrap().state.clone())
             .unwrap_or_default()
     }
 
@@ -338,6 +408,22 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.end_process();
+    }
+}
+
+/// mpv gives these up by itself when the video ends.
+fn add_subtitles(client: &Client, subtitles: &[Subtitle]) {
+    for subtitle in subtitles {
+        let sent = client.send_async(&[
+            "sub-add".into(),
+            subtitle.url.as_str().into(),
+            if subtitle.select { "select" } else { "auto" }.into(),
+            subtitle.title.as_str().into(),
+            subtitle.lang.as_str().into(),
+        ]);
+        if sent.is_err() {
+            return;
+        }
     }
 }
 
@@ -424,15 +510,23 @@ fn address_of(media: Media) -> io::Result<String> {
 
 /// Turns mpv's events into [`State`] and [`Event`].
 struct Tracker {
-    state: Arc<Mutex<State>>,
+    progress: Arc<Progress>,
     first_id: u64,
 }
 
 impl Tracker {
     fn handle(&mut self, message: Option<&Json>) -> Option<Event> {
-        let mut state = self.state.lock().unwrap();
+        let event = self.update(message);
+        self.progress.changed.notify_all();
+        event
+    }
+
+    fn update(&mut self, message: Option<&Json>) -> Option<Event> {
+        let mut now = self.progress.now.lock().unwrap();
+        let Now { state, ended, gone } = &mut *now;
         let Some(message) = message else {
             *state = State::default();
+            *gone = true;
             return Some(Event::Exited);
         };
         let text = |key: &str| message.get(key).and_then(Json::as_str);
@@ -457,6 +551,7 @@ impl Tracker {
             }
             "end-file" => {
                 let id = id()?;
+                *ended = (*ended).max(id);
                 let current = state.id == Some(id);
                 let position = state.position.filter(|_| current);
                 if current {
@@ -543,9 +638,9 @@ mod tests {
 
     #[test]
     fn a_replaced_video_does_not_end_the_new_one() {
-        let state = Arc::new(Mutex::new(State::default()));
+        let progress = Arc::new(Progress::default());
         let mut tracker = Tracker {
-            state: state.clone(),
+            progress: progress.clone(),
             first_id: 10,
         };
         let mut send = |line: &str| tracker.handle(Some(&parse_json(line).unwrap()));
@@ -575,7 +670,7 @@ mod tests {
                 position: None
             })
         );
-        assert_eq!(state.lock().unwrap().id, Some(12));
-        assert_eq!(state.lock().unwrap().position, Some(1.0));
+        assert_eq!(progress.now.lock().unwrap().state.id, Some(12));
+        assert_eq!(progress.now.lock().unwrap().state.position, Some(1.0));
     }
 }

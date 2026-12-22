@@ -12,4 +12,4 @@ mod process;
 pub mod transport;
 
 pub use client::{Client, Value};
-pub use player::{Config, EndReason, Event, Media, PlayOptions, Player, State};
+pub use player::{Config, EndReason, Event, Media, PlayOptions, Player, State, Subtitle};

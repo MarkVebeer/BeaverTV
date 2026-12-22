@@ -125,6 +125,14 @@ impl Client {
         self.write(&format!("[{}]", args.join(",")), id)
     }
 
+    /// Like [`Client::send`], and mpv goes on with our later commands while
+    /// this one runs. For commands that wait for the network.
+    pub fn send_async(&self, args: &[Value]) -> io::Result<()> {
+        let args: Vec<String> = args.iter().map(Value::encode).collect();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.write(&format!("[{}],\"async\":true", args.join(",")), id)
+    }
+
     pub fn set_property(&self, name: &str, value: impl Into<Value>) -> io::Result<()> {
         self.command(&["set_property".into(), name.into(), value.into()])
             .map(|_| ())
