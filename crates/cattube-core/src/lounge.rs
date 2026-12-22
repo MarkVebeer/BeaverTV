@@ -292,7 +292,7 @@ pub struct Bind {
     ofs: u64,
 }
 
-const DEVICE_INFO: &str = "{\"brand\":\"CatTube\",\"model\":\"Linux TV\",\"year\":0,\"os\":\"Linux\",\"osVersion\":\"\",\"chipset\":\"\",\"clientName\":\"TVHTML5\",\"dialAdditionalDataSupportLevel\":\"unsupported\",\"mdxDialServerType\":\"MDX_DIAL_SERVER_TYPE_UNKNOWN\"}";
+const DEVICE_INFO: &str = "{\"brand\":\"TV kliens\",\"model\":\"Windows TV\",\"year\":0,\"os\":\"Windows\",\"osVersion\":\"\",\"chipset\":\"\",\"clientName\":\"TVHTML5\",\"dialAdditionalDataSupportLevel\":\"unsupported\",\"mdxDialServerType\":\"MDX_DIAL_SERVER_TYPE_UNKNOWN\"}";
 
 impl Bind {
     /// `seed` picks the first request number (YouTube's screens start

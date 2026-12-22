@@ -143,6 +143,22 @@ impl Playback {
         self.shared.exit().take()
     }
 
+    /// The mpv of the video that plays now, for another thread.
+    pub fn now_playing(&self) -> impl Fn() -> Option<Arc<Client>> + Send + 'static {
+        let shared = self.shared.clone();
+        move || {
+            let client = shared.client().clone();
+            client.filter(|_| shared.active.load(Ordering::SeqCst))
+        }
+    }
+
+    /// End the video, as Back does with nothing open over it.
+    pub fn leave(&self) {
+        if let Some(events) = self.shared.events.get() {
+            let _ = events.send(Event::Back);
+        }
+    }
+
     /// Press a button in the player. Home goes past mpv, so it also gets the
     /// user out when mpv hangs.
     pub fn key(&self, action: Action) {

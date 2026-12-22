@@ -83,9 +83,19 @@ impl Shell {
 
     /// Let every section take its finished jobs, also the hidden ones.
     pub fn update(&mut self, ctx: &egui::Context) {
-        for (i, app) in self.apps.iter_mut().enumerate() {
-            if app.section.update(ctx) == Flow::Leave && i == self.focus {
-                self.open = false;
+        for i in 0..self.apps.len() {
+            match self.apps[i].section.update(ctx) {
+                Flow::Stay => {}
+                Flow::Leave if i == self.focus => self.open = false,
+                Flow::Leave => {}
+                Flow::Show if i != self.focus && self.playing() => {
+                    self.apps[i].section.refuse();
+                }
+                Flow::Show => {
+                    self.focus = i;
+                    self.open = true;
+                    self.apps[i].section.open(ctx);
+                }
             }
         }
     }

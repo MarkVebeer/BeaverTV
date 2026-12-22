@@ -9,7 +9,7 @@
 use cattube_core::account;
 use cattube_core::process::{Cmd, Output, Runner, SystemRunner};
 use cattube_core::youtube as yt;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,8 +17,12 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
+/// YouTube ends a listen before this.
+const LISTEN: Duration = Duration::from_secs(330);
 /// No list or picture comes near this many bytes.
 const MAX_REPLY: u64 = 32 * 1024 * 1024;
+
+type Reply = ureq::http::Response<ureq::Body>;
 
 /// Which of YouTube's own apps a request speaks as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +168,49 @@ fn agent() -> &'static ureq::Agent {
             .build()
             .into()
     })
+}
+
+/// A form, with its answer whatever the status is (0: no answer).
+pub fn form(url: &str, body: &str) -> (u16, String) {
+    answer(
+        agent()
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send(body),
+    )
+}
+
+/// A plain GET, answered like [`form`].
+pub fn text(url: &str) -> (u16, String) {
+    answer(agent().get(url).call())
+}
+
+fn answer(reply: Result<Reply, ureq::Error>) -> (u16, String) {
+    let Ok(mut reply) = reply else {
+        return (0, String::new());
+    };
+    let status = reply.status().as_u16();
+    let text = reply.body_mut().with_config().limit(MAX_REPLY);
+    (status, text.read_to_string().unwrap_or_default())
+}
+
+/// An answer that comes line by line, for up to `LISTEN`.
+pub fn lines(url: &str) -> (u16, Option<impl BufRead + use<>>) {
+    let reply = agent()
+        .get(url)
+        .config()
+        .timeout_global(Some(LISTEN))
+        .build()
+        // Compressed lines would wait for each other.
+        .header("Accept-Encoding", "identity")
+        .call();
+    match reply {
+        Ok(r) => (
+            r.status().as_u16(),
+            Some(BufReader::new(r.into_body().into_reader())),
+        ),
+        Err(_) => (0, None),
+    }
 }
 
 /// A sign-in token request. "Not yet" comes as an HTTP error with an answer

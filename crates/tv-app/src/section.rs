@@ -10,11 +10,17 @@ pub enum Flow {
     /// Back to the home screen. The section keeps its state, so opening it
     /// again shows the same tile.
     Leave,
+    /// The section wants the screen, for a video that a phone picked. The
+    /// shell answers with `open` or `refuse`. Only from `update`.
+    Show,
 }
 
 pub trait Section {
     /// The section comes on screen.
     fn open(&mut self, _ctx: &egui::Context) {}
+
+    /// Another section plays something: no screen for this one now.
+    fn refuse(&mut self) {}
 
     /// React to one action. `Home` only arrives while [`Self::playing`];
     /// otherwise the shell handles it.

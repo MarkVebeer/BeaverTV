@@ -9,6 +9,7 @@
 //! | `screens` | draws every screen |
 //! | `auth`, `api`, `http` | sign-in, lists and actions, requests |
 //! | `links` | video links fetched ahead, for a quick start |
+//! | `phone` | the phone as a remote (Link with TV code) |
 //! | `pictures` | thumbnails and their cache |
 //! | `watch`, `extras` | a visit to the player, and its panels |
 //! | `tools` | yt-dlp and Deno |
@@ -19,6 +20,7 @@ mod auth;
 mod extras;
 mod http;
 pub mod links;
+mod phone;
 mod pictures;
 mod prefs;
 mod screens;
@@ -72,6 +74,8 @@ enum Msg {
     Image(String, Option<String>),
     Tools(Result<String, String>),
     PlaybackDone(watch::Ended),
+    TvCode(Result<String, String>),
+    Phone(phone::Ask),
 }
 
 pub struct YouTube {
@@ -103,6 +107,19 @@ pub struct YouTube {
     page_requests: HashSet<(String, String)>,
     home_prefetches: u8,
     ahead: links::Ahead,
+    /// Online for linked phones, once one was linked.
+    phone: Option<phone::Phone>,
+    /// The video a phone picked, until the screen is free for it.
+    cast: Option<Cast>,
+    /// The phone's video that plays now ([`phone::Ask::Play`]).
+    cast_playing: Option<u64>,
+    tv_code_at: Option<Instant>,
+}
+
+struct Cast {
+    play: u64,
+    id: String,
+    start: f64,
 }
 
 impl YouTube {
@@ -144,6 +161,10 @@ impl YouTube {
             page_requests: HashSet::new(),
             home_prefetches: 0,
             ahead: links::Ahead::default(),
+            phone: None,
+            cast: None,
+            cast_playing: None,
+            tv_code_at: None,
             config,
             data,
             jobs,
@@ -152,6 +173,9 @@ impl YouTube {
         let c = youtube.ctx();
         for e in youtube.tube.reload(c) {
             youtube.effect(e);
+        }
+        if phone::is_set_up(&youtube.config) {
+            youtube.go_online();
         }
         youtube
     }
@@ -415,7 +439,13 @@ impl YouTube {
             Effect::Close => self.leave = true,
             Effect::Toast(t) => self.toast(&t),
             // The phone remote and the video behind the lists are CatosTV's.
-            Effect::TvCode | Effect::ShowPlayer => {}
+            Effect::TvCode => {
+                self.go_online();
+                self.tv_code_at = Some(Instant::now());
+                let config = self.config.clone();
+                self.jobs.spawn(move || Msg::TvCode(phone::code(&config)));
+            }
+            Effect::ShowPlayer => {}
         }
     }
 
@@ -527,9 +557,6 @@ impl YouTube {
     }
 
     fn play(&mut self, tile: Tile, from_start: bool, queue: Vec<Tile>) {
-        if !player::yt_dlp_path(&self.data).is_file() {
-            return self.toast("Getting the player ready, try again in a moment");
-        }
         self.positions = player::load_positions(&self.data);
         // A video that was watched to its end starts over.
         let finished = player::checkpoint(&self.data, &tile.id).is_some_and(|p| p.finished);
@@ -538,6 +565,21 @@ impl YouTube {
         } else {
             self.resume_at(&tile.id).unwrap_or(0.0)
         };
+        self.start(tile, start, queue, self.prefs.autoplay);
+    }
+
+    /// Open the player. False when it is not ready yet.
+    fn start(
+        &mut self,
+        tile: Tile,
+        start: f64,
+        queue: Vec<Tile>,
+        autoplay: prefs::Autoplay,
+    ) -> bool {
+        if !player::yt_dlp_path(&self.data).is_file() {
+            self.toast("Getting the player ready, try again in a moment");
+            return false;
+        }
         let session = watch::Session {
             first: tile,
             start,
@@ -546,7 +588,7 @@ impl YouTube {
             refresh: self.refresh(),
             cache: self.cache.clone(),
             data: self.data.clone(),
-            autoplay: self.prefs.autoplay,
+            autoplay,
             sponsorblock: self
                 .prefs
                 .sponsorblock
@@ -568,6 +610,7 @@ impl YouTube {
             ctx.request_repaint();
             exit
         });
+        true
     }
 
     fn message(&mut self, msg: Msg) {
@@ -579,6 +622,7 @@ impl YouTube {
                     self.tube.replace_page(&id, r);
                     if id == ytc::feeds::HOME {
                         self.prefetch_home();
+                        self.prefetch_subscriptions();
                     }
                 }
             }
@@ -674,7 +718,68 @@ impl YouTube {
                     }
                 };
             }
-            Msg::PlaybackDone(ended) => self.played(&ended),
+            Msg::PlaybackDone(ended) => {
+                self.played(&ended);
+                if let (Some(play), Some(phone)) = (self.cast_playing.take(), &self.phone) {
+                    phone.ended(play, ended.finished);
+                }
+            }
+            Msg::TvCode(r) => self.tube.on_tv_code(r),
+            Msg::Phone(ask) => self.phone_asks(ask),
+        }
+    }
+
+    /// Be a screen that linked phones can play on.
+    fn go_online(&mut self) {
+        if self.phone.is_none() {
+            let (tx, ctx) = self.jobs.sender();
+            let ask = move |ask| {
+                let _ = tx.send(Msg::Phone(ask));
+                ctx.request_repaint();
+            };
+            let mpv = Box::new(self.playback.now_playing());
+            self.phone = Some(phone::start(self.config.clone(), mpv, ask));
+        }
+    }
+
+    fn phone_asks(&mut self, ask: phone::Ask) {
+        match ask {
+            phone::Ask::Play { play, id, start } => {
+                self.cast = Some(Cast { play, id, start });
+                // One screen: what plays makes room.
+                if self.playback.active() {
+                    self.playback.leave();
+                }
+            }
+            phone::Ask::Stop => {
+                self.cast = None;
+                if self.cast_playing.is_some() {
+                    self.playback.leave();
+                }
+            }
+            phone::Ask::Say(text) => self.toast(&text),
+        }
+    }
+
+    /// Play what the phone picked.
+    fn play_cast(&mut self) {
+        let Some(cast) = self.cast.take() else {
+            return;
+        };
+        let tile = Tile {
+            thumb: ytc::video_thumb(&cast.id),
+            id: cast.id,
+            ..Tile::default()
+        };
+        // The phone's queue decides what comes next.
+        let started = self.start(tile, cast.start, Vec::new(), prefs::Autoplay::Off);
+        if let Some(phone) = &self.phone {
+            if started {
+                self.cast_playing = Some(cast.play);
+                phone.started(cast.play);
+            } else {
+                phone.ended(cast.play, false);
+            }
         }
     }
 
@@ -724,6 +829,15 @@ impl YouTube {
                 browse_id: ytc::feeds::HOME.into(),
                 token,
             });
+        }
+    }
+
+    /// The slowest list: one request per channel. Ready before it is opened.
+    fn prefetch_subscriptions(&mut self) {
+        let id = ytc::feeds::SUBSCRIPTIONS;
+        if self.accounts.active().is_some() && !self.tube.pages.contains_key(id) {
+            self.tube.pages.insert(id.into(), Scan::Busy);
+            self.effect(Effect::Load(id.into()));
         }
     }
 
@@ -780,6 +894,16 @@ impl YouTube {
 }
 
 impl AppSection for YouTube {
+    fn open(&mut self, _ctx: &egui::Context) {
+        self.play_cast();
+    }
+
+    fn refuse(&mut self) {
+        if let (Some(cast), Some(phone)) = (self.cast.take(), &self.phone) {
+            phone.ended(cast.play, false);
+        }
+    }
+
     fn handle(&mut self, _ctx: &egui::Context, action: Action) -> Flow {
         if self.playback.active() {
             self.playback.key(action);
@@ -809,9 +933,26 @@ impl AppSection for YouTube {
             ctx.request_repaint_after(wait);
         }
         match self.playback.finished() {
-            Some(Exit::Home) => return Flow::Leave,
+            Some(Exit::Home) if self.cast.is_none() => return Flow::Leave,
             Some(Exit::Failed(e)) => self.toast(&e),
-            Some(Exit::Back) | None => {}
+            Some(Exit::Back | Exit::Home) | None => {}
+        }
+        if let (
+            Some(at),
+            Some(Screen::TvCode {
+                code: Scan::Done(_),
+            }),
+        ) = (self.tv_code_at, self.tube.screen())
+        {
+            let left = phone::CODE_LIFE.saturating_sub(at.elapsed());
+            if left.is_zero() {
+                self.effect(Effect::TvCode);
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+        if self.cast.is_some() && !self.playback.active() {
+            return Flow::Show;
         }
         Flow::Stay
     }

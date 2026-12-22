@@ -71,6 +71,8 @@ pub struct Ended {
     /// (video, position, duration) for every video that played.
     pub positions: Vec<(String, f64, Option<f64>)>,
     pub speed: Option<f64>,
+    /// The last video ran to its end and nothing came after it.
+    pub finished: bool,
 }
 
 /// The mpv options that hold for the app's whole run. The rest is set per
@@ -348,6 +350,10 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
             Err(NotOpen::Left(exit)) => return Ok(exit),
             Err(NotOpen::Failed(e)) => return Err(e),
         };
+        if cur.title.is_empty() {
+            // A phone sends only the id.
+            cur.title = mpv.text("media-title").unwrap_or_default();
+        }
         watched::record(&s.data, &cur);
         related.begin();
 
@@ -595,6 +601,7 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
                         ended.positions.push((cur.id.clone(), place.0, place.1));
                         // The message above is saved by the control bar.
                         std::thread::sleep(Duration::from_millis(100));
+                        ended.finished = true;
                         return Ok(Exit::Back);
                     };
                     let mut card = vec![

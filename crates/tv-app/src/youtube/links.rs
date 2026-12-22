@@ -12,7 +12,7 @@ use cattube_core::youtube as yt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// YouTube's addresses work for about six hours.
@@ -20,7 +20,9 @@ const KEEP: Duration = Duration::from_secs(2 * 3600);
 /// How long yt-dlp may take.
 const TIMEOUT: Duration = Duration::from_secs(40);
 /// How long the selection rests on a video before its link is fetched.
-const REST: Duration = Duration::from_millis(500);
+const REST: Duration = Duration::from_millis(250);
+/// How many links are fetched at the same time.
+const AT_ONCE: usize = 2;
 
 /// yt-dlp's answer for one video at one quality.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,12 +177,13 @@ pub fn clean(data: &Path) {
     }
 }
 
-/// Fetches the link of the video that the selection rests on, one at a time.
+/// Fetches the link of the video that the selection rests on. The one before
+/// may still be under way, a third waits.
 #[derive(Default)]
 pub struct Ahead {
     resting: Option<(Link, Instant)>,
     done: Option<Link>,
-    busy: Arc<AtomicBool>,
+    running: Arc<AtomicUsize>,
 }
 
 impl Ahead {
@@ -199,15 +202,15 @@ impl Ahead {
                 return Some(REST);
             }
         }
-        if self.busy.swap(true, Ordering::SeqCst) {
-            // Still at work on the one before.
+        if self.running.load(Ordering::SeqCst) >= AT_ONCE {
             return Some(REST);
         }
+        self.running.fetch_add(1, Ordering::SeqCst);
         self.done = Some(link.clone());
-        let (data, busy) = (data.to_path_buf(), self.busy.clone());
+        let (data, running) = (data.to_path_buf(), self.running.clone());
         std::thread::spawn(move || {
             link.fetch(&data);
-            busy.store(false, Ordering::SeqCst);
+            running.fetch_sub(1, Ordering::SeqCst);
         });
         None
     }

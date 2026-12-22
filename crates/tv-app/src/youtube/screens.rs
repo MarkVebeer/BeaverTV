@@ -162,7 +162,7 @@ pub fn draw(c: &C, v: &View) {
         }
         Some(Screen::SignIn { code }) => draw_sign_in(c, v, code),
         // The phone remote is not part of this app.
-        Some(Screen::TvCode { .. }) => {}
+        Some(Screen::TvCode { code }) => draw_tv_code(c, v, code),
         Some(Screen::Settings { index, groups }) => draw_settings(c, v, *index, *groups),
     }
 }
@@ -1184,6 +1184,58 @@ fn draw_sign_in(c: &C, v: &View, code: &Scan<(String, String)>) {
     );
 }
 
+/// "Link with TV code": where to type the code on the phone, and the code.
+fn draw_tv_code(c: &C, v: &View, code: &Scan<String>) {
+    backdrop(c, v, None);
+    c.glass(c.r(220.0, 90.0, 840.0, 540.0), 32.0);
+    let k = ease(c, "tube-tv-code", 0.4);
+    icons::draw(c, "phone", 640.0, 150.0, 40.0, theme::accent());
+    let line = |y: f32, text: &str, size: f32, color, weight| {
+        c.text(640.0, y, Align2::CENTER_CENTER, text, size, color, weight);
+    };
+    line(
+        204.0,
+        "Link your phone",
+        28.0,
+        theme::text(),
+        Weight::Semibold,
+    );
+    match code {
+        Scan::Done(codes) if !codes.is_empty() => {
+            for (y, text) in [
+                (
+                    252.0,
+                    "In the YouTube app on your phone, open Settings → Watch on TV",
+                ),
+                (280.0, "→ Link with TV code, and enter"),
+                (460.0, "Then pick a video on the phone. It plays here."),
+            ] {
+                line(y, text, 18.0, theme::text2(), Weight::Regular);
+            }
+            widgets::code(c, &codes[0].replace(' ', "-"), 330.0, 760.0, k);
+        }
+        Scan::Failed(e) => {
+            icons::draw(c, "refresh", 640.0, 380.0, 30.0, theme::text3());
+            line(430.0, e, 19.0, theme::text2(), Weight::Medium);
+            line(
+                462.0,
+                "Press OK for a new code",
+                16.0,
+                theme::text3(),
+                Weight::Regular,
+            );
+        }
+        _ => widgets::busy_line(c, 545.0, 380.0, "Getting a code…", true, v.now),
+    }
+    line(
+        590.0,
+        "Back to close",
+        15.0,
+        theme::text3(),
+        Weight::Regular,
+    );
+}
+
 fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
     backdrop(c, v, None);
     let k = ease(c, "tube-settings-in", 0.35);
@@ -1387,7 +1439,14 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
                 )
             }
             // Not offered by `setting_rows`.
-            SettingRow::Language | SettingRow::LinkPhone => continue,
+            SettingRow::Language => continue,
+            SettingRow::LinkPhone => (
+                "Link a phone".into(),
+                "Pick and control videos from the YouTube app".into(),
+                String::new(),
+                RowKind::Action,
+                "phone",
+            ),
             SettingRow::UpdateYtDlp => (
                 "Update the player".into(),
                 tools,

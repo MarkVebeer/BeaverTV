@@ -206,8 +206,7 @@ pub fn setting_groups(rows: &[SettingRow]) -> Vec<(SettingGroup, std::ops::Range
     out
 }
 
-/// The rows this app has. CatTube also had Language and LinkPhone, whose
-/// other halves (translations, the phone remote service) are not here.
+/// The rows this app has. CatTube also had Language, for its translations.
 pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
     let mut v: Vec<SettingRow> = (0..accounts).map(SettingRow::Account).collect();
     v.extend([
@@ -226,6 +225,7 @@ pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
     if sponsorblock {
         v.extend((0..crate::community::CATEGORIES.len()).map(SettingRow::Category));
     }
+    v.push(SettingRow::LinkPhone);
     v.push(SettingRow::UpdateYtDlp);
     v
 }
