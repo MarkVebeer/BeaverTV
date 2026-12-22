@@ -7,7 +7,8 @@
 //! | File | What it does |
 //! |---|---|
 //! | `screens` | draws every screen |
-//! | `auth`, `api`, `http` | sign-in, lists and actions, `curl` |
+//! | `auth`, `api`, `http` | sign-in, lists and actions, requests |
+//! | `links` | video links fetched ahead, for a quick start |
 //! | `pictures` | thumbnails and their cache |
 //! | `watch`, `extras` | a visit to the player, and its panels |
 //! | `tools` | yt-dlp and Deno |
@@ -17,6 +18,7 @@ mod api;
 mod auth;
 mod extras;
 mod http;
+pub mod links;
 mod pictures;
 mod prefs;
 mod screens;
@@ -49,7 +51,7 @@ const OSD: &str = include_str!("../../../../assets/cattube-osd.lua");
 /// How long a message stays at the bottom of the screen.
 const TOAST: Duration = Duration::from_secs(4);
 /// Pictures downloaded at the same time.
-const PICTURE_JOBS: usize = 8;
+const PICTURE_JOBS: usize = 12;
 
 /// What the job threads send back. The numbers are the account or search
 /// they were started for: an answer that comes too late is dropped.
@@ -81,8 +83,6 @@ pub struct YouTube {
     data: PathBuf,
     jobs: Jobs<Msg>,
     playback: Playback,
-    /// Nothing is loaded before the section is opened for the first time.
-    opened: bool,
     /// The screens asked to go back to the home screen.
     leave: bool,
     images: Images,
@@ -102,6 +102,7 @@ pub struct YouTube {
     account_generation: u64,
     page_requests: HashSet<(String, String)>,
     home_prefetches: u8,
+    ahead: links::Ahead,
 }
 
 impl YouTube {
@@ -113,18 +114,20 @@ impl YouTube {
         let accounts = account::load(&config);
         let jobs = Jobs::new(ctx);
         let for_tools = data.clone();
-        jobs.spawn(move || Msg::Tools(tools::ensure(&for_tools)));
+        jobs.spawn(move || {
+            links::clean(&for_tools);
+            Msg::Tools(tools::ensure(&for_tools))
+        });
         let (mut tube, _) = Tube::open(Ctx::default());
-        // Forget what that asked for: `open` asks again, signed in or not.
+        // Forget what that asked for: `reload` asks again, signed in or not.
         tube.pages.clear();
         tube.recent = recent_searches(&data);
-        Self {
+        let mut youtube = Self {
             tube,
             accounts,
             prefs,
             cache: cattube_core::env::cache_dir(),
             playback: Playback::new(ctx, player_config(&data, tint)),
-            opened: false,
             leave: false,
             images: Images::new(),
             pictures: HashMap::new(),
@@ -140,10 +143,17 @@ impl YouTube {
             account_generation: 0,
             page_requests: HashSet::new(),
             home_prefetches: 0,
+            ahead: links::Ahead::default(),
             config,
             data,
             jobs,
+        };
+        // Loaded with the app, so the first list is there on opening.
+        let c = youtube.ctx();
+        for e in youtube.tube.reload(c) {
+            youtube.effect(e);
         }
+        youtube
     }
 
     fn ctx(&self) -> Ctx {
@@ -735,6 +745,18 @@ impl YouTube {
         }
     }
 
+    /// Get the selected video's link before it is opened.
+    fn fetch_ahead(&mut self) -> Option<Duration> {
+        let tile = self.tube.focused()?;
+        let ready = player::yt_dlp_path(&self.data).is_file();
+        if !ready || tile.kind == ytc::Kind::Live || !tile.playable() {
+            return None;
+        }
+        let format = player::format_string(self.prefs.max_height, self.prefs.codec, self.prefs.hdr);
+        self.ahead
+            .rest_on(links::Link::new(&self.data, &tile.id, &format), &self.data)
+    }
+
     fn loading(&self) -> bool {
         matches!(self.tube.current(), Some(Scan::Busy))
             || matches!(self.tools, Scan::Busy)
@@ -758,16 +780,6 @@ impl YouTube {
 }
 
 impl AppSection for YouTube {
-    fn open(&mut self, _ctx: &egui::Context) {
-        if !self.opened {
-            self.opened = true;
-            let c = self.ctx();
-            for e in self.tube.reload(c) {
-                self.effect(e);
-            }
-        }
-    }
-
     fn handle(&mut self, _ctx: &egui::Context, action: Action) -> Flow {
         if self.playback.active() {
             self.playback.key(action);
@@ -786,11 +798,16 @@ impl AppSection for YouTube {
         }
     }
 
-    fn update(&mut self, _ctx: &egui::Context) -> Flow {
+    fn update(&mut self, ctx: &egui::Context) -> Flow {
         for msg in self.jobs.drain() {
             self.message(msg);
         }
         self.fetch_pictures();
+        if !self.playback.active()
+            && let Some(wait) = self.fetch_ahead()
+        {
+            ctx.request_repaint_after(wait);
+        }
         match self.playback.finished() {
             Some(Exit::Home) => return Flow::Leave,
             Some(Exit::Failed(e)) => self.toast(&e),

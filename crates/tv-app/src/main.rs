@@ -154,6 +154,10 @@ impl eframe::App for Window {
 }
 
 fn main() -> eframe::Result {
+    // mpv asks this program for a video's streams (`youtube::links`).
+    if let Some(code) = youtube::links::answer() {
+        std::process::exit(code);
+    }
     let chosen = std::env::var(RENDERER).ok();
     let renderer = match chosen.as_deref() {
         Some("glow") => eframe::Renderer::Glow,

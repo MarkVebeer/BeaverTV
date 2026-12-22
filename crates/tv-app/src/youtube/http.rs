@@ -1,18 +1,24 @@
-//! Requests to YouTube through `curl.exe`, which Windows 10 and 11 bring.
+//! Requests to YouTube.
 //!
-//! Headers and bodies go in through short-lived files in the user's own temp
-//! folder, never on a command line: tokens stay out of the process list, and
-//! `curl.exe` cannot misread accented letters in a search.
+//! Lists, actions and pictures share one client inside the app, which keeps
+//! its connections open. The rare ones (sign-in, many feeds at once) go through
+//! `curl.exe`, which Windows 10 and 11 bring. Its headers and bodies come from
+//! short-lived files in the user's own temp folder, never from a command line:
+//! tokens stay out of the process list, and accented letters stay whole.
 
 use cattube_core::account;
 use cattube_core::process::{Cmd, Output, Runner, SystemRunner};
 use cattube_core::youtube as yt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
+/// No list or picture comes near this many bytes.
+const MAX_REPLY: u64 = 32 * 1024 * 1024;
 
 /// Which of YouTube's own apps a request speaks as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +71,9 @@ pub fn run(cmd: &Cmd) -> Result<String, String> {
 pub fn friendly(t: &str) -> String {
     let t = t.to_ascii_lowercase();
     if t.contains("could not resolve")
+        || t.contains("host not found")
+        || t.contains("connection failed")
+        || t.contains("io:")
         || t.contains("failed to connect")
         || t.contains("network is unreachable")
     {
@@ -96,35 +105,65 @@ fn headers(client: As, token: Option<&str>) -> String {
 }
 
 /// One request: a POST with a body, else a GET.
-pub fn curl(url: &str, body: Option<&str>, token: Option<&str>) -> Result<String, String> {
-    curl_as(url, body, token, As::Tv)
+pub fn request(url: &str, body: Option<&str>, token: Option<&str>) -> Result<String, String> {
+    request_as(url, body, token, As::Tv)
 }
 
-pub fn curl_as(
+pub fn request_as(
     url: &str,
     body: Option<&str>,
     token: Option<&str>,
     client: As,
 ) -> Result<String, String> {
-    let h = TempFile::new("headers", &headers(client, token))?;
-    let b = body.map(|b| TempFile::new("body", b)).transpose()?;
-    // No `--compressed`: Windows's own curl is built without it and refuses
-    // to run when asked.
-    let mut args: Vec<String> = vec![
-        "-sS".into(),
-        "--fail-with-body".into(),
-        "-m".into(),
-        TIMEOUT.as_secs().to_string(),
-        "-H".into(),
-        h.at(),
-    ];
-    if let Some(b) = &b {
-        args.extend(["--data-binary".into(), b.at()]);
+    let headers = headers(client, token);
+    let send = || {
+        let headers = headers.lines().filter_map(|h| h.split_once(": "));
+        match body {
+            Some(b) => headers
+                .fold(agent().post(url), |r, (k, v)| r.header(k, v))
+                .send(b),
+            None => headers
+                .fold(agent().get(url), |r, (k, v)| r.header(k, v))
+                .call(),
+        }
+    };
+    let mut reply = send()
+        .or_else(|e| match e {
+            // YouTube may have closed a kept connection in the meantime.
+            ureq::Error::Io(_) => send(),
+            e => Err(e),
+        })
+        .map_err(|e| friendly(&e.to_string()))?;
+    if reply.status().as_u16() >= 400 {
+        return Err(friendly(&format!("error: {}", reply.status().as_u16())));
     }
-    args.extend(["--".into(), url.into()]);
-    run(&Cmd::new("curl")
-        .args(args)
-        .timeout(TIMEOUT + Duration::from_secs(5)))
+    reply
+        .body_mut()
+        .with_config()
+        .limit(MAX_REPLY)
+        .read_to_string()
+        .map_err(|e| friendly(&e.to_string()))
+}
+
+/// One client for all requests. It keeps connections open, so most requests
+/// skip the slow part: a new program and a new encrypted connection.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_idle_connections(24)
+            .max_idle_connections_per_host(12)
+            .build()
+            .into()
+    })
 }
 
 /// A sign-in token request. "Not yet" comes as an HTTP error with an answer
@@ -172,21 +211,18 @@ pub fn post_form(url: &str, form: &str) -> Option<String> {
         .map(|o| o.stdout.trim().to_string())
 }
 
-/// Saves `url` to `out`. False when any part of it failed.
+/// A small file (a picture) into `out`.
 pub fn download(url: &str, out: &Path) -> bool {
-    let args = [
-        "-sS".to_string(),
-        "--fail".to_string(),
-        "-m".to_string(),
-        "20".to_string(),
-        "-o".to_string(),
-        out.display().to_string(),
-        "--".to_string(),
-        url.to_string(),
-    ];
-    SystemRunner
-        .run(&Cmd::new("curl").args(args).timeout(TIMEOUT))
-        .is_ok_and(|o| o.success())
+    let Ok(mut reply) = agent().get(url).call() else {
+        return false;
+    };
+    reply.status().is_success()
+        && reply
+            .body_mut()
+            .with_config()
+            .limit(MAX_REPLY)
+            .read_to_vec()
+            .is_ok_and(|bytes| std::fs::write(out, bytes).is_ok())
 }
 
 /// Many plain GETs side by side in one `curl`. Each answer in order, empty

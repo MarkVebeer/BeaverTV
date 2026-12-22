@@ -2,7 +2,7 @@
 //! and the tokens that follow. The request formats are in
 //! `cattube_core::account`.
 
-use super::http::{curl, friendly, post_form, token_request};
+use super::http::{friendly, post_form, request, token_request};
 use super::now;
 use cattube_core::account::{self, Client, DeviceCode, TokenReply};
 use cattube_core::mpv;
@@ -27,9 +27,9 @@ fn client() -> Result<Client, String> {
         *saved = Some(c.clone());
         return Ok(c);
     }
-    let page = curl(account::TV_PAGE, None, None)?;
+    let page = request(account::TV_PAGE, None, None)?;
     let js = account::base_js_path(&page).ok_or("YouTube's TV page has changed")?;
-    let base = curl(&format!("https://www.youtube.com{js}"), None, None)?;
+    let base = request(&format!("https://www.youtube.com{js}"), None, None)?;
     let c = account::parse_client(&base).ok_or("YouTube's TV app has changed")?;
     let text = format!(
         "{{\"saved_at\":{},\"id\":{},\"secret\":{}}}",
@@ -71,7 +71,7 @@ fn forget_client() {
 /// A code to show on the TV.
 pub fn sign_in_code(device_id: &str) -> Result<DeviceCode, String> {
     let c = client()?;
-    let body = curl(
+    let body = request(
         account::CODE_URL,
         Some(&account::code_body(&c, &account::device_uuid(device_id))),
         None,
@@ -181,7 +181,7 @@ pub fn token(refresh: Option<&str>) -> Result<Option<String>, String> {
 /// The signed-in account's name and picture.
 pub fn account_name(ctx: &str, refresh: &str) -> Option<(String, String)> {
     let t = bearer(refresh).ok()?;
-    let body = curl(
+    let body = request(
         &yt::endpoint_url("account/accounts_list"),
         Some(&account::accounts_list_body(ctx)),
         Some(&t),

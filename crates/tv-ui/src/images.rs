@@ -14,7 +14,7 @@ const MAX_SIDE: u32 = 1600;
 const TEXTURE_BUDGET: usize = 256 * 1024 * 1024;
 /// Pictures bigger than this many bytes are decoded on a worker thread, so
 /// scrolling through posters never stalls a frame.
-const ASYNC_BYTES: u64 = 192 * 1024;
+const ASYNC_BYTES: u64 = 16 * 1024;
 /// Never decode anything larger than this (a broken or hostile file).
 const DECODE_LIMIT: u32 = 8192;
 

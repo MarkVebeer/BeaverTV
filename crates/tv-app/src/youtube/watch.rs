@@ -7,9 +7,9 @@
 //! mpv's script messages, all named `cattube-…`.
 
 use super::extras::{self, CardPicture, Mpv, RelatedRequests};
-use super::http::curl;
+use super::http::request;
 use super::prefs::Autoplay;
-use super::{api, tools};
+use super::{api, links};
 use crate::playback::Exit;
 use cattube_core::player::{self, Codec};
 use cattube_core::youtube::{self as yt, Tile};
@@ -33,6 +33,8 @@ const SEEK_RELOADS: u32 = 2;
 const OPEN: Duration = Duration::from_secs(60);
 /// The Up next countdown.
 const UP_NEXT: Duration = Duration::from_secs(5);
+/// Seconds before the end when the next video's link is fetched.
+const NEXT_LINK: f64 = 60.0;
 /// How often the position is looked at.
 const TICK: Duration = Duration::from_millis(400);
 
@@ -90,7 +92,7 @@ pub fn mpv_args(data: &Path, osd_script: &Path, accent: (u8, u8, u8)) -> Vec<Str
         format!("--script={}", osd_script.display()),
         format!(
             "--script-opts=ytdl_hook-ytdl_path={},ytdl_hook-try_ytdl_first=yes,cattube_osd-accent={r:02x}{g:02x}{b:02x},cattube_osd-position_dir={}",
-            quoted(&player::yt_dlp_path(data)),
+            quoted(&links::program(data)),
             quoted(&data.join("positions")),
         ),
     ]
@@ -117,13 +119,7 @@ fn prepare(mpv: &Mpv, s: &Session) {
         "append",
         &format!("cattube_osd-auto_sub={}", s.sub_lang),
     ]);
-    let mut raw = vec![
-        ("sub-langs".to_string(), "all,-live_chat".to_string()),
-        ("write-subs".to_string(), String::new()),
-    ];
-    // Asked for each time: Deno may still have been downloading at the start.
-    raw.extend(tools::js_runtime(&s.data).map(|js| ("js-runtimes".to_string(), js)));
-    mpv.set_map("ytdl-raw-options", raw);
+    mpv.set_map("ytdl-raw-options", links::options(&s.data));
     // The window opens at once, with the spinner, while yt-dlp works.
     mpv.set("force-window", "immediate");
 }
@@ -191,15 +187,24 @@ fn wait_open(player: &Player, id: u64) -> Result<(), NotOpen> {
     ))
 }
 
+/// Loads a video again after it failed, with new stream addresses.
+fn reload(player: &mut Player, s: &Session, tile: &Tile, start: f64) -> Result<u64, String> {
+    links::forget(&s.data, &tile.id);
+    load(player, tile, start)
+}
+
 /// Loads a video and waits for it, once more when that fails: a stream
 /// address can be refused or run out, and a new one often works.
-fn open(player: &mut Player, tile: &Tile, start: f64) -> Result<u64, NotOpen> {
+fn open(player: &mut Player, s: &Session, tile: &Tile, start: f64) -> Result<u64, NotOpen> {
     let mut last = NOT_LOADED.to_string();
     for _ in 0..2 {
         let id = load(player, tile, start).map_err(NotOpen::Failed)?;
         match wait_open(player, id) {
             Ok(()) => return Ok(id),
-            Err(NotOpen::Failed(e)) => last = e,
+            Err(NotOpen::Failed(e)) => {
+                links::forget(&s.data, &tile.id);
+                last = e;
+            }
             Err(left) => return Err(left),
         }
     }
@@ -241,7 +246,7 @@ fn sponsor_segments(s: &Session, id: &str) -> Receiver<Vec<community::Segment>> 
     if let Some(url) = url {
         std::thread::spawn(move || {
             // An error answer is also how "no segments" comes.
-            let found = curl(&url, None, None).map(|b| community::parse_segments(&b));
+            let found = request(&url, None, None).map(|b| community::parse_segments(&b));
             let _ = tx.send(found.unwrap_or_default());
         });
     }
@@ -338,7 +343,7 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
         mpv.script("cattube-video", &[&cur.id]);
         mpv.script("cattube-segments", &[""]);
         mpv.script("cattube-chat-available", &["no"]);
-        let mut id = match open(player, &cur, start) {
+        let mut id = match open(player, s, &cur, start) {
             Ok(id) => id,
             Err(NotOpen::Left(exit)) => return Ok(exit),
             Err(NotOpen::Failed(e)) => return Err(e),
@@ -380,6 +385,7 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
         // Waiting for data since, at (position, cached up to).
         let mut stall: Option<(Instant, (f64, f64))> = None;
         let mut seeks = SeekWatch::default();
+        let mut next_fetched = false;
         let mut interruption_shown = false;
         let mut card_until: Option<Instant> = None;
 
@@ -446,6 +452,18 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
                 }
             }
 
+            // ---- the next video starts quicker with its link at hand
+            if !next_fetched
+                && let (Some(n), Some(d)) = (&next, place.1)
+                && d - place.0 < NEXT_LINK
+            {
+                next_fetched = true;
+                let format = mpv.text("ytdl-format").unwrap_or_default();
+                if let Some(link) = links::Link::new(&s.data, &n.id, &format) {
+                    links::fetch_soon(link, &s.data);
+                }
+            }
+
             // ---- SponsorBlock: jump over each segment once
             let playing = state.loaded && state.id == Some(id);
             if playing
@@ -506,7 +524,7 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
                     Jump::Reload => {
                         stall = None;
                         interruption_shown = false;
-                        id = load(player, &cur, place.0)?;
+                        id = reload(player, s, &cur, place.0)?;
                         continue;
                     }
                     Jump::GiveUp => {
@@ -546,7 +564,7 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
                     reloaded_at = Some(place.0);
                     stall = None;
                     interruption_shown = false;
-                    id = load(player, &cur, place.0)?;
+                    id = reload(player, s, &cur, place.0)?;
                     continue;
                 }
                 if stalled {

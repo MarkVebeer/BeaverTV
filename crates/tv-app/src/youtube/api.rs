@@ -2,7 +2,7 @@
 //! one. The formats are in `cattube_core::youtube`.
 
 use super::auth::{bearer, token};
-use super::http::{As, curl, curl_as, fetch_many};
+use super::http::{As, fetch_many, request, request_as};
 use super::now;
 use cattube_core::youtube::{self as yt, Details, Page, Rating};
 use cattube_core::{community, mpv, subs};
@@ -13,7 +13,7 @@ pub fn page(ctx: &str, browse_id: &str, refresh: Option<&str>) -> Result<Page, S
     }
     let t = token(refresh)?;
     let body = yt::browse_body(ctx, browse_id).ok_or("That can't be opened")?;
-    let reply = curl(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
+    let reply = request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
     yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
 }
 
@@ -28,14 +28,14 @@ pub fn comments(
     let first;
     let token_ = if token_.is_empty() {
         let body = yt::next_body(ctx, id).ok_or("not a video")?;
-        let reply = curl(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
+        let reply = request(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
         first = yt::comments_token(&reply).ok_or("Comments are turned off")?;
         first.as_str()
     } else {
         token_
     };
     let body = yt::continuation_body(ctx, token_).ok_or("bad continuation")?;
-    let reply = curl(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
+    let reply = request(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
     yt::parse_comments(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
 }
 
@@ -43,7 +43,7 @@ pub fn comments(
 pub fn live_chat_token(id: &str, region: &str) -> Option<String> {
     let ctx = yt::web_context("en", region);
     let body = yt::next_body(&ctx, id)?;
-    let reply = curl_as(&yt::endpoint_url("next"), Some(&body), None, As::Web).ok()?;
+    let reply = request_as(&yt::endpoint_url("next"), Some(&body), None, As::Web).ok()?;
     yt::live_chat_token(&reply)
 }
 
@@ -51,7 +51,7 @@ pub fn live_chat_token(id: &str, region: &str) -> Option<String> {
 pub fn live_chat(token_: &str, region: &str) -> Result<yt::Chat, String> {
     let ctx = yt::web_context("en", region);
     let body = yt::continuation_body(&ctx, token_).ok_or("bad continuation")?;
-    let reply = curl_as(
+    let reply = request_as(
         &yt::endpoint_url("live_chat/get_live_chat"),
         Some(&body),
         None,
@@ -131,7 +131,7 @@ fn explore(ctx: &str) -> Result<Page, String> {
 pub fn more(ctx: &str, token_: &str, refresh: Option<&str>) -> Result<Page, String> {
     let t = token(refresh)?;
     let body = yt::continuation_body(ctx, token_).ok_or("bad continuation")?;
-    let reply = curl(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
+    let reply = request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
     yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
 }
 
@@ -139,13 +139,13 @@ pub fn more(ctx: &str, token_: &str, refresh: Option<&str>) -> Result<Page, Stri
 pub fn search_more(ctx: &str, token_: &str, refresh: Option<&str>) -> Result<Page, String> {
     let t = token(refresh)?;
     let body = yt::continuation_body(ctx, token_).ok_or("bad continuation")?;
-    let reply = curl(&yt::endpoint_url("search"), Some(&body), t.as_deref())?;
+    let reply = request(&yt::endpoint_url("search"), Some(&body), t.as_deref())?;
     yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
 }
 
 pub fn search(ctx: &str, q: &str, refresh: Option<&str>) -> Result<Page, String> {
     let t = token(refresh)?;
-    let reply = curl(
+    let reply = request(
         &yt::endpoint_url("search"),
         Some(&yt::search_body(ctx, q)),
         t.as_deref(),
@@ -154,7 +154,7 @@ pub fn search(ctx: &str, q: &str, refresh: Option<&str>) -> Result<Page, String>
 }
 
 pub fn suggestions(q: &str) -> Vec<String> {
-    curl(&yt::suggest_url(q), None, None)
+    request(&yt::suggest_url(q), None, None)
         .map(|b| yt::parse_suggestions(&b))
         .unwrap_or_default()
 }
@@ -162,20 +162,20 @@ pub fn suggestions(q: &str) -> Vec<String> {
 pub fn details(ctx: &str, id: &str, refresh: Option<&str>) -> Result<Details, String> {
     let t = token(refresh)?;
     let body = yt::next_body(ctx, id).ok_or("not a video")?;
-    let reply = curl(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
+    let reply = request(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
     yt::parse_details(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
 }
 
 pub fn rate(ctx: &str, id: &str, r: Rating, refresh: &str) -> Result<(), String> {
     let t = bearer(refresh)?;
     let (url, body) = yt::rate(ctx, id, r).ok_or("not a video")?;
-    curl(&url, Some(&body), Some(&t)).map(|_| ())
+    request(&url, Some(&body), Some(&t)).map(|_| ())
 }
 
 pub fn subscribe(ctx: &str, channel: &str, on: bool, refresh: &str) -> Result<(), String> {
     let t = bearer(refresh)?;
     let (url, body) = yt::subscribe(ctx, channel, on).ok_or("not a channel")?;
-    curl(&url, Some(&body), Some(&t)).map(|_| ())
+    request(&url, Some(&body), Some(&t)).map(|_| ())
 }
 
 pub fn watch_later(ctx: &str, id: &str, refresh: &str) -> Result<(), String> {
@@ -184,7 +184,7 @@ pub fn watch_later(ctx: &str, id: &str, refresh: &str) -> Result<(), String> {
         "{{\"context\":{ctx},\"playlistId\":\"WL\",\"actions\":[{{\"addedVideoId\":{},\"action\":\"ACTION_ADD_VIDEO\"}}]}}",
         mpv::json_string(id)
     );
-    curl(
+    request(
         &yt::endpoint_url("browse/edit_playlist"),
         Some(&body),
         Some(&t),
@@ -194,7 +194,7 @@ pub fn watch_later(ctx: &str, id: &str, refresh: &str) -> Result<(), String> {
 
 /// Like and dislike counts (Return YouTube Dislike).
 pub fn votes(id: &str) -> Option<(u64, u64)> {
-    curl(&community::votes_url(id), None, None)
+    request(&community::votes_url(id), None, None)
         .ok()
         .and_then(|b| community::parse_votes(&b))
 }
