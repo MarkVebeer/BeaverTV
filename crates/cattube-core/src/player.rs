@@ -124,7 +124,8 @@ impl Codec {
     fn vcodec_prefix(self) -> &'static str {
         match self {
             Self::Av1 => "av01",
-            Self::Vp9 => "vp09",
+            // Listed as "vp9", and as "vp09..." with HDR.
+            Self::Vp9 => "vp",
             Self::Avc => "avc1",
         }
     }
@@ -144,7 +145,11 @@ pub fn resolution_label(h: u32) -> String {
 
 /// yt-dlp's format choice: the preferred codec at most `max_h` high, then
 /// any codec at that height, then anything. `hdr = false` keeps to SDR.
+///
+/// YouTube also offers VP9 as HLS, where mpv never finishes a jump or a start
+/// in the middle. So VP9 over HLS is only taken when nothing else is left.
 pub fn format_string(max_h: u32, codec: Codec, hdr: bool) -> String {
+    const NOT_HLS: &str = "[protocol!*=m3u8]";
     let h = if max_h == 0 {
         String::new()
     } else {
@@ -152,13 +157,17 @@ pub fn format_string(max_h: u32, codec: Codec, hdr: bool) -> String {
     };
     let sdr = if hdr { "" } else { "[dynamic_range=SDR]" };
     let p = codec.vcodec_prefix();
-    // VP9 also shows up as plain "vp9".
-    let alt = if codec == Codec::Vp9 {
-        format!("/bv*{h}{sdr}[vcodec=vp9]+ba")
-    } else {
-        String::new()
-    };
-    format!("bv*{h}{sdr}[vcodec^={p}]+ba{alt}/bv*{h}{sdr}+ba/bv*{h}+ba/b{h}/b")
+    let direct = if codec == Codec::Vp9 { NOT_HLS } else { "" };
+    [
+        format!("bv*{h}{sdr}[vcodec^={p}]{direct}+ba"),
+        // "bv", not "bv*": the only direct file with sound is a 360p one.
+        format!("bv{h}{sdr}{NOT_HLS}+ba"),
+        format!("bv*{h}{sdr}[vcodec!^=vp]+ba"),
+        format!("bv*{h}+ba"),
+        format!("b{h}"),
+        "b".to_string(),
+    ]
+    .join("/")
 }
 
 /// Playback speeds the player offers.
@@ -498,11 +507,11 @@ mod tests {
     fn formats() {
         assert_eq!(
             format_string(1080, Codec::Avc, false),
-            "bv*[height<=1080][dynamic_range=SDR][vcodec^=avc1]+ba/bv*[height<=1080][dynamic_range=SDR]+ba/bv*[height<=1080]+ba/b[height<=1080]/b"
+            "bv*[height<=1080][dynamic_range=SDR][vcodec^=avc1]+ba/bv[height<=1080][dynamic_range=SDR][protocol!*=m3u8]+ba/bv*[height<=1080][dynamic_range=SDR][vcodec!^=vp]+ba/bv*[height<=1080]+ba/b[height<=1080]/b"
         );
         assert_eq!(
             format_string(0, Codec::Vp9, true),
-            "bv*[vcodec^=vp09]+ba/bv*[vcodec=vp9]+ba/bv*+ba/bv*+ba/b/b"
+            "bv*[vcodec^=vp][protocol!*=m3u8]+ba/bv[protocol!*=m3u8]+ba/bv*[vcodec!^=vp]+ba/bv*+ba/b/b"
         );
         assert_eq!(Codec::from_key("av1"), Codec::Av1);
         assert_eq!(Codec::from_key("?"), Codec::Vp9);
