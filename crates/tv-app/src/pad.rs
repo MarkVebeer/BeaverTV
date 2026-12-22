@@ -4,7 +4,7 @@
 use eframe::egui;
 use gilrs::{Axis, Button, EventType, Gilrs};
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Sender;
 use tv_input::{InputEvent, PadButton, Source, Stick};
 
 fn raw(button: Button) -> Option<PadButton> {
@@ -58,10 +58,9 @@ impl Sticks {
     }
 }
 
-/// Start reading controllers. Without controller support in the system the
-/// channel stays empty, and the remote still works.
-pub fn listen(ctx: egui::Context) -> Receiver<InputEvent> {
-    let (tx, rx) = channel();
+/// Start reading controllers. Without controller support in the system no
+/// event comes, and the remote still works.
+pub fn listen(ctx: egui::Context, tx: Sender<InputEvent>) {
     std::thread::spawn(move || {
         let mut gilrs = match Gilrs::new() {
             Ok(gilrs) => gilrs,
@@ -80,5 +79,4 @@ pub fn listen(ctx: egui::Context) -> Receiver<InputEvent> {
             }
         }
     });
-    rx
 }

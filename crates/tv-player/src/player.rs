@@ -29,6 +29,10 @@ const KEYS: &[(&str, &str)] = &[
     ("ENTER", TOGGLE_PAUSE),
     ("KP_ENTER", TOGGLE_PAUSE),
     ("SPACE", TOGGLE_PAUSE),
+    // An air mouse remote sends its OK and Back as clicks. As a key press,
+    // OK also reaches a control bar script that took over ENTER.
+    ("MBTN_LEFT", "keypress ENTER"),
+    ("MBTN_RIGHT", "script-message tv-back"),
     ("PLAYPAUSE", TOGGLE_PAUSE),
     ("PLAY", "set pause no"),
     ("PAUSE", "set pause yes"),
@@ -445,6 +449,8 @@ fn arguments(config: &Config, address: &str) -> Vec<String> {
         // Only our keys. The on-screen controller needs a mouse.
         "--input-default-bindings=no",
         "--osc=no",
+        // An air mouse moves the pointer all the time.
+        "--cursor-autohide=always",
         "--osd-bar-align-y=0.86",
     ]
     .map(String::from)

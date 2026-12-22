@@ -41,7 +41,7 @@ Jó, ha látod a játékok nevét. A Sunshine alapból ad egy `Desktop` nevűt.
 .\moonlight-home-proba.exe billentyuk
 ```
 
-Nyomd meg a Home gombot. Az Esc kilép.
+Nyomd meg a Home gombot, majd a többit is. A kattintások is látszanak. Kilépés: Ctrl+C.
 
 - `0xAC (browser_home)`: ez az alap, nincs teendő.
 - `0x24 (home)`: a következő parancsok végére írd oda: `--home home`

@@ -32,9 +32,9 @@ Ha a kép nem jelenik meg, kapcsolj OpenGL-re a `TV_KLIENS_RENDERER=glow` körny
 | Művelet | Távirányító, billentyűzet | Kontroller |
 |---|---|---|
 | Mozgás | Nyilak | D-pad, bal kar |
-| OK | Enter, Space | A |
-| Back | Escape, Backspace, Browser Back | B |
-| Home | Home | View, Xbox gomb |
+| OK | Enter, Space, bal kattintás | A |
+| Back | Escape, Backspace, Browser Back, jobb kattintás | B |
+| Home | Home, Browser Home | View, Xbox gomb |
 | Menü a kijelölt elemhez | OK nyomva tartva, F2 | A nyomva tartva, Menu |
 
 Egy gombnyomás egy lépés. A Back arra a csempére visz vissza, ahol voltál. A Home bárhonnan a kezdőlapra visz.
@@ -100,7 +100,7 @@ cargo test -p tv-app live -- --ignored
 - A YouTube telefonos párosítása (Link with TV code) még nincs bekötve.
 - A `catfyn-osd.lua` a `catostv-ctl` programot hívja, ami csak a CatosTV rendszeren van.
 - A bejelentkezési tokenek titkosítás nélkül, a felhasználói mappában vannak.
-- A Browser Home gombot az app ablaka még nem látja. Az Xbox gombot a Windows elveheti az apptól.
+- Az Xbox gombot a Windows elveheti az apptól.
 - A Plex kódja benne van a Jellyfin motorban, de ki van kapcsolva. Bekapcsolás: `--features catfyn-core/plex`.
 
 ## Források és licencek

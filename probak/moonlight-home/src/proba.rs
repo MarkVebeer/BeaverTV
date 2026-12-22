@@ -15,7 +15,8 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BROWSER_HOME, VK_ESCAPE, VK_HOME, VK_RETURN,
+    VK_BACK, VK_BROWSER_BACK, VK_BROWSER_HOME, VK_DOWN, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN,
+    VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -29,7 +30,7 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(10);
 const USAGE: &str = "\
 Használat:
   moonlight-home-proba billentyuk
-      Kiírja, milyen kódot küld egy gomb. Kilépés: Esc.
+      Kiírja, milyen kódot küld egy gomb, a kattintásokat is. Kilépés: Ctrl+C.
 
   moonlight-home-proba indit <gép> <játék> [kapcsolók]
       --moonlight <útvonal>        a Moonlight.exe helye
@@ -211,15 +212,33 @@ unsafe extern "system" fn print_key(code: i32, wparam: WPARAM, lparam: LPARAM) -
             let key = &*(lparam as *const KBDLLHOOKSTRUCT);
             let note = match key.vkCode as u16 {
                 VK_BROWSER_HOME => "  (browser_home)",
+                VK_BROWSER_BACK => "  (browser_back)",
                 VK_HOME => "  (home)",
+                VK_ESCAPE => "  (esc)",
+                VK_BACK => "  (backspace)",
+                VK_RETURN => "  (enter)",
+                VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => "  (nyíl)",
                 _ => "",
             };
             println!(
                 "kód: 0x{:02X}  scan: 0x{:02X}{note}",
                 key.vkCode, key.scanCode
             );
-            if key.vkCode == u32::from(VK_ESCAPE) {
-                PostQuitMessage(0);
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+}
+
+/// Az air mouse távirányítók egyes gombjai kattintásként érkeznek.
+unsafe extern "system" fn print_click(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 {
+            match wparam as u32 {
+                WM_LBUTTONDOWN => println!("egér: bal kattintás"),
+                WM_RBUTTONDOWN => println!("egér: jobb kattintás"),
+                WM_MBUTTONDOWN => println!("egér: középső kattintás"),
+                WM_XBUTTONDOWN => println!("egér: oldalsó gomb"),
+                _ => {}
             }
         }
         CallNextHookEx(null_mut(), code, wparam, lparam)
@@ -227,7 +246,7 @@ unsafe extern "system" fn print_key(code: i32, wparam: WPARAM, lparam: LPARAM) -
 }
 
 fn show_keys() -> i32 {
-    println!("Nyomd meg a távirányító gombjait. Kilépés: Esc.");
+    println!("Nyomd meg a távirányító gombjait. Kilépés: Ctrl+C, vagy zárd be az ablakot.");
     println!("Semmi nem kerül fájlba. Közben ne írj be jelszót.\n");
     unsafe {
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(print_key), GetModuleHandleW(null()), 0);
@@ -238,8 +257,11 @@ fn show_keys() -> i32 {
             );
             return 1;
         }
+        let clicks = SetWindowsHookExW(WH_MOUSE_LL, Some(print_click), GetModuleHandleW(null()), 0);
+        if clicks.is_null() {
+            eprintln!("A kattintások most nem látszanak.");
+        }
         message_loop();
-        UnhookWindowsHookEx(hook);
     }
     0
 }

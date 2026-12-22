@@ -1,7 +1,8 @@
-//! egui key events as [`InputEvent`]s. Based on CatTube.
+//! The window's key and mouse button events as [`InputEvent`]s. Based on
+//! CatTube.
 
-use eframe::egui::{self, Event, Key};
-use tv_input::{InputEvent, RawKey, Source};
+use eframe::egui::{self, Event, Key, PointerButton};
+use tv_input::{InputEvent, MouseButton, RawKey, Source};
 
 fn raw(key: Key) -> Option<RawKey> {
     Some(match key {
@@ -20,7 +21,7 @@ fn raw(key: Key) -> Option<RawKey> {
     })
 }
 
-/// This frame's key and text events, in order.
+/// This frame's events, in order.
 pub fn collect(ctx: &egui::Context) -> Vec<InputEvent> {
     ctx.input(|i| i.events.iter().flat_map(translate).collect())
 }
@@ -46,6 +47,20 @@ fn translate(event: &Event) -> Vec<InputEvent> {
                 (true, false) => vec![InputEvent::Press(source)],
                 (true, true) => Vec::new(),
             }
+        }
+        Event::PointerButton {
+            button, pressed, ..
+        } => {
+            let source = Source::Mouse(match button {
+                PointerButton::Primary => MouseButton::Left,
+                PointerButton::Secondary => MouseButton::Right,
+                _ => return Vec::new(),
+            });
+            vec![if *pressed {
+                InputEvent::Press(source)
+            } else {
+                InputEvent::Release(source)
+            }]
         }
         _ => Vec::new(),
     }
@@ -80,6 +95,20 @@ mod tests {
             translate(&key(false, false, Modifiers::ALT)),
             [InputEvent::Release(left)]
         );
+    }
+
+    #[test]
+    fn an_air_mouse_clicks_but_its_movement_means_nothing() {
+        let pos = egui::pos2(900.0, 500.0);
+        assert_eq!(translate(&Event::PointerMoved(pos)), []);
+        let click = Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let left = Source::Mouse(MouseButton::Left);
+        assert_eq!(translate(&click), [InputEvent::Press(left)]);
     }
 
     #[test]

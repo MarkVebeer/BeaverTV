@@ -2416,6 +2416,9 @@ version = "0.1.0"
 [[package]]
 name = "tv-platform"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "tv-player"

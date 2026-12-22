@@ -20,9 +20,10 @@ mod youtube;
 use eframe::egui;
 use sample::Sample;
 use shell::{App, Shell};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
-use tv_input::{InputEvent, InputMapper};
+use tv_input::{InputEvent, InputMapper, RawKey, Source};
+use tv_platform::home_key;
 use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
 use youtube::YouTube;
@@ -66,23 +67,39 @@ fn apps(ctx: &egui::Context) -> Vec<App> {
 struct Window {
     shell: Shell,
     mapper: InputMapper,
-    pads: Receiver<InputEvent>,
+    /// Controllers and the Browser Home key, which do not come through the
+    /// window.
+    outside: Receiver<InputEvent>,
 }
 
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
+        let (tx, outside) = channel();
+        pad::listen(cc.egui_ctx.clone(), tx.clone());
+        let ctx = cc.egui_ctx.clone();
+        home_key::watch(move |down| {
+            let source = Source::Key(RawKey::BrowserHome);
+            let _ = tx.send(if down {
+                InputEvent::Press(source)
+            } else {
+                InputEvent::Release(source)
+            });
+            ctx.request_repaint();
+        });
         Self {
             shell: Shell::new(apps(&cc.egui_ctx)),
             mapper: InputMapper::new(),
-            pads: pad::listen(cc.egui_ctx.clone()),
+            outside,
         }
     }
 
     fn input(&mut self, ctx: &egui::Context, now: f64) {
         let mut events = keys::collect(ctx);
-        events.extend(self.pads.try_iter());
-        if !ctx.input(|i| i.focused) && !self.shell.playing() {
+        events.extend(self.outside.try_iter());
+        let active = ctx.input(|i| i.focused) || self.shell.playing();
+        home_key::set_wanted(active);
+        if !active {
             // Another program is in front, for example a game in Moonlight.
             self.mapper.reset();
             return;
@@ -122,7 +139,7 @@ impl eframe::App for Window {
         let now = ctx.input(|i| i.time);
         self.shell.update(&ctx);
         self.input(&ctx, now);
-        // No mouse anywhere.
+        // An air mouse moves the pointer all the time. It stays hidden.
         ctx.set_cursor_icon(egui::CursorIcon::None);
         self.draw(ui, now);
     }

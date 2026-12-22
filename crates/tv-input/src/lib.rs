@@ -8,11 +8,14 @@
 //! | Action                           | Remote / keyboard            | Controller (Xbox names)      |
 //! |----------------------------------|------------------------------|------------------------------|
 //! | `Up` / `Down` / `Left` / `Right` | arrow keys                   | D-pad, left stick            |
-//! | `Ok`                             | Enter, Space                 | A                            |
+//! | `Ok`                             | Enter, Space, left click     | A                            |
 //! | `OkLong`                         | the same, held for 0.6 s     | the same, held for 0.6 s     |
-//! | `Back`                           | Escape, Backspace, Browser Back | B                         |
-//! | `Home`                           | Home                         | View, Xbox button            |
+//! | `Back`                           | Escape, Backspace, Browser Back, right click | B            |
+//! | `Home`                           | Home, Browser Home           | View, Xbox button            |
 //! | `Options`                        | F2                           | Menu                         |
+//!
+//! An air mouse remote sends its OK as a left click and often its Back as a
+//! right click. Pointer movement means nothing.
 //!
 //! In text mode, while an on-screen keyboard is open, a real keyboard types:
 //! characters arrive as `Char`, Space types a space and Backspace is `Erase`.
@@ -49,7 +52,15 @@ pub enum RawKey {
     Backspace,
     BrowserBack,
     Home,
+    BrowserHome,
     F2,
+}
+
+/// A mouse button, as sent by an air mouse remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
 }
 
 /// A controller button that the app reacts to, by its place on the pad.
@@ -109,8 +120,17 @@ impl From<RawKey> for Button {
             RawKey::Right => Self::Dir(Direction::Right),
             RawKey::Enter | RawKey::Space => Self::Ok,
             RawKey::Escape | RawKey::Backspace | RawKey::BrowserBack => Self::Back,
-            RawKey::Home => Self::Home,
+            RawKey::Home | RawKey::BrowserHome => Self::Home,
             RawKey::F2 => Self::Options,
+        }
+    }
+}
+
+impl From<MouseButton> for Button {
+    fn from(button: MouseButton) -> Self {
+        match button {
+            MouseButton::Left => Self::Ok,
+            MouseButton::Right => Self::Back,
         }
     }
 }
@@ -135,6 +155,7 @@ impl From<PadButton> for Button {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Key(RawKey),
+    Mouse(MouseButton),
     Pad(usize, PadButton),
     Stick(usize, Direction),
 }
@@ -143,6 +164,7 @@ impl Source {
     pub fn button(self) -> Button {
         match self {
             Self::Key(key) => key.into(),
+            Self::Mouse(button) => button.into(),
             Self::Pad(_, button) => button.into(),
             Self::Stick(_, direction) => Button::Dir(direction),
         }
@@ -150,7 +172,7 @@ impl Source {
 
     fn pad(self) -> Option<usize> {
         match self {
-            Self::Key(_) => None,
+            Self::Key(_) | Self::Mouse(_) => None,
             Self::Pad(id, _) | Self::Stick(id, _) => Some(id),
         }
     }
@@ -450,7 +472,12 @@ mod tests {
 
     #[test]
     fn ok_fires_once_on_release() {
-        for source in [ENTER, Source::Key(RawKey::Space), PAD_A] {
+        for source in [
+            ENTER,
+            Source::Key(RawKey::Space),
+            Source::Mouse(MouseButton::Left),
+            PAD_A,
+        ] {
             let mut m = InputMapper::new();
             assert_eq!(m.map(&[Press(source)], 0.0, false), []);
             assert_eq!(m.next_deadline(), Some(LONG_PRESS_SECS));
@@ -476,12 +503,14 @@ mod tests {
             (RawKey::Backspace, Action::Back),
             (RawKey::BrowserBack, Action::Back),
             (RawKey::Home, Action::Home),
+            (RawKey::BrowserHome, Action::Home),
         ] {
             let mut m = InputMapper::new();
             m.map(&[Press(RIGHT)], 0.0, false);
             assert_eq!(m.map(&[Press(Source::Key(key))], 0.1, false), [action]);
             assert_eq!(m.map(&[], 9.0, false), []);
         }
+        assert_eq!(Button::from(MouseButton::Right), Button::Back);
         assert_eq!(Button::from(PadButton::East), Button::Back);
         assert_eq!(Button::from(PadButton::Select), Button::Home);
         assert_eq!(Button::from(PadButton::Guide), Button::Home);
