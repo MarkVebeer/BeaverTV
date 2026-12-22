@@ -72,6 +72,8 @@ type Session = Box<dyn FnOnce(&mut Player) -> Exit + Send>;
 struct Shared {
     active: AtomicBool,
     client: Mutex<Option<Arc<Client>>>,
+    /// Straight to the session, not through mpv.
+    events: OnceLock<Sender<Event>>,
     exit: Mutex<Option<Exit>>,
 }
 
@@ -128,8 +130,15 @@ impl Playback {
         self.shared.exit().take()
     }
 
-    /// Press a button in the player.
+    /// Press a button in the player. Home goes past mpv, so it also gets the
+    /// user out when mpv hangs.
     pub fn key(&self, action: Action) {
+        if action == Action::Home {
+            if let Some(events) = self.shared.events.get() {
+                let _ = events.send(Event::Home);
+            }
+            return;
+        }
         let Some(key) = key_name(action) else { return };
         if let Some(client) = &*self.shared.client() {
             let _ = client.send(&["keypress".into(), key.into()]);
@@ -146,20 +155,25 @@ fn key_name(action: Action) -> Option<&'static str> {
         Action::Right => "RIGHT",
         Action::Ok | Action::OkLong => "ENTER",
         Action::Back => "ESC",
-        Action::Home => "HOME",
         _ => return None,
     })
 }
 
 fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui::Context) {
     let mut player = Player::new(config);
+    let _ = shared.events.set(player.sender());
     start(&mut player, shared);
     while let Ok(session) = queue.recv() {
-        // mpv may have gone since the last video.
-        let error = start(&mut player, shared);
         // What the last video left behind.
         while player.poll_event().is_some() {}
+        // mpv may have gone since then. Home counts while it starts.
+        let error = start(&mut player, shared);
+        let mut home = false;
+        while let Some(event) = player.poll_event() {
+            home |= event == Event::Home;
+        }
         let exit = match error {
+            _ if home => Exit::Home,
             Some(e) => Exit::Failed(format!("The player did not start ({e})")),
             None => {
                 set_playing(player.client().ok().cloned());

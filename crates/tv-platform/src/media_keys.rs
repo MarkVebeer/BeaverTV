@@ -8,8 +8,9 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::SystemServices::{
-    APPCOMMAND_MEDIA_FAST_FORWARD, APPCOMMAND_MEDIA_PAUSE, APPCOMMAND_MEDIA_PLAY,
-    APPCOMMAND_MEDIA_PLAY_PAUSE, APPCOMMAND_MEDIA_REWIND, APPCOMMAND_MEDIA_STOP,
+    APPCOMMAND_BROWSER_HOME, APPCOMMAND_MEDIA_FAST_FORWARD, APPCOMMAND_MEDIA_PAUSE,
+    APPCOMMAND_MEDIA_PLAY, APPCOMMAND_MEDIA_PLAY_PAUSE, APPCOMMAND_MEDIA_REWIND,
+    APPCOMMAND_MEDIA_STOP,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_MEDIA_PLAY_PAUSE, VK_MEDIA_STOP};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -87,12 +88,16 @@ pub fn watch(window: isize, callback: impl FnMut(MediaKey) -> bool + 'static) {
     }
 }
 
+/// The command is in the high word; its top four bits name the device.
+fn app_command(lparam: LPARAM) -> u32 {
+    (lparam >> 16) as u32 & 0x0FFF
+}
+
 fn media_key(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<MediaKey> {
     match message {
         WM_KEYDOWN if wparam == usize::from(VK_MEDIA_PLAY_PAUSE) => Some(MediaKey::PlayPause),
         WM_KEYDOWN if wparam == usize::from(VK_MEDIA_STOP) => Some(MediaKey::Stop),
-        // The command is in the high word; its top four bits name the device.
-        WM_APPCOMMAND => match (lparam >> 16) as u32 & 0x0FFF {
+        WM_APPCOMMAND => match app_command(lparam) {
             APPCOMMAND_MEDIA_PLAY_PAUSE => Some(MediaKey::PlayPause),
             APPCOMMAND_MEDIA_PLAY => Some(MediaKey::Play),
             APPCOMMAND_MEDIA_PAUSE => Some(MediaKey::Pause),
@@ -113,6 +118,11 @@ unsafe extern "system" fn messages(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == WM_APPCOMMAND && app_command(lparam) == APPCOMMAND_BROWSER_HOME {
+        // Otherwise Windows opens the web browser.
+        crate::home_key::app_command();
+        return 1;
+    }
     if let Some(key) = media_key(message, wparam, lparam) {
         let used = WATCH.with(|w| match w.try_borrow_mut().as_deref_mut() {
             Ok(Some(w)) => !w.presses.starts(message, key, Instant::now()) || (w.callback)(key),

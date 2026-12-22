@@ -394,6 +394,12 @@ impl Player {
             .unwrap_or_default()
     }
 
+    /// Puts an event among mpv's own, for example [`Event::Home`]: that way
+    /// the button also works while mpv hangs.
+    pub fn sender(&self) -> Sender<Event> {
+        self.send.clone()
+    }
+
     /// The next event, if there is one.
     pub fn poll_event(&self) -> Option<Event> {
         self.events.try_recv().ok()

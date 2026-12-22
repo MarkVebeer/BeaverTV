@@ -44,6 +44,7 @@ Jó, ha látod a játékok nevét. A Sunshine alapból ad egy `Desktop` nevűt.
 Nyomd meg a Home gombot, majd a többit is. A kattintások is látszanak. Kilépés: Ctrl+C.
 
 - `0xAC (browser_home)`: ez az alap, nincs teendő.
+- `HID jelentés: ...`: a gomb nem billentyű. Küldd el a teljes sort.
 - `0x24 (home)`: a következő parancsok végére írd oda: `--home home`
 - Más kód: írd oda a kódot, például `--home 0xB4`
 - Semmi: a gomb nem billentyűként jön. Írd meg nekem.

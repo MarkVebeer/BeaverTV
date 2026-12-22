@@ -11,7 +11,7 @@
 //! | `Ok`                             | Enter, Space, left click     | A                            |
 //! | `OkLong`                         | the same, held for 0.6 s     | the same, held for 0.6 s     |
 //! | `Back`                           | Escape, Backspace, Browser Back, right click | B            |
-//! | `Home`                           | Home, Browser Home           | View, Xbox button            |
+//! | `Home`                           | Home, Browser Home, Alt+Home | View, Xbox button            |
 //! | `Options`                        | F2                           | Menu                         |
 //!
 //! An air mouse remote sends its OK as a left click and often its Back as a

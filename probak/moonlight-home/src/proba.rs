@@ -18,6 +18,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_BROWSER_BACK, VK_BROWSER_HOME, VK_DOWN, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN,
     VK_RIGHT, VK_UP,
 };
+use windows_sys::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+    RIDEV_INPUTSINK, RIM_TYPEHID, RegisterRawInputDevices,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_HOME: u32 = WM_APP + 1;
@@ -261,9 +265,93 @@ fn show_keys() -> i32 {
         if clicks.is_null() {
             eprintln!("A kattintások most nem látszanak.");
         }
+        if !watch_hid() {
+            eprintln!("A HID gombok most nem látszanak.");
+        }
         message_loop();
     }
     0
+}
+
+/// A távirányító némelyik gombja nem billentyű, hanem HID jelentés: médiagomb
+/// (0x0C lap) vagy bekapcsológomb (0x80). Ezeket a hook nem látja.
+fn watch_hid() -> bool {
+    let class = wide("MoonlightHomeHid");
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let info = WNDCLASSW {
+            lpfnWndProc: Some(print_hid),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&info);
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            instance,
+            null(),
+        );
+        let devices = [(0x0C, 0x01), (0x01, 0x80)].map(|(page, usage)| RAWINPUTDEVICE {
+            usUsagePage: page,
+            usUsage: usage,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: window,
+        });
+        !window.is_null()
+            && RegisterRawInputDevices(
+                devices.as_ptr(),
+                devices.len() as u32,
+                size_of::<RAWINPUTDEVICE>() as u32,
+            ) != 0
+    }
+}
+
+unsafe extern "system" fn print_hid(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        if message == WM_INPUT {
+            // u64: a RAWINPUT igazítása miatt.
+            let mut data = [0u64; 64];
+            let mut size = size_of_val(&data) as u32;
+            let header = size_of::<RAWINPUTHEADER>();
+            let read = GetRawInputData(
+                lparam as HRAWINPUT,
+                RID_INPUT,
+                data.as_mut_ptr().cast(),
+                &mut size,
+                header as u32,
+            );
+            if read != u32::MAX {
+                let raw = &*data.as_ptr().cast::<RAWINPUT>();
+                if raw.header.dwType == RIM_TYPEHID {
+                    let hid = &raw.data.hid;
+                    let start = (&raw const hid.bRawData).cast::<u8>();
+                    let offset = start.offset_from(data.as_ptr().cast::<u8>()) as usize;
+                    let length = (hid.dwSizeHid as usize).saturating_mul(hid.dwCount as usize);
+                    let length = length.min((read as usize).saturating_sub(offset));
+                    let bytes: Vec<String> = std::slice::from_raw_parts(start, length)
+                        .iter()
+                        .map(|byte| format!("{byte:02X}"))
+                        .collect();
+                    println!("HID jelentés: {}", bytes.join(" "));
+                }
+            }
+        }
+        DefWindowProcW(window, message, wparam, lparam)
+    }
 }
 
 unsafe fn message_loop() {

@@ -3,6 +3,8 @@
 //! Many remotes send "Browser Home". The window library does not report that
 //! key, and Windows would open the web browser for it. A low-level keyboard
 //! hook sees it first and keeps it from Windows while the app wants it.
+//! Remotes that send no key but an app command come in through
+//! [`crate::media_keys`], which reads the window's messages.
 
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
@@ -34,6 +36,15 @@ pub fn watch(callback: impl Fn(bool) + Send + Sync + 'static) {
 /// Whether the button belongs to the app now. Otherwise Windows gets it.
 pub fn set_wanted(wanted: bool) {
     WANTED.store(wanted, Ordering::Relaxed);
+}
+
+/// The button came as an app command, which has no release. Some remotes send
+/// only that.
+pub(crate) fn app_command() {
+    if let Some(callback) = CALLBACK.get() {
+        callback(true);
+        callback(false);
+    }
 }
 
 fn run() {

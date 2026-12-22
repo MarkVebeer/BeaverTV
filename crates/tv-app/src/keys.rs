@@ -40,8 +40,10 @@ fn translate(event: &Event) -> Vec<InputEvent> {
                 return Vec::new();
             };
             // The mapper has its own repeat. Ctrl, Alt and Win chords are
-            // not ours. A release always counts, whatever else is held.
-            let chord = modifiers.ctrl || modifiers.alt || modifiers.command;
+            // not ours, except that some remotes send Home as Alt+Home. A
+            // release always counts, whatever else is held.
+            let alt = modifiers.alt && *key != Key::Home;
+            let chord = modifiers.ctrl || alt || modifiers.command;
             match (*pressed, *repeat || chord) {
                 (false, _) => vec![InputEvent::Release(source)],
                 (true, false) => vec![InputEvent::Press(source)],
@@ -95,6 +97,19 @@ mod tests {
             translate(&key(false, false, Modifiers::ALT)),
             [InputEvent::Release(left)]
         );
+    }
+
+    #[test]
+    fn alt_and_home_is_the_home_button() {
+        let event = Event::Key {
+            key: Key::Home,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        };
+        let home = Source::Key(RawKey::Home);
+        assert_eq!(translate(&event), [InputEvent::Press(home)]);
     }
 
     #[test]
