@@ -137,6 +137,11 @@ impl Window {
 }
 
 impl eframe::App for Window {
+    /// Black beside the 16:9 picture on a wider screen.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);

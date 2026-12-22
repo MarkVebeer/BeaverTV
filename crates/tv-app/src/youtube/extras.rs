@@ -44,7 +44,7 @@ impl Mpv {
 
     /// A line of text over the video.
     pub fn show(&self, text: &str) {
-        self.command(&["show-text", text, "2500"]);
+        self.osd("cattube-toast", &[text]);
     }
 
     pub fn set(&self, name: &str, value: &str) {
@@ -277,11 +277,35 @@ pub fn card_picture(cache: &Path, id: &str, osd_width: f64) -> Receiver<Option<C
 
 /// The related browser shows up to six rows, loading pictures progressively.
 const RELATED: usize = 24;
-const RELATED_THUMB_W: usize = 390;
-const RELATED_THUMB_H: usize = 219;
-const RELATED_STEP_X: usize = 430;
-const RELATED_STEP_Y: usize = 320;
-const RELATED_ATLAS_W: usize = 1680;
+/// The cards of the app's own lists on the control bar's 1920×1080 canvas.
+/// `assets/cattube-osd.lua` has the same numbers.
+const RELATED_THUMB_W: usize = 408;
+const RELATED_THUMB_H: usize = 230;
+const RELATED_RADIUS: f32 = 27.0;
+const RELATED_STEP_X: usize = 444;
+const RELATED_STEP_Y: usize = 372;
+const RELATED_ATLAS_W: usize = 3 * RELATED_STEP_X + RELATED_THUMB_W;
+/// How bright a card is that is not selected, as in `widgets::focus_sheen`.
+const RELATED_SHADE: f32 = 175.0 / 255.0;
+
+/// Cuts the corners round and scales the brightness. The control bar wants
+/// the colours multiplied by the alpha.
+fn card_pixels(px: &[u8], w: usize, h: usize, brightness: f32) -> Vec<u8> {
+    let r = RELATED_RADIUS;
+    let mut out = px.to_vec();
+    for (i, p) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        // How far the pixel is into a corner.
+        let dx = (r - x.min(w as f32 - x)).max(0.0);
+        let dy = (r - y.min(h as f32 - y)).max(0.0);
+        let cover = (r + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+        for c in &mut p[..3] {
+            *c = (f32::from(*c) * cover * brightness) as u8;
+        }
+        p[3] = (255.0 * cover) as u8;
+    }
+    out
+}
 
 fn related_json(tiles: &[yt::Tile], atlas: Option<(&str, usize, usize, usize)>) -> String {
     let list: Vec<_> = tiles
@@ -410,11 +434,12 @@ impl RelatedJob {
     }
 
     /// One transparent image holds every thumbnail, so they all move in the
-    /// same frame. It is sent again as it fills up, each time as a new file:
+    /// same frame. Below them it has them all again in full brightness, for
+    /// the selected card. It is sent again as it fills up, each time as a new file:
     /// Windows does not replace one that mpv has open.
     fn send_pictures(&self, tiles: &[yt::Tile]) {
         let height = tiles.len().div_ceil(4) * RELATED_STEP_Y;
-        let mut pixels = vec![0u8; RELATED_ATLAS_W * height * 4];
+        let mut pixels = vec![0u8; RELATED_ATLAS_W * height * 2 * 4];
         let (mut revision, mut changed) = (0, false);
         let mut sent_at = Instant::now();
         for (i, tile) in tiles.iter().enumerate() {
@@ -423,11 +448,13 @@ impl RelatedJob {
             }
             let (w, h) = (RELATED_THUMB_W, RELATED_THUMB_H);
             if let Some(px) = bgra_thumbnail(&self.cache, &tile.id, w as u32, h as u32) {
-                for (row, line) in px.chunks_exact(w * 4).enumerate() {
-                    let at = ((i / 4 * RELATED_STEP_Y + row) * RELATED_ATLAS_W
-                        + i % 4 * RELATED_STEP_X)
-                        * 4;
-                    pixels[at..at + w * 4].copy_from_slice(line);
+                for (top, brightness) in [(0, RELATED_SHADE), (height, 1.0)] {
+                    let card = card_pixels(&px, w, h, brightness);
+                    for (row, line) in card.chunks_exact(w * 4).enumerate() {
+                        let y = top + i / 4 * RELATED_STEP_Y + row;
+                        let at = (y * RELATED_ATLAS_W + i % 4 * RELATED_STEP_X) * 4;
+                        pixels[at..at + w * 4].copy_from_slice(line);
+                    }
                 }
                 changed = true;
             }
@@ -469,6 +496,19 @@ mod tests {
         assert_eq!(path.as_str(), Some(r"C:\temp\a.bgra"));
         let error = mpv::parse_json(&comments_json(Err("No".into()))).unwrap();
         assert_eq!(error.get("error").and_then(|e| e.as_str()), Some("No"));
+    }
+
+    #[test]
+    fn cards_have_round_corners() {
+        let (w, h) = (RELATED_THUMB_W, RELATED_THUMB_H);
+        let card = card_pixels(&vec![200; w * h * 4], w, h, 0.5);
+        let at = |x: usize, y: usize| &card[(y * w + x) * 4..][..4];
+        for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            assert_eq!(at(x, y), [0; 4]);
+        }
+        for (x, y) in [(w / 2, 0), (0, h / 2), (w / 2, h / 2)] {
+            assert_eq!(at(x, y), [100, 100, 100, 255]);
+        }
     }
 
     #[test]

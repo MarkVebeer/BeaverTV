@@ -21,17 +21,21 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tv_input::Action;
 use tv_platform::remote_keys::RemoteKey;
+use tv_platform::video_window;
 use tv_player::{Client, Config, Event, Player};
 
-/// The app's window. Videos play in it.
+/// The part of the app's window where videos play.
 static WINDOW: OnceLock<isize> = OnceLock::new();
 /// The mpv that plays now, in whichever section.
 static PLAYING: Mutex<Option<Arc<Client>>> = Mutex::new(None);
 
-/// Play videos in this window (its `HWND`). Call it before the sections are
-/// made. Without it, mpv opens a window of its own.
+/// Play videos inside the app's window (its `HWND`). Call it on the window's
+/// thread, before the sections are made. Without it, mpv opens a window of its
+/// own.
 pub fn set_window(window: isize) {
-    let _ = WINDOW.set(window);
+    if let Some(place) = video_window::create(window) {
+        let _ = WINDOW.set(place);
+    }
 }
 
 /// Press a media button in the video that plays. False when none does.
@@ -54,6 +58,9 @@ pub fn media_key(key: RemoteKey) -> bool {
 }
 
 fn set_playing(client: Option<Arc<Client>>) {
+    if let Some(window) = WINDOW.get() {
+        video_window::set_playing(*window, client.is_some());
+    }
     *PLAYING.lock().unwrap_or_else(|e| e.into_inner()) = client;
 }
 
@@ -191,8 +198,33 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
     }
 }
 
+/// The control bars use the app's font. An mpv that does not take it still
+/// plays.
+fn use_app_font(player: &Player) {
+    let dir = tv_platform::dirs::cache_dir("tv-kliens").join("fonts");
+    let written = std::fs::create_dir_all(&dir).and_then(|()| {
+        tv_ui::theme::FONT_FILES
+            .iter()
+            .try_for_each(|(name, data)| {
+                let path = dir.join(name);
+                // mpv may have the file open, so do not write it again.
+                match std::fs::metadata(&path) {
+                    Ok(m) if m.len() == data.len() as u64 => Ok(()),
+                    _ => std::fs::write(&path, data),
+                }
+            })
+    });
+    if let (Ok(()), Ok(client)) = (written, player.client()) {
+        let _ = client.set_property("osd-fonts-dir", &*dir.to_string_lossy());
+        let _ = client.set_property("osd-font", "Inter");
+    }
+}
+
 fn start(player: &mut Player, shared: &Shared) -> Option<std::io::Error> {
     let error = player.start().err();
+    if error.is_none() {
+        use_app_font(player);
+    }
     *shared.client() = player.client().ok().cloned();
     error
 }

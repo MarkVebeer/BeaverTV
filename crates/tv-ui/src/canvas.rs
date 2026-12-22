@@ -1,7 +1,7 @@
 //! Resolution-independent drawing surface.
 //!
 //! Every screen is laid out on a fixed **1280 × 720 design canvas**
-//! and scaled uniformly (letterboxed if the aspect ratio differs) to the real
+//! and scaled uniformly (with black bars if the aspect ratio differs) to the real
 //! output. A 1080p TV renders at 1.5×, a 4K TV at 3×, so spacing and text
 //! stay identical at viewing distance and nothing needs per-resolution code.
 //! Any resolution or aspect ratio the display reports works.
@@ -28,6 +28,7 @@ pub struct Canvas {
     pub origin: Pos2,
     /// Screen points per design unit.
     pub s: f32,
+    /// The part of the window that is drawn on, always 16:9.
     pub screen: Rect,
 }
 
@@ -35,7 +36,11 @@ impl Canvas {
     /// `safe_area_pct`: picture-fit margin on each side (0–10).
     pub fn new(ui: &egui::Ui, safe_area_pct: u8) -> Self {
         let ctx = ui.ctx().clone();
-        let screen = ctx.content_rect();
+        let window = ctx.content_rect();
+        // Always 16:9. What is left of another screen shape stays black.
+        let size = vec2(DESIGN_W, DESIGN_H);
+        let fit = (window.width() / size.x).min(window.height() / size.y);
+        let screen = Rect::from_center_size(window.center(), size * fit);
         let inset = screen.size() * (safe_area_pct.min(20) as f32 / 100.0);
         let usable = Rect::from_min_max(screen.min + inset, screen.max - inset);
         let s = (usable.width() / DESIGN_W)
@@ -44,7 +49,7 @@ impl Canvas {
         let size = vec2(DESIGN_W * s, DESIGN_H * s);
         let origin = usable.center() - size / 2.0;
         Self {
-            painter: ui.painter().clone(),
+            painter: ui.painter().with_clip_rect(screen),
             ctx,
             origin,
             s,
@@ -87,7 +92,8 @@ impl Canvas {
     /// for lists that scroll smoothly under a fixed window.
     pub fn clipped(&self, x: f32, y: f32, w: f32, h: f32) -> Self {
         let mut c = self.clone();
-        c.painter = self.painter.with_clip_rect(self.r(x, y, w, h));
+        let clip = self.r(x, y, w, h).intersect(self.painter.clip_rect());
+        c.painter = self.painter.with_clip_rect(clip);
         c
     }
 

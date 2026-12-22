@@ -69,7 +69,7 @@ tv-kliens/
 │   ├── tv-ui/          közös kinézet: rajzfelület, elemek, ikonok, animációk
 │   ├── tv-input/       gombokból műveletek, távirányítóhoz és kontrollerhez
 │   ├── tv-player/      egy folyamatosan futó mpv vezérlése
-│   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok
+│   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok, 16:9 videóablak
 │   ├── cattube-core/   YouTube motor (CatTube)
 │   └── catfyn-core/    Jellyfin motor (Catfyn)
 ├── assets/             az eredeti appok mpv vezérlősávja és gombkiosztása
@@ -112,6 +112,7 @@ cargo test -p tv-app live -- --ignored
 - A képernyő-billentyűzeten nincsenek magyar ékezetes betűk. Igazi billentyűzettel beírhatók.
 - A `catfyn-osd.lua` hangerőpanelje a CatosTV rendszeré, az appban nem jelenik meg.
 - A bejelentkezési tokenek titkosítás nélkül, a felhasználói mappában vannak.
+- Az app képe mindig 16:9. Szélesebb kijelzőn (például 21:9) középen van, kétoldalt fekete sávval, videó közben is.
 - Az Xbox gombot a Windows elveheti az apptól.
 - A Plex kódja benne van a Jellyfin motorban, de ki van kapcsolva. Bekapcsolás: `--features catfyn-core/plex`.
 

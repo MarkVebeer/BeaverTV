@@ -592,6 +592,13 @@ pub fn modal(c: &Canvas, w: f32, h: f32) -> Rect {
     rect
 }
 
+/// How much of a video was watched, as a line over the foot of its picture.
+/// Keep it clear of the picture's round corners.
+pub fn progress_line(c: &Canvas, x: f32, y: f32, w: f32, p: f32) {
+    c.fill(c.r(x, y, w, 5.0), 2.5, theme::rgba(theme::WHITE, 50));
+    c.fill(c.r(x, y, (w * p).max(5.0), 5.0), 2.5, theme::accent());
+}
+
 /// Bottom-centre toast.
 pub fn toast(c: &Canvas, text: &str, alpha: f32) {
     if alpha <= 0.01 {

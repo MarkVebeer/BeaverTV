@@ -55,9 +55,21 @@ local scrubs = 0 -- consecutive scrubs while held: step grows
 local hide_timer = nil
 local tick_timer = nil
 
+-- Where a jump goes, until mpv is there: the bar moves at once.
+local seek_target = nil
+local function position()
+    return seek_target or mp.get_property_number("time-pos", 0)
+end
+
 local function seek(secs)
+    local dur = mp.get_property_number("duration", 0)
+    if dur > 0 then
+        seek_target = math.max(0, math.min(dur, position() + secs))
+    end
     mp.commandv("seek", secs, "relative")
 end
+mp.register_event("playback-restart", function() seek_target = nil end)
+mp.register_event("start-file", function() seek_target = nil end)
 
 local open_menu -- defined below (the buttons table refers to it)
 
@@ -117,16 +129,7 @@ end
 
 local function rect(a, x, y, w, h, r)
     -- Rounded rectangle (r = corner radius) as an ASS drawing.
-    r = math.min(r, w / 2, h / 2)
-    a:move_to(x + r, y)
-    a:line_to(x + w - r, y)
-    a:bezier_curve(x + w, y, x + w, y, x + w, y + r)
-    a:line_to(x + w, y + h - r)
-    a:bezier_curve(x + w, y + h, x + w, y + h, x + w - r, y + h)
-    a:line_to(x + r, y + h)
-    a:bezier_curve(x, y + h, x, y + h, x, y + h - r)
-    a:line_to(x, y + r)
-    a:bezier_curve(x, y, x, y, x + r, y)
+    a:round_rect_cw(x, y, x + w, y + h, math.min(r, w / 2, h / 2))
 end
 
 local function text_width(label, size)
@@ -154,48 +157,16 @@ local function set_osd(text)
     mp.set_osd_ass(W, H, text)
 end
 
-local function render()
-    if not shown and not menu then
-        set_osd("")
-        return
-    end
-    if not shown then
-        local a = assdraw.ass_new()
-        render_menu(a)
-        set_osd(a.text)
-        return
-    end
-    local pos = mp.get_property_number("time-pos", 0)
-    local dur = mp.get_property_number("duration", 0)
-    local paused = mp.get_property_native("pause", false)
-    local title = mp.get_property("media-title", "")
-    pause_button.label = paused and "Play" or "Pause"
-
-    local a = assdraw.ass_new()
+local function draw_shade(a)
     -- A dark band along the bottom with a soft top edge.
     a:new_event()
     a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\blur80\\1c&H000000&\\1a&H48&}")
     a:draw_start()
     a:rect_cw(-200, 820, W + 200, H + 200)
     a:draw_stop()
-    -- Title: "Series · S1:E3 · Name" becomes a small "Series · S1:E3"
-    -- over the episode's name.
-    local clean = title:gsub("[{}]", "")
-    local series, ep, name = clean:match("^(.-) · (S%d+:E%d+) · (.+)$")
-    if series then
-        a:new_event()
-        a:append("{\\an1\\pos(120,852)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. series .. " · " .. ep)
-        clean = name
-    end
-    a:new_event()
-    a:append("{\\an1\\pos(120,904)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. clean)
-    -- When it ends, like a TV guide.
-    if dur > 0 then
-        local speed = mp.get_property_number("speed", 1)
-        local ends = os.time() + math.max(0, dur - pos) / (speed > 0 and speed or 1)
-        a:new_event()
-        a:append("{\\an3\\pos(1800,904)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
-    end
+end
+
+local function draw_timeline(a, pos, dur)
     -- Progress track and fill.
     local tx, ty, tw, th = 120, 930, 1680, 8
     a:new_event()
@@ -228,6 +199,54 @@ local function render()
     a:append(string.format("{\\an7\\pos(120,950)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H30&}%s", clock(pos)))
     a:new_event()
     a:append(string.format("{\\an9\\pos(1800,950)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
+end
+
+-- After a jump with the controls hidden, the bar alone shows for a moment.
+local peek_timer = nil
+
+local function render()
+    if not shown and not menu then
+        local a = assdraw.ass_new()
+        if peek_timer then
+            draw_shade(a)
+            draw_timeline(a, position(), mp.get_property_number("duration", 0))
+        end
+        set_osd(a.text)
+        return
+    end
+    if not shown then
+        local a = assdraw.ass_new()
+        render_menu(a)
+        set_osd(a.text)
+        return
+    end
+    local pos = position()
+    local dur = mp.get_property_number("duration", 0)
+    local paused = mp.get_property_native("pause", false)
+    local title = mp.get_property("media-title", "")
+    pause_button.label = paused and "Play" or "Pause"
+
+    local a = assdraw.ass_new()
+    draw_shade(a)
+    -- Title: "Series · S1:E3 · Name" becomes a small "Series · S1:E3"
+    -- over the episode's name.
+    local clean = title:gsub("[{}]", "")
+    local series, ep, name = clean:match("^(.-) · (S%d+:E%d+) · (.+)$")
+    if series then
+        a:new_event()
+        a:append("{\\an1\\pos(120,852)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. series .. " · " .. ep)
+        clean = name
+    end
+    a:new_event()
+    a:append("{\\an1\\pos(120,904)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. clean)
+    -- When it ends, like a TV guide.
+    if dur > 0 then
+        local speed = mp.get_property_number("speed", 1)
+        local ends = os.time() + math.max(0, dur - pos) / (speed > 0 and speed or 1)
+        a:new_event()
+        a:append("{\\an3\\pos(1800,904)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
+    end
+    draw_timeline(a, pos, dur)
     -- Buttons: episodes from the left edge, playback centred, tracks to
     -- the right edge.
     local size, pad, gap, bh = 28, 40, 16, 60
@@ -719,6 +738,21 @@ local function arm_hide()
     scrub_timer = mp.add_timeout(0.4, function() scrubs = 0 end)
 end
 
+-- Jump and show where to: on the controls, or on the bar alone.
+local function jump(secs)
+    seek(secs)
+    if shown then
+        arm_hide()
+    else
+        if peek_timer then peek_timer:kill() end
+        peek_timer = mp.add_timeout(1.5, function()
+            peek_timer = nil
+            render()
+        end)
+    end
+    render()
+end
+
 local function show()
     -- Coming up from hidden (OK, an arrow, or a pause from a media key):
     -- focus starts on Play / Pause.
@@ -774,8 +808,7 @@ local function on_left()
         render()
         arm_hide()
     else
-        seek(-10)
-        mp.commandv("show-progress")
+        jump(-10)
     end
 end
 
@@ -791,8 +824,7 @@ local function on_right()
         render()
         arm_hide()
     else
-        seek(10)
-        mp.commandv("show-progress")
+        jump(10)
     end
 end
 
@@ -857,6 +889,8 @@ for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do
 end
 mp.add_forced_key_binding("LEFT", "catfyn-left", on_left, { repeatable = true })
 mp.add_forced_key_binding("RIGHT", "catfyn-right", on_right, { repeatable = true })
+mp.add_forced_key_binding("REWIND", "catfyn-rewind", function() jump(-10) end, { repeatable = true })
+mp.add_forced_key_binding("FORWARD", "catfyn-forward", function() jump(10) end, { repeatable = true })
 mp.add_forced_key_binding("UP", "catfyn-up", on_up)
 mp.add_forced_key_binding("DOWN", "catfyn-down", on_down)
 mp.add_forced_key_binding("ESC", "catfyn-back", on_back)

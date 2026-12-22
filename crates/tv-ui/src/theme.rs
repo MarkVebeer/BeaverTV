@@ -133,14 +133,25 @@ pub enum Weight {
     Semibold,
 }
 
-/// Inter (SIL Open Font License, `assets/fonts/LICENSE-Inter.txt`), built in.
+/// Inter (SIL Open Font License, `assets/fonts/LICENSE-Inter.txt`), built in:
+/// file name and contents, in the order of [`Weight`].
+pub const FONT_FILES: [(&str, &[u8]); 3] = [
+    (
+        "Inter-Regular.ttf",
+        include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    ),
+    (
+        "Inter-Medium.ttf",
+        include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    ),
+    (
+        "Inter-SemiBold.ttf",
+        include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    ),
+];
+
 fn load_face(w: Weight) -> Option<FontData> {
-    let bytes: &'static [u8] = match w {
-        Weight::Regular => include_bytes!("../assets/fonts/Inter-Regular.ttf"),
-        Weight::Medium => include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-        Weight::Semibold => include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-    };
-    Some(FontData::from_static(bytes))
+    Some(FontData::from_static(FONT_FILES[w as usize].1))
 }
 
 /// Install fonts and base visuals. Call once from the app constructor.

@@ -194,11 +194,6 @@ fn card(c: &C, pics: &FinPics, url: &str, x: f32, y: f32, w: f32, h: f32, t: f32
     widgets::focus_sheen(c, rect, radius, t);
 }
 
-fn progress_line(c: &C, x: f32, y: f32, w: f32, p: f32) {
-    c.fill(c.r(x, y, w, 5.0), 2.5, theme::rgba(theme::WHITE, 50));
-    c.fill(c.r(x, y, (w * p).max(5.0), 5.0), 2.5, theme::accent());
-}
-
 /// Accent disc with a check in a card's corner: watched to the end
 /// (Jellyfin's own badge).
 fn watched_badge(c: &C, cx: f32, cy: f32, r: f32) {
@@ -213,7 +208,7 @@ fn card_state(c: &C, it: &Item, x: f32, y: f32, w: f32, h: f32) {
     if it.played {
         watched_badge(c, x + w - 16.0, y + 16.0, 11.0);
     } else if let Some(p) = it.progress() {
-        progress_line(c, x + 12.0, y + h - 14.0, w - 24.0, p);
+        widgets::progress_line(c, x + 12.0, y + h - 14.0, w - 24.0, p);
     }
 }
 
@@ -371,7 +366,7 @@ fn hero_text_with(c: &C, it: &Item, x: f32, y: f32, w: f32, now_k: f32, action_c
     }
     if !action_chip {
         if let Some(p) = it.progress() {
-            progress_line(c, x, y + 186.0, 240.0, p);
+            widgets::progress_line(c, x, y + 186.0, 240.0, p);
         }
         return;
     }
@@ -399,7 +394,7 @@ fn hero_text_with(c: &C, it: &Item, x: f32, y: f32, w: f32, now_k: f32, action_c
         Weight::Semibold,
     );
     if let Some(p) = it.progress() {
-        progress_line(c, x + aw + 18.0, ay + 14.5, 200.0, p);
+        widgets::progress_line(c, x + aw + 18.0, ay + 14.5, 200.0, p);
         if let Some(r) = it.runtime {
             let left = ((r - it.position) / 60.0).round().max(0.0) as u32;
             c.text(
@@ -991,7 +986,7 @@ fn draw_series(
         if e.played {
             watched_badge(&list, 76.0 + 182.0 - 16.0, y + 12.0 + 16.0, 11.0);
         } else if let Some(p) = e.progress() {
-            progress_line(&list, 88.0, y + 12.0 + 102.0 - 12.0, 158.0, p);
+            widgets::progress_line(&list, 88.0, y + 12.0 + 102.0 - 12.0, 158.0, p);
             if let Some(left) = e.time_left() {
                 let lw = list.text_width(&left, 14.0, Weight::Medium) + 24.0;
                 let fitted = list.fit(&label, 860.0 - lw - 12.0, 18.0, Weight::Semibold);

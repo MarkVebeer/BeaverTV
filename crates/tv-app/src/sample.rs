@@ -46,7 +46,7 @@ impl Sample {
     fn draw_rows(&self, c: &Canvas) {
         let b = &self.browse;
         let scroll_y = c.anim((self.name, "rows"), b.row() as f32 * ROW_STEP);
-        let list = c.clipped(-c.origin.x / c.s, 112.0, c.screen.width() / c.s, 640.0);
+        let list = c.clipped(0.0, 112.0, 1280.0, 640.0);
         for (r, row) in b.rows().iter().enumerate() {
             let y = ROW_TOP + r as f32 * ROW_STEP - scroll_y;
             if !(-ROW_STEP..720.0 + ROW_STEP).contains(&y) {

@@ -161,9 +161,21 @@ local scrubs = 0 -- consecutive scrubs while held: step grows
 local hide_timer = nil
 local tick_timer = nil
 
+-- Where a jump goes, until mpv is there: the bar moves at once.
+local seek_target = nil
+local function position()
+    return seek_target or mp.get_property_number("time-pos", 0)
+end
+
 local function seek(secs)
+    local dur = mp.get_property_number("duration", 0)
+    if dur > 0 then
+        seek_target = math.max(0, math.min(dur, position() + secs))
+    end
     mp.commandv("seek", secs, "relative")
 end
+mp.register_event("playback-restart", function() seek_target = nil end)
+mp.register_event("start-file", function() seek_target = nil end)
 
 local open_menu -- defined below (the buttons table refers to it)
 local open_comments -- likewise
@@ -235,16 +247,7 @@ end
 
 local function rect(a, x, y, w, h, r)
     -- Rounded rectangle (r = corner radius) as an ASS drawing.
-    r = math.min(r, w / 2, h / 2)
-    a:move_to(x + r, y)
-    a:line_to(x + w - r, y)
-    a:bezier_curve(x + w, y, x + w, y, x + w, y + r)
-    a:line_to(x + w, y + h - r)
-    a:bezier_curve(x + w, y + h, x + w, y + h, x + w - r, y + h)
-    a:line_to(x + r, y + h)
-    a:bezier_curve(x, y + h, x, y + h, x, y + h - r)
-    a:line_to(x, y + r)
-    a:bezier_curve(x, y, x, y, x + r, y)
+    a:round_rect_cw(x, y, x + w, y + h, math.min(r, w / 2, h / 2))
 end
 
 local function text_width(label, size)
@@ -253,7 +256,8 @@ local function text_width(label, size)
     return #label * size * 0.52
 end
 
-local render_menu, render_card, render_chat, render_related -- below
+local render_menu, render_card, render_chat, render_related, render_toast -- below
+local toast = nil -- { text, timer }: a line about what just happened
 local related = nil -- related browser: { items, index, loading, request }
 
 -- Everything drawn goes through here, so the Up next card is drawn
@@ -273,6 +277,11 @@ local function set_osd(text)
     if card then
         local c = assdraw.ass_new()
         render_card(c)
+        text = (text ~= "" and (text .. "\n") or "") .. c.text
+    end
+    if toast then
+        local c = assdraw.ass_new()
+        render_toast(c)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
     mp.set_osd_ass(W, H, text)
@@ -298,35 +307,7 @@ local function chapter_title()
     return nil
 end
 
--- Subtitles move up above the controls while they show.
-local sub_margin = nil
-local function lift_subs()
-    if sub_margin == nil then sub_margin = mp.get_property_number("sub-margin-y", 22) end
-    local want = shown and 190 or sub_margin
-    if mp.get_property_number("sub-margin-y", want) ~= want then
-        mp.set_property_number("sub-margin-y", want)
-    end
-end
-
-local function render()
-    lift_subs()
-    if not shown and not menu then
-        set_osd("")
-        return
-    end
-    if not shown then
-        local a = assdraw.ass_new()
-        render_menu(a)
-        set_osd(a.text)
-        return
-    end
-    local pos = mp.get_property_number("time-pos", 0)
-    local dur = mp.get_property_number("duration", 0)
-    local paused = mp.get_property_native("pause", false)
-    local title = mp.get_property("media-title", "")
-    pause_button.label = paused and "Play" or "Pause"
-
-    local a = assdraw.ass_new()
+local function draw_shade(a)
     -- The picture darkens towards the bottom so the controls read on
     -- anything: a wide soft fade, then a deeper band behind the buttons.
     a:new_event()
@@ -339,27 +320,9 @@ local function render()
     a:draw_start()
     a:rect_cw(-200, 880, W + 200, H + 200)
     a:draw_stop()
-    -- Title: "Series · S1:E3 · Name" becomes a small "Series · S1:E3"
-    -- over the episode's name.
-    local clean = title:gsub("[{}]", "")
-    local series, ep, name = clean:match("^(.-) · (S%d+:E%d+) · (.+)$")
-    if series then
-        a:new_event()
-        a:append("{\\an1\\pos(120,792)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. series .. " · " .. ep)
-        clean = name
-    end
-    a:new_event()
-    a:append("{\\an1\\pos(120,846)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. clean)
-    -- When it ends, like a TV guide (a stream: that it is live).
-    if mp.get_property("metadata/by-key/ytdl_is_live", "") == "true" then
-        a:new_event()
-        a:append("{\\an3\\pos(1800,846)\\bord0\\shad0\\fs28\\b1\\1c&H4444FF&\\1a&H00&}● LIVE")
-    elseif dur > 0 then
-        local speed = mp.get_property_number("speed", 1)
-        local ends = os.time() + math.max(0, dur - pos) / (speed > 0 and speed or 1)
-        a:new_event()
-        a:append("{\\an3\\pos(1800,846)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
-    end
+end
+
+local function draw_timeline(a, pos, dur)
     -- Progress track and fill.
     local tx, ty, tw, th = 120, 874, 1680, 8
     a:new_event()
@@ -419,6 +382,68 @@ local function render()
     a:append(string.format("{\\an7\\pos(120,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(pos) .. (chapter and ("  ·  " .. chapter) or "")))
     a:new_event()
     a:append(string.format("{\\an9\\pos(1800,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
+end
+
+-- After a jump with the controls hidden, the bar alone shows for a moment.
+local peek_timer = nil
+
+-- Subtitles move up above the controls while they show.
+local sub_margin = nil
+local function lift_subs()
+    if sub_margin == nil then sub_margin = mp.get_property_number("sub-margin-y", 22) end
+    local want = (shown or peek_timer) and 190 or sub_margin
+    if mp.get_property_number("sub-margin-y", want) ~= want then
+        mp.set_property_number("sub-margin-y", want)
+    end
+end
+
+local function render()
+    lift_subs()
+    if not shown and not menu then
+        local a = assdraw.ass_new()
+        if peek_timer then
+            draw_shade(a)
+            draw_timeline(a, position(), mp.get_property_number("duration", 0))
+        end
+        set_osd(a.text)
+        return
+    end
+    if not shown then
+        local a = assdraw.ass_new()
+        render_menu(a)
+        set_osd(a.text)
+        return
+    end
+    local pos = position()
+    local dur = mp.get_property_number("duration", 0)
+    local paused = mp.get_property_native("pause", false)
+    local title = mp.get_property("media-title", "")
+    pause_button.label = paused and "Play" or "Pause"
+
+    local a = assdraw.ass_new()
+    draw_shade(a)
+    -- Title: "Series · S1:E3 · Name" becomes a small "Series · S1:E3"
+    -- over the episode's name.
+    local clean = title:gsub("[{}]", "")
+    local series, ep, name = clean:match("^(.-) · (S%d+:E%d+) · (.+)$")
+    if series then
+        a:new_event()
+        a:append("{\\an1\\pos(120,792)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. series .. " · " .. ep)
+        clean = name
+    end
+    a:new_event()
+    a:append("{\\an1\\pos(120,846)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. clean)
+    -- When it ends, like a TV guide (a stream: that it is live).
+    if mp.get_property("metadata/by-key/ytdl_is_live", "") == "true" then
+        a:new_event()
+        a:append("{\\an3\\pos(1800,846)\\bord0\\shad0\\fs28\\b1\\1c&H4444FF&\\1a&H00&}● LIVE")
+    elseif dur > 0 then
+        local speed = mp.get_property_number("speed", 1)
+        local ends = os.time() + math.max(0, dur - pos) / (speed > 0 and speed or 1)
+        a:new_event()
+        a:append("{\\an3\\pos(1800,846)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
+    end
+    draw_timeline(a, pos, dur)
     -- Buttons: episodes from the left edge, playback centred, tracks to
     -- the right edge.
     -- Smaller when they would not fit side by side (both video buttons,
@@ -1049,6 +1074,21 @@ local function arm_hide()
     scrub_timer = mp.add_timeout(0.4, function() scrubs = 0 end)
 end
 
+-- Jump and show where to: on the controls, or on the bar alone.
+local function jump(secs)
+    seek(secs)
+    if shown then
+        arm_hide()
+    else
+        if peek_timer then peek_timer:kill() end
+        peek_timer = mp.add_timeout(1.5, function()
+            peek_timer = nil
+            render()
+        end)
+    end
+    render()
+end
+
 local function show()
     -- Coming up from hidden (OK, an arrow, or a pause from a media key):
     -- focus starts on Play / Pause.
@@ -1065,67 +1105,81 @@ local function show()
 end
 
 
--- Related videos sit below the playback controls. Playback continues while
--- the viewer browses; only OK changes the video.
-local RW, RH, RGAP, RX = 390, 219, 40, 120
-local RCOLS, RROWS, RY, RSTEP = 4, 2, 400, 320
-local RELATED_OVERLAY = 20
-local related_placed = nil
-local related_request = 0
-local related_timer = nil
-local related_scroll, related_target = 0, 0
-local related_at = 0
-local pan = {value=0, speed=0, target=0}
-local fx = {value=0, speed=0, target=0}
-local fy = {value=0, speed=0, target=0}
-
--- An already running browser may start a player while an update is installed.
-local legacy_placed = {}
-local function legacy_overlays(items)
-    local dims = mp.get_property_native("osd-dimensions") or {}
-    local sx, sy = (dims.w or W) / W, (dims.h or H) / H
-    local first = math.floor(related_scroll) * RCOLS
-    for slot=0,11 do
-        local item = items and items[first+slot+1]
-        local key=nil
-        if item and item.p and item.p~="" and (item.w or 0)>0 then
-            local x=math.floor((RX+slot%RCOLS*(RW+RGAP))*sx)
-            local y=math.floor((RY+(math.floor((first+slot)/RCOLS)-related_scroll)*RSTEP)*sy)
-            local top,bottom=math.floor(RY*sy),math.floor((H-40)*sy)
-            local crop=math.max(0,top-y)
-            local height=math.min(item.h-crop,bottom-math.max(y,top))
-            if height>0 then
-                key=table.concat({item.p,x,math.max(y,top),crop,height}," ")
-                if key~=legacy_placed[slot] then
-                    mp.commandv("overlay-add",21+slot,x,math.max(y,top),item.p,crop*item.w*4,"bgra",item.w,height,item.w*4)
-                end
-            end
-        end
-        if not key and legacy_placed[slot] then mp.commandv("overlay-remove",21+slot) end
-        legacy_placed[slot]=key
-    end
+-- A line about what just happened, like the app's own.
+render_toast = function(a)
+    local w = math.min(1500, text_width(toast.text, 27) + 96)
+    local x, y, h = (W - w) / 2, shown and 640 or 948, 72
+    a:new_event()
+    a:append("{\\an7\\pos(0,0)\\bord1.5\\shad0\\3c&HFFFFFF&\\3a&HDB&\\1c&H2A1E1C&\\1a&H0F&}")
+    a:draw_start()
+    rect(a, x, y, w, h, h / 2)
+    a:draw_stop()
+    a:new_event()
+    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" .. ACCENT .. "\\1a&H00&}")
+    a:draw_start()
+    rect(a, x + 33, y + h / 2 - 6, 12, 12, 6)
+    a:draw_stop()
+    a:new_event()
+    a:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs27\\1c&HFFFFFF&\\1a&H08&}%s",
+        x + 60, y + h / 2, fit(clean(toast.text), 27, w - 84)))
 end
 
-local function related_overlays(atlas)
-    legacy_overlays(related and related.legacy and related.items or nil)
-    if not atlas or not atlas.p or atlas.p == "" then
-        if related_placed then mp.commandv("overlay-remove", RELATED_OVERLAY); related_placed = nil end
-        return
+mp.register_script_message("cattube-toast", function(text)
+    if toast then toast.timer:kill() end
+    toast = { text = text or "", timer = mp.add_timeout(2.5, function()
+        toast = nil
+        render()
+    end) }
+    render()
+end)
+
+-- Related videos sit below the playback controls. Playback continues while
+-- the viewer browses; only OK changes the video. They look and move like the
+-- rows of the app: the same cards, the selected one lifted, with a white ring
+-- and light in the accent colour, and the others darker (tv-ui, `widgets`).
+local RW, RH, RSTEPX, RX, RR = 408, 230, 444, 96, 27
+local RCOLS, RROWS, RY, RSTEP = 4, 2, 330, 372
+local RTOP, RBOTTOM = RY - 34, H -- the cards show between these
+local RLIFT = 0.08
+local RELATED_OVERLAY = 20 -- the first overlay id for the pictures
+local placed = {} -- overlay id → what it shows
+local related_request = 0
+local related_timer = nil
+local related_target = 0
+local related_at = 0
+local pan = { value = 0, speed = 0, target = 0 }
+local entrance = { value = 0, speed = 0, target = 1 }
+local lifts = {} -- card → spring from 0 (resting) to 1 (selected)
+
+local function place_overlay(id, args)
+    local key = args and table.concat(args, " ")
+    if key == placed[id] then return end
+    if args then
+        mp.commandv("overlay-add", id, (table.unpack or unpack)(args))
+    else
+        mp.commandv("overlay-remove", id)
     end
+    placed[id] = key
+end
+
+-- Show a part of the atlas (sx, sy, w, h) at (x, y), `scale` times as large,
+-- as far as it is between RTOP and RBOTTOM.
+local function place_picture(id, atlas, sx, sy, w, h, x, y, scale)
+    local cut = math.max(0, math.ceil((RTOP - y) / scale))
+    local rows = math.min(h - cut, math.floor((RBOTTOM - y) / scale) - cut)
+    if rows <= 0 then return place_overlay(id, nil) end
     local dims = mp.get_property_native("osd-dimensions") or {}
-    local sx, sy = (dims.w or W) / W, (dims.h or H) / H
-    local offset_y = math.floor(related_scroll * RSTEP + 0.5)
-    local height = math.min(H - 40 - RY, atlas.h - offset_y)
-    if height <= 0 then return end
-    local x, y = math.floor(RX * sx), math.floor(RY * sy)
-    local dw, dh = math.floor(atlas.w * sx), math.floor(height * sy)
-    local offset = offset_y * atlas.w * 4
-    local key = table.concat({atlas.p, atlas.v or 0, x, y, offset, height, dw, dh}, " ")
-    if key ~= related_placed then
-        mp.commandv("overlay-add", RELATED_OVERLAY, x, y, atlas.p, offset,
-            "bgra", atlas.w, height, atlas.w * 4, dw, dh)
-        related_placed = key
-    end
+    local kx, ky = (dims.w or W) / W, (dims.h or H) / H
+    local round = function(v) return math.floor(v + 0.5) end
+    place_overlay(id, {
+        round(x * kx), round((y + cut * scale) * ky),
+        atlas.p, ((sy + cut) * atlas.w + sx) * 4, "bgra", w, rows, atlas.w * 4,
+        round(w * scale * kx), round(rows * scale * ky),
+    })
+end
+
+local function no_pictures()
+    for id in pairs(placed) do place_overlay(id, nil) end
 end
 
 local function advance(s, dt, tolerance)
@@ -1142,96 +1196,158 @@ local function advance(s, dt, tolerance)
     return true
 end
 
-local function related_move()
-    local row = math.floor((related.index - 1) / RCOLS)
-    local first = related_target
-    if row < first then first = row end
-    if row >= first + RROWS then first = row - RROWS + 1 end
-    related_target = first
-    pan.target = first
-    fx.target = (related.index - 1) % RCOLS * (RW + RGAP)
-    fy.target = row * RSTEP
+-- Run the springs until everything rests.
+local function related_animate()
     if related_timer then return end
-    if math.abs(pan.value - pan.target) < 0.0004
-        and math.abs(fx.value - fx.target) < 0.2 and math.abs(fy.value - fy.target) < 0.2 then return end
     related_at = mp.get_time()
-    related_timer = mp.add_periodic_timer(related.legacy and 1 / 30 or 1 / 60, function()
+    related_timer = mp.add_periodic_timer(1 / 60, function()
         local now = mp.get_time()
         local dt = math.max(0, math.min(0.05, now - related_at))
         related_at = now
-        local p = advance(pan, dt, 0.0004)
-        local x = advance(fx, dt, 0.2)
-        local y = advance(fy, dt, 0.2)
-        local max_scroll = math.max(0, math.ceil(#related.items / RCOLS) - RROWS)
-        related_scroll = math.floor(math.max(0, math.min(max_scroll, pan.value)) * RSTEP + 0.5) / RSTEP
+        local moving = advance(pan, dt, 0.0004)
+        moving = advance(entrance, dt * 0.4, 0.002) or moving
+        for i, s in pairs(lifts) do
+            moving = advance(s, dt, 0.002) or moving
+            if s.value == 0 and s.target == 0 then lifts[i] = nil end
+        end
+        if not moving then related_timer:kill(); related_timer = nil end
         render()
-        if not p and not x and not y then related_timer:kill(); related_timer = nil end
     end)
 end
 
+local function related_select()
+    local row = math.floor((related.index - 1) / RCOLS)
+    if row < related_target then related_target = row end
+    if row >= related_target + RROWS then related_target = row - RROWS + 1 end
+    pan.target = related_target
+    for _, s in pairs(lifts) do s.target = 0 end
+    local s = lifts[related.index] or { value = 0, speed = 0 }
+    s.target = 1
+    lifts[related.index] = s
+    related_animate()
+end
+
+-- An ASS alpha for an opacity of 0 to 1.
+local function alpha(opacity)
+    return string.format("&H%02X&", math.floor(255 * (1 - math.max(0, math.min(1, opacity))) + 0.5))
+end
+
 render_related = function(a)
+    local show = entrance.value
+    -- The picture darkens to the app's background colour.
     a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\1a&H20&}")
+    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\blur60\\1c&H0D0806&\\1a" .. alpha(0.93 * show) .. "}")
     a:draw_start()
-    a:rect_cw(-200, RY - 150, W + 200, H + 200)
+    a:rect_cw(-200, RTOP - 120, W + 200, H + 200)
     a:draw_stop()
+    local rise = 30 * (1 - show)
     a:new_event()
-    a:append(string.format("{\\an1\\pos(%d,%d)\\bord0\\shad0\\fs30\\b1\\1c&HFFFFFF&\\1a&H00&}Related videos", RX, RY - 34))
-    if related.loading or related.error then
+    a:append(string.format("{\\an7\\pos(%d,%.1f)\\bord0\\shad0\\fs33\\b1\\1c&HFFFFFF&\\1a%s}Related videos",
+        RX, RTOP - 44 + rise, alpha(show)))
+    if related.error then
+        no_pictures()
         a:new_event()
-        a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs26\\1c&HFFFFFF&\\1a&H40&}%s",
-            RX, RY + 20, related.error and clean(related.error) or "Loading…"))
-        related_overlays(nil)
+        a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs36\\1c&HFFFFFF&\\1a%s}%s",
+            W / 2, RY + 240, alpha(0.7 * show), clean(related.error)))
         return
     end
-    local n = #related.items
-    a:new_event()
-    a:append(string.format("{\\an3\\pos(%d,%d)\\bord0\\shad0\\fs22\\1c&HFFFFFF&\\1a&H50&}%d / %d",
-        W - RX, RY - 34, related.index, n))
-    local first = math.floor(related_scroll) * RCOLS + 1
-    for i = first, math.min(n, first + RCOLS * (RROWS + 1) - 1) do
-        local it = related.items[i]
-        local x = RX + (i - 1) % RCOLS * (RW + RGAP)
-        local y = RY + (math.floor((i - 1) / RCOLS) - related_scroll) * RSTEP
-        local focused = i == related.index
-        local clip = string.format("\\clip(%d,%d,%d,%d)", RX - 12, RY - 12, W - RX + 12, H - 32)
-        a:new_event()
-        a:append("{\\an7\\pos(0,0)\\bord0\\shad0" .. clip .. "\\1c&H000000&\\1a&H20&}")
-        a:draw_start()
-        rect(a, x - 5, y - 5, RW + 10, RH + 10, 18)
-        a:draw_stop()
-        local title = wrap(clean(it.t), 24, RW, 2)
-        for line, text in ipairs(title) do
-            a:new_event()
-            a:append(string.format("{\\an7\\pos(%.1f,%.1f)\\bord0\\shad1\\fs24\\b%d%s\\1c&HFFFFFF&\\1a&H%s&}%s",
-                x, y + RH + 12 + (line - 1) * 28, 0, clip, focused and "00" or "30", text))
-        end
-        a:new_event()
-        a:append(string.format("{\\an7\\pos(%.1f,%.1f)\\bord0\\shad1\\fs20%s\\1c&HFFFFFF&\\1a&H60&}%s",
-            x, y + RH + 72, clip, fit(clean(it.c), 20, RW)))
+    -- Empty cards stand in until YouTube has answered.
+    local items = related.items or {}
+    local n = related.loading and RCOLS * RROWS or #items
+    local scroll = pan.value
+    local clip = string.format("\\clip(0,%d,%d,%d)", RTOP, W, H)
+    local lifted = {}
+    local function origin(i)
+        return RX + (i - 1) % RCOLS * RSTEPX,
+            RY + (math.floor((i - 1) / RCOLS) - scroll) * RSTEP + rise
     end
-    local x = RX + fx.value
-    local y = RY + fy.value - related_scroll * RSTEP
-    a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord7\\shad0\\clip(108,388,1812,1048)\\1a&HFF&\\3c&HFFFFFF&\\3a&H00&}")
-    a:draw_start()
-    rect(a, x, y, RW, RH, 14)
-    a:draw_stop()
-    related_overlays(related.atlas)
+    local first = math.max(1, math.floor(scroll) * RCOLS + 1)
+    for i = first, math.min(n, first + RCOLS * (RROWS + 1) - 1) do
+        local x, y = origin(i)
+        local t = lifts[i] and lifts[i].value or 0
+        if t > 0.01 and not related.loading then
+            lifted[#lifted + 1] = i
+        else
+            a:new_event()
+            a:append("{\\an7\\pos(0,0)\\bord0\\shad0" .. clip .. "\\1c&HFFFFFF&\\1a" .. alpha(0.07 * show) .. "}")
+            a:draw_start()
+            rect(a, x, y, RW, RH, RR)
+            a:draw_stop()
+        end
+        local it = items[i]
+        if it then
+            local ink = (0.7 + 0.3 * t) * show
+            local lines = wrap(clean(it.t), 24, RW, 2)
+            for line, text in ipairs(lines) do
+                a:new_event()
+                a:append(string.format("{\\an7\\pos(%.1f,%.1f)\\bord0\\shad0\\fs27\\b1%s\\1c&HFFFFFF&\\1a%s}%s",
+                    x, y + RH + 26 + (line - 1) * 29, clip, alpha(ink), text))
+            end
+            a:new_event()
+            a:append(string.format("{\\an7\\pos(%.1f,%.1f)\\bord0\\shad0\\fs23%s\\1c&HFFFFFF&\\1a%s}%s",
+                x, y + RH + 30 + #lines * 29, clip, alpha(0.5 * show), fit(clean(it.c), 23, RW)))
+        end
+    end
+
+    local atlas = related.atlas
+    -- Every card is a picture of its own that keeps its overlay id: mpv does
+    -- not promise which picture covers which, so no two may overlap, not even
+    -- between two of these commands.
+    local used = {}
+    local function picture(i, x, y, scale)
+        if not atlas then return end
+        local id = RELATED_OVERLAY + (i - 1) % (RCOLS * (RROWS + 1))
+        local sy = math.floor((i - 1) / RCOLS) * RSTEP
+        -- The bright pictures are below the darker ones.
+        if i == related.index then sy = sy + atlas.h end
+        place_picture(id, atlas, (i - 1) % RCOLS * RSTEPX, sy, RW, RH, x, y, scale)
+        used[id] = true
+    end
+    -- The selected card last, its ring over the ones that go back.
+    table.sort(lifted, function(l, r) return lifts[l].value < lifts[r].value end)
+    for _, i in ipairs(lifted) do
+        local t = math.min(1, lifts[i].value)
+        local scale = 1 + RLIFT * t
+        local w, h = RW * scale, RH * scale
+        local x, y = origin(i)
+        x, y = x - (w - RW) / 2, y - (h - RH) / 2 - 10.8 * t
+        local radius = RR * scale
+        local function layer(out, tags)
+            a:new_event()
+            a:append("{\\an7\\pos(0,0)\\bord0\\shad0" .. tags .. "}")
+            a:draw_start()
+            rect(a, x - out, y - out, w + 2 * out, h + 2 * out, radius + out)
+            a:draw_stop()
+        end
+        layer(6, "\\blur24\\1c" .. ACCENT .. "\\1a" .. alpha(0.75 * t * show))
+        layer(7.5, "\\1c&HFFFFFF&\\1a" .. alpha(t * show))
+        layer(3, "\\1c&H0D0806&\\1a" .. alpha(t * show))
+        picture(i, x, y, scale)
+    end
+    for i = first, math.min(n, first + RCOLS * (RROWS + 1) - 1) do
+        local x, y = origin(i)
+        if not used[RELATED_OVERLAY + (i - 1) % (RCOLS * (RROWS + 1))] then picture(i, x, y, 1) end
+    end
+    for id in pairs(placed) do
+        if not used[id] then place_overlay(id, nil) end
+    end
 end
 
 local function related_close()
     if related_timer then related_timer:kill(); related_timer = nil end
     related = nil
-    related_overlays(nil)
+    no_pictures()
     render()
 end
 
 local function related_open()
     related_request = related_request + 1
-    related_scroll, related_target = 0, 0
-    pan, fx, fy = {value=0,speed=0,target=0}, {value=0,speed=0,target=0}, {value=0,speed=0,target=0}
+    related_target = 0
+    pan = { value = 0, speed = 0, target = 0 }
+    entrance = { value = 0, speed = 0, target = 1 }
+    lifts = {}
     related = { index = 1, loading = true, request = tostring(related_request) }
+    related_animate()
     render()
     mp.commandv("script-message", "cattube-related", related.request)
 end
@@ -1247,9 +1363,9 @@ mp.register_script_message("cattube-related-data", function(id, json, request)
     else
         related.items = d.list or {}
         related.atlas = d.atlas
-        related.legacy = not d.atlas and related.items[1] and related.items[1].p ~= nil
         related.error = #related.items == 0 and "No related videos" or nil
         related.index = math.max(1, math.min(related.index, #related.items))
+        if not related.error then related_select() end
     end
     render()
 end)
@@ -1297,7 +1413,7 @@ local function related_key(key)
         related_close()
         return true
     end
-    related_move()
+    if n > 0 then related_select() end
     render()
     return true
 end
@@ -1342,8 +1458,7 @@ local function on_left()
         render()
         arm_hide()
     else
-        seek(-10)
-        mp.commandv("show-progress")
+        jump(-10)
     end
 end
 
@@ -1359,8 +1474,7 @@ local function on_right()
         render()
         arm_hide()
     else
-        seek(10)
-        mp.commandv("show-progress")
+        jump(10)
     end
 end
 
@@ -1443,6 +1557,8 @@ for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do
 end
 mp.add_forced_key_binding("LEFT", "cattube-left", on_left, { repeatable = true })
 mp.add_forced_key_binding("RIGHT", "cattube-right", on_right, { repeatable = true })
+mp.add_forced_key_binding("REWIND", "cattube-rewind", function() jump(-10) end, { repeatable = true })
+mp.add_forced_key_binding("FORWARD", "cattube-forward", function() jump(10) end, { repeatable = true })
 mp.add_forced_key_binding("UP", "cattube-up", on_up, { repeatable = true })
 mp.add_forced_key_binding("DOWN", "cattube-down", on_down, { repeatable = true })
 mp.add_forced_key_binding("ESC", "cattube-back", on_back)
@@ -1566,5 +1682,6 @@ end)
 -- Pictures follow the screen when its size changes (fullscreen, a new mode).
 mp.observe_property("osd-dimensions", "native", function()
     if card then render() end
-    if related then related_overlays(related.atlas) end
+    placed = {}
+    if related then render() end
 end)

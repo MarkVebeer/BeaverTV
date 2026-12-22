@@ -22,10 +22,10 @@ const TOGGLE_PAUSE: &str = "ignore; cycle pause";
 /// What mpv does with the keys it gets. Back and Home only report to
 /// the app, which decides what they mean on the current screen.
 const KEYS: &[(&str, &str)] = &[
-    ("LEFT", "osd-msg-bar seek -10"),
-    ("RIGHT", "osd-msg-bar seek 10"),
-    ("REWIND", "osd-msg-bar seek -10"),
-    ("FORWARD", "osd-msg-bar seek 10"),
+    ("LEFT", "no-osd seek -10"),
+    ("RIGHT", "no-osd seek 10"),
+    ("REWIND", "no-osd seek -10"),
+    ("FORWARD", "no-osd seek 10"),
     ("ENTER", TOGGLE_PAUSE),
     ("KP_ENTER", TOGGLE_PAUSE),
     ("SPACE", TOGGLE_PAUSE),
@@ -469,7 +469,8 @@ fn arguments(config: &Config, address: &str) -> Vec<String> {
         "--osc=no",
         // An air mouse moves the pointer all the time.
         "--cursor-autohide=always",
-        "--osd-bar-align-y=0.86",
+        // The control bars draw the position themselves.
+        "--osd-bar=no",
     ]
     .map(String::from)
     .to_vec();

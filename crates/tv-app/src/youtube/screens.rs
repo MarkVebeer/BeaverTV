@@ -445,10 +445,12 @@ fn card(c: &C, v: &View, t: &Tile, x: f32, y: f32, w: f32, h: f32, focus: f32) {
         }
         (_, None) => c.fill(rect, RADIUS, theme::glass()),
     }
+    let watched = resumed(v, t).filter(|p| *p > 0.01);
     if t.kind == Kind::Playlist {
         // A strip on the right with the video count, as YouTube shows it.
-        let strip = c.r(rx + rw * 0.62, ry, rw * 0.38, rh);
-        c.fill(strip, RADIUS, theme::rgba(theme::BLACK, 170));
+        // Its right corners are the card's.
+        let strip = c.clipped(rx + rw * 0.62, ry, rw * 0.38, rh);
+        strip.fill(rect, RADIUS, theme::rgba(theme::BLACK, 170));
         icons::draw(
             c,
             "grid",
@@ -472,7 +474,9 @@ fn card(c: &C, v: &View, t: &Tile, x: f32, y: f32, w: f32, h: f32, focus: f32) {
         let badge = t.badge.as_str();
         let live = t.kind == Kind::Live || badge == "LIVE";
         let tw = c.text_width(badge, 13.0, Weight::Semibold) + 14.0;
-        let b = c.r(rx + rw - tw - 8.0, ry + rh - 30.0, tw, 22.0);
+        // Above the watched line, when there is one.
+        let foot = if watched.is_some() { 42.0 } else { 32.0 };
+        let b = c.r(rx + rw - tw - 10.0, ry + rh - foot, tw, 22.0);
         c.fill(
             b,
             6.0,
@@ -507,14 +511,8 @@ fn card(c: &C, v: &View, t: &Tile, x: f32, y: f32, w: f32, h: f32, focus: f32) {
             Weight::Semibold,
         );
     }
-    if let Some(p) = resumed(v, t).filter(|p| *p > 0.01) {
-        let line = c.r(rx, ry + rh - 4.0, rw, 4.0);
-        c.fill(line, 0.0, theme::rgba(theme::WHITE, 60));
-        c.fill(
-            c.r(rx, ry + rh - 4.0, (rw * p).max(4.0), 4.0),
-            0.0,
-            theme::accent(),
-        );
+    if let Some(p) = watched {
+        widgets::progress_line(c, rx + 14.0, ry + rh - 14.0, rw - 28.0, p);
     }
     c.frost_edge(rect, RADIUS, 0.4);
     widgets::focus_sheen(c, rect, RADIUS, focus);
