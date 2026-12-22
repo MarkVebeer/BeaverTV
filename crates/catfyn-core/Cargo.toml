@@ -1,0 +1,13 @@
+[package]
+name = "catfyn-core"
+version = "1.0.5"
+edition = "2024"
+license = "MIT"
+description = "Catfyn's logic: Jellyfin API, screens, player control"
+
+[dependencies]
+tv-platform = { path = "../tv-platform" }
+
+[features]
+# Plex sign-in. Off: the TV client covers YouTube, Jellyfin and Moonlight.
+plex = []
