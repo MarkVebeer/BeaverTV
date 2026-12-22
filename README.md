@@ -2,19 +2,20 @@
 
 Teljes képernyős Windows app, amitől a PC TV boxként működik. Három része van: YouTube, Jellyfin és Moonlight. Távirányítóval vagy kontrollerrel kezeled, egér nem kell hozzá. Rustban készül.
 
-**Állapot: fejlesztés alatt.** A kezdőlap és az irányítás megy, de a három rész még próbaadatokat mutat. Videót az appból még nem tudsz indítani.
+**Állapot: fejlesztés alatt.** A kezdőlap, az irányítás és a YouTube megy. A Jellyfin és a Moonlight még próbaadatokat mutat.
 
 | Rész | Hol tart |
 |---|---|
-| Kezdőlap és irányítás | Kész, próbaadatokkal |
-| mpv lejátszó | Kész, még nincs bekötve az appba |
-| YouTube és Jellyfin motor | Lefordul Windowsra, még nincs bekötve az appba |
+| Kezdőlap és irányítás | Kész |
+| mpv lejátszó | Kész |
+| YouTube | Bekötve: belépés, listák, keresés, lejátszás, SponsorBlock |
+| Jellyfin | A motor lefordul, még nincs bekötve az appba |
 | Moonlight | Külön próbaprogram, valódi streammel még nincs kipróbálva |
 | Telepítő | Még nincs |
 
 ## Indítás
 
-Windows 10 vagy 11 kell hozzá, a [Rust](https://rustup.rs) és a Visual Studio C++ Build Tools.
+Windows 10 vagy 11 kell hozzá, a [Rust](https://rustup.rs), a Visual Studio C++ Build Tools és az [mpv](https://mpv.io) a PATH-on.
 
 ```powershell
 git clone https://github.com/MarkVebeer/tv-kliens
@@ -38,13 +39,23 @@ Ha a kép nem jelenik meg, kapcsolj OpenGL-re a `TV_KLIENS_RENDERER=glow` körny
 
 Egy gombnyomás egy lépés. A Back arra a csempére visz vissza, ahol voltál. A Home bárhonnan a kezdőlapra visz.
 
+## YouTube
+
+1. Nyisd meg a YouTube csempét, és válaszd a jobb felső Sign in gombot.
+2. Az app egy kódot mutat. Írd be a telefonodon a `google.com/device` oldalon.
+3. Az app magától belép. A jelszavadat nem látja és nem kéri.
+
+Kijelentkezés: Settings, Accounts, majd tartsd nyomva az OK gombot a fiókodon.
+
+Az első indítás letölti a yt-dlp és a Deno programot ide: `%LOCALAPPDATA%\cattube\data`. A videókhoz mindkettő kell. A yt-dlp naponta frissíti magát.
+
 ## Hogyan épül fel
 
 ```
 tv-kliens/
 ├── crates/
 │   ├── tv-app/         az app: ablak, kezdőlap, navigáció
-│   ├── tv-ui/         közös kinézet: rajzfelület, elemek, ikonok, animációk
+│   ├── tv-ui/          közös kinézet: rajzfelület, elemek, ikonok, animációk
 │   ├── tv-input/       gombokból műveletek, távirányítóhoz és kontrollerhez
 │   ├── tv-player/      egy folyamatosan futó mpv vezérlése
 │   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok
@@ -55,7 +66,8 @@ tv-kliens/
     └── moonlight-home/ önálló próba: Moonlight indítása és a Home gomb
 ```
 
-- Az app most a `tv-input` crate-et használja. A `tv-player` és a két motor bekötése a következő lépés.
+- Minden rész a `tv-app` egy modulja, és a `section.rs` `Section` felületén kapcsolódik a kezdőlaphoz. A YouTube kódja a `tv-app/src/youtube` mappában van.
+- Minden résznek saját mpv folyamata van. Ezt a `tv-app/src/playback.rs` intézi.
 - A két motor a `tv-platform` crate-en keresztül éri el a Windowst.
 - Az mpv-t csak a `tv-player` vezérli. A motorok az mpv indítási kapcsolóit állítják össze.
 - A motorok ablak és hálózat nélkül tesztelhetők.
@@ -77,10 +89,16 @@ Ha telepítve van az mpv, a lejátszó valódi videóval is tesztelhető:
 cargo test -p tv-player -- --ignored
 ```
 
+A YouTube az igazi oldallal is tesztelhető. Belépés nem kell hozzá, és egy kis videóablak megnyílik:
+
+```
+cargo test -p tv-app live -- --ignored
+```
+
 ### Ismert hiányok
 
-- A `cattube-osd.lua` nem tudja felülírni a mentett pozíciót.
-- A két Lua fájl a `catostv-ctl` programot hívja, ami csak a CatosTV rendszeren van.
+- A YouTube telefonos párosítása (Link with TV code) még nincs bekötve.
+- A `catfyn-osd.lua` a `catostv-ctl` programot hívja, ami csak a CatosTV rendszeren van.
 - A bejelentkezési tokenek titkosítás nélkül, a felhasználói mappában vannak.
 - A Browser Home gombot az app ablaka még nem látja. Az Xbox gombot a Windows elveheti az apptól.
 - A Plex kódja benne van a Jellyfin motorban, de ki van kapcsolva. Bekapcsolás: `--features catfyn-core/plex`.
