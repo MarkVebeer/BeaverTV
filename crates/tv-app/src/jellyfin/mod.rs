@@ -1,0 +1,426 @@
+//! The Jellyfin part: sign in to a server, browse it, watch something.
+//!
+//! - `catfyn_core::fin` decides what the buttons do and which screen shows.
+//! - [`server`] talks to the server, on background threads.
+//! - [`watch`] plays, with the shared [`Playback`].
+//! - [`view`] draws.
+//!
+//! This file connects them: it carries out what the screens ask for
+//! ([`FinEffect`]) and hands the answers back ([`Msg`]).
+
+mod server;
+mod settings;
+mod view;
+mod watch;
+
+use crate::playback::{self, Exit, Playback};
+use crate::section::{Flow, Section};
+use catfyn_core::fin::{Fin, FinEffect, HomeData, Screen};
+use catfyn_core::jellyfin::{self as jf, Account, Accounts, Item, Server};
+use catfyn_core::scan::Scan;
+use eframe::egui;
+use settings::Settings;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use tv_input::Action;
+use tv_ui::canvas::Canvas;
+use tv_ui::images::Images;
+use tv_ui::jobs::Jobs;
+use tv_ui::{theme, widgets};
+
+const OSD: &str = include_str!("../../../../assets/catfyn-osd.lua");
+/// How long to look for servers on the network.
+const DISCOVERY: Duration = Duration::from_millis(2500);
+/// Pictures loading at the same time.
+const DOWNLOADS: usize = 6;
+const TOAST: Duration = Duration::from_secs(3);
+
+/// Answers from background threads. `bool`: loaded again after watching, so
+/// the focus stays and an error changes nothing.
+enum Msg {
+    Servers(Vec<Server>),
+    Login(Result<Account, String>),
+    /// With the account it belongs to: the user may have switched since.
+    Home(Account, Result<HomeData, String>, bool),
+    Library(String, Result<Vec<Item>, String>, bool),
+    Seasons(String, Result<Vec<Item>, String>),
+    Episodes(String, Result<Vec<Item>, String>, bool),
+    Item(Option<Item>),
+    Picture(String, Option<String>),
+    /// The server knows where the last video stopped.
+    Watched,
+}
+
+pub struct Jellyfin {
+    fin: Fin,
+    accounts: Accounts,
+    settings: Settings,
+    config: PathBuf,
+    cache: PathBuf,
+    jobs: Jobs<Msg>,
+    playback: Playback,
+    images: Images,
+    /// Address to file; `None` when the server has no such picture.
+    pictures: HashMap<String, Option<String>>,
+    /// Pictures the last frame wanted.
+    wanted: RefCell<Vec<String>>,
+    loading: HashSet<String>,
+    toast: Option<(String, Instant)>,
+}
+
+impl Jellyfin {
+    /// `accent` colours the player's controls.
+    pub fn new(ctx: &egui::Context, accent: theme::Rgb) -> Self {
+        let config = catfyn_core::env::config_dir();
+        let accounts = jf::load_accounts(&config);
+        let (fin, effects) = Fin::open(&accounts);
+        let mut section = Self {
+            fin,
+            accounts,
+            settings: settings::load(&config),
+            config,
+            cache: catfyn_core::env::cache_dir(),
+            jobs: Jobs::new(ctx),
+            playback: Playback::new(ctx, player_config(accent)),
+            images: Images::new(),
+            pictures: HashMap::new(),
+            wanted: RefCell::new(Vec::new()),
+            loading: HashSet::new(),
+            toast: None,
+        };
+        section.carry_out(effects, false);
+        section
+    }
+
+    fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now() + TOAST));
+    }
+
+    fn save_accounts(&mut self) {
+        if let Err(e) = jf::save_accounts(&self.config, &self.accounts) {
+            self.say(format!("Could not save the accounts ({e})"));
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = settings::save(&self.config, &self.settings) {
+            self.say(format!("Could not save the settings ({e})"));
+        }
+    }
+
+    /// Do what the screens ask for. True when they want to leave the section.
+    fn carry_out(&mut self, effects: Vec<FinEffect>, again: bool) -> bool {
+        let mut leave = false;
+        for effect in effects {
+            leave |= effect == FinEffect::Close;
+            self.effect(effect, again);
+        }
+        leave
+    }
+
+    fn effect(&mut self, effect: FinEffect, again: bool) {
+        let device = self.accounts.device_id.clone();
+        match effect {
+            FinEffect::Discover => {
+                self.jobs.spawn(|| Msg::Servers(jf::discover(DISCOVERY)));
+            }
+            FinEffect::Login {
+                server,
+                user,
+                password,
+            } => {
+                self.jobs
+                    .spawn(move || Msg::Login(server::login(&device, &server, &user, &password)));
+            }
+            FinEffect::LoadHome => self.load(move |a| {
+                let home = server::home(&device, &a);
+                Msg::Home(a, home, again)
+            }),
+            FinEffect::LoadLibrary(lib) => self.load(move |a| {
+                let list = server::library(&device, &a, &lib);
+                Msg::Library(lib, list, again)
+            }),
+            FinEffect::LoadSeasons(series) => self.load(move |a| {
+                let list = server::seasons(&device, &a, &series);
+                Msg::Seasons(series, list)
+            }),
+            FinEffect::LoadEpisodes { series, season } => self.load(move |a| {
+                let list = server::episodes(&device, &a, &series, &season);
+                Msg::Episodes(season, list, again)
+            }),
+            FinEffect::LoadItem(id) => {
+                self.load(move |a| Msg::Item(server::item(&device, &a, &id)));
+            }
+            FinEffect::Play { item, from_start } => self.play(*item, from_start),
+            FinEffect::SwitchAccount(i) => {
+                if i < self.accounts.list.len() {
+                    self.accounts.active = i;
+                    self.save_accounts();
+                }
+            }
+            FinEffect::SetIncognito(i, on) => {
+                if let Some(a) = self.accounts.list.get_mut(i) {
+                    a.incognito = on;
+                    self.say(if on {
+                        "Incognito: nothing is marked as watched"
+                    } else {
+                        "Watch progress is saved again"
+                    });
+                    self.save_accounts();
+                }
+            }
+            FinEffect::SignOut(i) => {
+                self.accounts.remove(i);
+                self.save_accounts();
+            }
+            FinEffect::ToggleAutoplay => {
+                self.settings.autoplay = !self.settings.autoplay;
+                self.save_settings();
+            }
+            FinEffect::CountdownStep(step) => {
+                self.settings.countdown =
+                    settings::cycle_countdown(self.settings.countdown, step.into());
+                self.save_settings();
+            }
+            FinEffect::Toast(text) => self.say(text),
+            // Leaving is up to the caller.
+            FinEffect::Close => {}
+            // Plex is off (see `fin::PLEX`), so nothing asks for these.
+            FinEffect::DiscoverPlex
+            | FinEffect::PlexPin
+            | FinEffect::PlexStop
+            | FinEffect::PlexUse { .. }
+            | FinEffect::PlexAddress(_) => {}
+        }
+    }
+
+    /// Ask the active account's server for something.
+    fn load(&self, work: impl FnOnce(Account) -> Msg + Send + 'static) {
+        if let Some(account) = self.accounts.active().cloned() {
+            self.jobs.spawn(move || work(account));
+        }
+    }
+
+    fn play(&mut self, item: Item, from_start: bool) {
+        let Some(account) = self.accounts.active().cloned() else {
+            return;
+        };
+        let watch = watch::Watch {
+            device: self.accounts.device_id.clone(),
+            account,
+            item,
+            from_start,
+            autoplay: self.settings.autoplay,
+            countdown: self.settings.countdown,
+            cache: self.cache.clone(),
+        };
+        self.toast = None;
+        let (messages, ctx) = self.jobs.sender();
+        self.playback.run(move |player| {
+            watch.run(player, move || {
+                let _ = messages.send(Msg::Watched);
+                ctx.request_repaint();
+            })
+        });
+    }
+
+    fn message(&mut self, msg: Msg) {
+        match msg {
+            Msg::Servers(list) => self.fin.on_discovered(list),
+            Msg::Login(result) => {
+                let result = result.map(|account| {
+                    self.accounts.add(account);
+                    self.save_accounts();
+                });
+                let effects = self.fin.on_login(result);
+                self.carry_out(effects, false);
+            }
+            Msg::Home(account, result, again) => {
+                let current = self
+                    .accounts
+                    .active()
+                    .is_some_and(|a| a.server == account.server && a.user_id == account.user_id);
+                match (current, again, result) {
+                    (false, ..) | (true, true, Err(_)) => {}
+                    (true, true, Ok(data)) => self.fin.refresh_home(data),
+                    (true, false, result) => self.fin.on_home(result),
+                }
+            }
+            Msg::Library(id, result, false) => self.fin.on_library(&id, result),
+            Msg::Library(id, Ok(list), true) => self.fin.refresh_library(&id, list),
+            Msg::Seasons(id, result) => {
+                let effects = self.fin.on_seasons(&id, result);
+                self.carry_out(effects, false);
+            }
+            Msg::Episodes(season, result, false) => self.fin.on_episodes(&season, result),
+            Msg::Episodes(season, Ok(list), true) => self.fin.refresh_episodes(&season, list),
+            Msg::Library(_, Err(_), true) | Msg::Episodes(_, Err(_), true) => {}
+            Msg::Item(item) => {
+                if let Some(item) = item {
+                    self.fin.refresh_item(item);
+                }
+            }
+            Msg::Picture(url, path) => {
+                self.loading.remove(&url);
+                self.pictures.insert(url, path);
+            }
+            Msg::Watched => {
+                let effects = self.fin.after_watching();
+                self.carry_out(effects, true);
+            }
+        }
+    }
+
+    /// Download what the last frame wanted, a few at a time.
+    fn fetch_pictures(&mut self) {
+        for url in self.wanted.take() {
+            if self.loading.len() >= DOWNLOADS {
+                break;
+            }
+            if self.pictures.contains_key(&url) || !self.loading.insert(url.clone()) {
+                continue;
+            }
+            let cache = self.cache.clone();
+            self.jobs.spawn(move || {
+                let path = server::fetch_image(&cache, &url);
+                Msg::Picture(url, path)
+            });
+        }
+    }
+
+    /// Something on screen turns while it waits.
+    fn waiting(&self) -> bool {
+        matches!(self.fin.home, Scan::Busy)
+            || matches!(
+                self.fin.screen(),
+                Some(
+                    Screen::Connect {
+                        servers: Scan::Busy,
+                        ..
+                    } | Screen::SignIn { busy: true, .. }
+                        | Screen::Library {
+                            items: Scan::Busy,
+                            ..
+                        }
+                        | Screen::Series {
+                            seasons: Scan::Busy,
+                            ..
+                        }
+                        | Screen::Series {
+                            episodes: Scan::Busy,
+                            ..
+                        }
+                )
+            )
+    }
+}
+
+impl Section for Jellyfin {
+    fn open(&mut self, _ctx: &egui::Context) {
+        // The server may have news, or was not awake when the app started.
+        match (self.fin.screen(), &self.fin.home) {
+            (Some(Screen::Connect { .. }), _) => {
+                self.carry_out(vec![FinEffect::Discover], false);
+            }
+            (_, Scan::Done(_)) => {
+                let effects = self.fin.after_watching();
+                self.carry_out(effects, true);
+            }
+            (_, Scan::Failed(_)) => {
+                self.fin.home = Scan::Busy;
+                self.carry_out(vec![FinEffect::LoadHome], false);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, _ctx: &egui::Context, action: Action) -> Flow {
+        if self.playback.active() {
+            self.playback.key(action);
+            return Flow::Stay;
+        }
+        // Back on the first screen takes it off the stack. It has to be there
+        // when the section opens again.
+        let first = match self.fin.stack.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        };
+        let effects = self.fin.handle(action, &self.accounts);
+        if !self.carry_out(effects, false) {
+            return Flow::Stay;
+        }
+        self.fin.stack.extend(first);
+        Flow::Leave
+    }
+
+    fn update(&mut self, ctx: &egui::Context) -> Flow {
+        for msg in self.jobs.drain() {
+            self.message(msg);
+        }
+        let Some(exit) = self.playback.finished() else {
+            return Flow::Stay;
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        match exit {
+            Exit::Back => Flow::Stay,
+            Exit::Home => Flow::Leave,
+            Exit::Failed(why) => {
+                self.say(why);
+                Flow::Stay
+            }
+        }
+    }
+
+    fn draw(&mut self, c: &Canvas, now: f64) {
+        let pictures = view::FinPics {
+            images: &self.images,
+            cache: &self.pictures,
+            wanted: &self.wanted,
+        };
+        view::draw(c, &self.fin, &self.accounts, &self.settings, &pictures, now);
+        self.fetch_pictures();
+        if self.playback.active() {
+            widgets::toast(c, "Opening player…  Back to cancel", 1.0);
+        } else if let Some((text, until)) = &self.toast {
+            let left = until
+                .saturating_duration_since(Instant::now())
+                .as_secs_f32();
+            if left > 0.0 {
+                widgets::toast(c, text, (left / 0.3).min(1.0));
+            } else {
+                self.toast = None;
+            }
+        }
+        if self.waiting() || self.toast.is_some() || !self.loading.is_empty() {
+            c.ctx.request_repaint();
+        }
+    }
+
+    fn text_mode(&self) -> bool {
+        self.fin.text_mode() && !self.playback.active()
+    }
+
+    fn playing(&self) -> bool {
+        self.playback.active()
+    }
+}
+
+fn player_config((r, g, b): theme::Rgb) -> tv_player::Config {
+    let mut args = vec![
+        "--ytdl=no".to_string(),
+        "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"
+            .into(),
+        format!("--script-opts=catfyn_osd-accent={r:02x}{g:02x}{b:02x}"),
+    ];
+    match playback::script("catfyn-osd.lua", OSD) {
+        Ok(path) => args.push(format!("--script={}", path.display())),
+        // The plain buttons of tv-player still work.
+        Err(e) => eprintln!("tv-kliens: no player controls: {e}"),
+    }
+    tv_player::Config {
+        extra_args: args,
+        ..tv_player::Config::default()
+    }
+}

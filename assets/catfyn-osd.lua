@@ -77,7 +77,7 @@ local buttons = {
     { label = "+10 s",            group = "play", act = function() seek(10) end },
     { label = "Subtitles",        group = "track", act = function() open_menu("sub") end },
     { label = "Audio",            group = "track", act = function() open_menu("audio") end },
-    { label = "Stop",             group = "track", act = function() mp.commandv("quit") end },
+    { label = "Stop",             group = "track", act = function() mp.commandv("script-message", "tv-back") end },
 }
 
 local function visible_buttons()
@@ -844,7 +844,7 @@ local function on_back()
     notify()
     if card then card_result("cancel"); return end
     if menu then menu = nil; render(); return end
-    if shown then hide() else mp.commandv("quit") end
+    if shown then hide() else mp.commandv("script-message", "tv-back") end
 end
 
 for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do
@@ -862,4 +862,10 @@ mp.add_forced_key_binding("MBTN_LEFT_DBL", "catfyn-no-fullscreen", function() en
 mp.observe_property("pause", "native", function(_, paused)
     if paused then show() elseif shown then arm_hide() end
     render()
+end)
+
+-- mpv stays open between videos, so each one starts with a clean screen.
+mp.register_event("start-file", function()
+    card_hide()
+    hide()
 end)

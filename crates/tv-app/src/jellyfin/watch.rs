@@ -1,0 +1,538 @@
+//! Watching something: opens it in mpv, reports the position to the server,
+//! and runs the "Next episode" card. At the credits the card counts down and
+//! the next episode plays in the same window; after three episodes without a
+//! button press it asks "Are you still watching?". The rules are in
+//! `catfyn_core::upnext`, the card is drawn by `assets/catfyn-osd.lua`.
+//! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
+
+use super::server::{self, Stream};
+use crate::playback::{Exit, wait_for};
+use catfyn_core::jellyfin::{self as jf, Account, Item, Kind, Report};
+use catfyn_core::upnext::{self, UpNext};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+use tv_player::{Client, EndReason, Event, Media, PlayOptions, Player, Subtitle};
+
+/// How often the server hears the position.
+const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// How often the card's countdown is looked at.
+const TICK: Duration = Duration::from_millis(250);
+/// The script's name inside mpv, from its file name.
+const OSD: &str = "catfyn_osd";
+/// More subtitle files than this do not fit the list.
+const MAX_SUBS: usize = 12;
+
+pub struct Watch {
+    pub device: String,
+    pub account: Account,
+    pub item: Item,
+    pub from_start: bool,
+    /// Play the next episode by itself, and the seconds its card counts down.
+    pub autoplay: bool,
+    pub countdown: u32,
+    /// Where pictures are kept.
+    pub cache: PathBuf,
+}
+
+/// Why an episode is over.
+enum After {
+    Leave(Exit),
+    Play {
+        item: Box<Item>,
+        from_start: bool,
+        streak: u32,
+    },
+}
+
+impl Watch {
+    /// Runs until the user leaves. `reported` is called once the server knows
+    /// the last position, which can be a little after this returns.
+    pub fn run(self, player: &mut Player, reported: impl FnOnce() + Send + 'static) -> Exit {
+        let reports = Reporter::start(self.device.clone(), self.account.clone(), reported);
+        let (device, account) = (self.device.clone(), self.account.clone());
+        let prefs = match wait_for(player, move || server::play_prefs(&device, &account)) {
+            Ok(prefs) => prefs,
+            Err(exit) => return exit,
+        };
+        let mut item = self.item.clone();
+        let mut from_start = self.from_start;
+        let mut streak = 0;
+        loop {
+            match self.episode(player, &reports, &prefs, &item, from_start, streak) {
+                After::Leave(exit) => return exit,
+                After::Play {
+                    item: next,
+                    from_start: f,
+                    streak: s,
+                } => (item, from_start, streak) = (*next, f, s),
+            }
+        }
+    }
+
+    fn episode(
+        &self,
+        player: &mut Player,
+        reports: &Reporter,
+        prefs: &jf::PlayPrefs,
+        item: &Item,
+        from_start: bool,
+        streak: u32,
+    ) -> After {
+        // An episode before this one is still on screen while this loads.
+        let stream = match self.open(player, prefs, item, from_start) {
+            Ok(stream) => stream,
+            Err(exit) => return After::Leave(exit),
+        };
+        let item = &stream.item;
+        let Ok(client) = player.client().cloned() else {
+            return After::Leave(Exit::Failed("The player stopped".into()));
+        };
+        // Until mpv knows the position, it is where the video was opened. A
+        // zero here would make the server forget where the user was.
+        let opened_at = if from_start { 0.0 } else { item.position };
+        let mut last = player.state().position.unwrap_or(opened_at);
+        reports.send(item, Report::Start, last, false);
+        osd(&client, &["catfyn-episodes", "no", "no"]);
+
+        let mut plan = Plan::look_up(self, item);
+        let mut card: Option<UpNext> = None;
+        let clock = Instant::now();
+        let mut last_report = Instant::now();
+        let leave = |last: f64, exit: Exit| {
+            reports.send(item, Report::Stopped, last, false);
+            After::Leave(exit)
+        };
+        loop {
+            let mut moves = Vec::new();
+            let mut happened = player.wait_event(TICK);
+            while let Some(event) = happened {
+                match event {
+                    Event::Back => return leave(last, Exit::Back),
+                    Event::Home => return leave(last, Exit::Home),
+                    Event::Exited => {
+                        return leave(last, Exit::Failed("The player stopped".into()));
+                    }
+                    Event::Ended {
+                        reason, position, ..
+                    } => {
+                        let exit = match reason {
+                            EndReason::Failed(_) => Exit::Failed("The video stopped".into()),
+                            _ => Exit::Back,
+                        };
+                        return leave(position.unwrap_or(last), exit);
+                    }
+                    Event::Message(args) => {
+                        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                        let jump = match args[..] {
+                            ["catfyn-episode", "prev"] => plan.previous.clone().map(|p| (p, true)),
+                            ["catfyn-episode", "next"] => plan.next.clone().map(|n| (n, false)),
+                            _ => None,
+                        };
+                        if let Some((item_to_play, from_start)) = jump {
+                            reports.send(item, Report::Stopped, last, false);
+                            osd(&client, &["catfyn-card", "hide"]);
+                            return After::Play {
+                                item: item_to_play.into(),
+                                from_start,
+                                streak: 0,
+                            };
+                        }
+                        if let (Some(card), Some(event)) = (&mut card, card_event(&args)) {
+                            moves.extend(card.handle(event));
+                        }
+                    }
+                    Event::Loaded { .. } | Event::Paused(_) => {}
+                }
+                happened = player.poll_event();
+            }
+
+            let state = player.state();
+            last = state.position.unwrap_or(last);
+            if last_report.elapsed() >= REPORT_EVERY {
+                reports.send(item, Report::Progress, last, state.paused);
+                last_report = Instant::now();
+            }
+            if plan.arrived(self, &client) {
+                let yes_no = |e: &Option<Item>| if e.is_some() { "yes" } else { "no" };
+                osd(
+                    &client,
+                    &[
+                        "catfyn-episodes",
+                        yes_no(&plan.previous),
+                        yes_no(&plan.next),
+                    ],
+                );
+                if self.autoplay && plan.next.is_some() {
+                    // Stay on the last frame at the end: the card decides.
+                    let _ = client.set_property("file-local-options/keep-open", "yes");
+                }
+            }
+            if card.is_none()
+                && self.autoplay
+                && plan.next.is_some()
+                && let Some(segments) = &plan.segments
+                && let Some(runtime) = state.duration.filter(|d| *d > 0.0).or(item.runtime)
+            {
+                let credits = upnext::credits_start(segments.as_deref(), Some(runtime));
+                card = Some(UpNext::new(credits, self.countdown, streak));
+            }
+            if let Some(card) = &mut card {
+                let now = clock.elapsed().as_secs_f64();
+                moves.extend(card.handle(upnext::Event::Tick { pos: last, now }));
+            }
+            let at_end = self.autoplay
+                && plan.next.is_some()
+                && client
+                    .get_property("eof-reached")
+                    .is_ok_and(|v| v.as_bool() == Some(true));
+            if at_end {
+                match &mut card {
+                    Some(card) => moves.extend(card.handle(upnext::Event::Ended)),
+                    None => return leave(last, Exit::Back),
+                }
+            }
+
+            for step in moves {
+                let label = plan
+                    .next
+                    .as_ref()
+                    .map(upnext::card_label)
+                    .unwrap_or_default();
+                match step {
+                    upnext::Action::ShowCard { left } => {
+                        let left = left.to_string();
+                        let mut args = vec!["catfyn-card", "next", &label, &left];
+                        let thumb = plan.thumbnail();
+                        args.extend(thumb.iter().map(String::as_str));
+                        osd(&client, &args);
+                    }
+                    upnext::Action::AskStillWatching => {
+                        let mut args = vec!["catfyn-card", "still", &label];
+                        let thumb = plan.thumbnail();
+                        args.extend(thumb.iter().map(String::as_str));
+                        osd(&client, &args);
+                    }
+                    upnext::Action::Count { left } => {
+                        osd(&client, &["catfyn-card", "count", &left.to_string()]);
+                    }
+                    upnext::Action::Hide => osd(&client, &["catfyn-card", "hide"]),
+                    upnext::Action::Quit => return leave(last, Exit::Back),
+                    upnext::Action::PlayNext { .. } => {
+                        let Some(next) = plan.next.clone() else {
+                            continue;
+                        };
+                        // Watched, as at any end.
+                        reports.send(item, Report::Stopped, last, false);
+                        reports.watched(item);
+                        osd(&client, &["catfyn-card", "hide"]);
+                        return After::Play {
+                            item: next.into(),
+                            from_start: false,
+                            streak: card.as_ref().map_or(0, |c| c.streak),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    /// Look the item up and open it. Returns once it plays.
+    fn open(
+        &self,
+        player: &mut Player,
+        prefs: &jf::PlayPrefs,
+        item: &Item,
+        from_start: bool,
+    ) -> Result<Stream, Exit> {
+        let (device, account, wanted) = (self.device.clone(), self.account.clone(), item.clone());
+        let mut stream = wait_for(player, move || server::stream(&device, &account, &wanted))?;
+        stream.subs.truncate(MAX_SUBS);
+        let start = if from_start {
+            0.0
+        } else {
+            stream.item.position
+        };
+        let options = PlayOptions {
+            start: if start > 1.0 { start } else { 0.0 },
+            title: Some(title(&stream.item)),
+            options: options(&self.device, &self.account.token, prefs),
+            subtitles: stream.subs.iter().map(subtitle).collect(),
+        };
+        let failed = |_| Exit::Failed("The player could not open this".into());
+        let id = player
+            .play(Media::Url(&stream.url), &options)
+            .map_err(failed)?;
+        loop {
+            match player.wait_event(Duration::from_secs(1)) {
+                Some(Event::Loaded { id: loaded }) if loaded == id => return Ok(stream),
+                Some(Event::Ended { id: ended, .. }) if ended == id => {
+                    return Err(Exit::Failed("The server could not play this".into()));
+                }
+                Some(Event::Exited) => return Err(Exit::Failed("The player stopped".into())),
+                Some(Event::Back) => return Err(Exit::Back),
+                Some(Event::Home) => return Err(Exit::Home),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// mpv options for one video. The token travels over the pipe to mpv, never
+/// on a command line.
+fn options(device: &str, token: &str, prefs: &jf::PlayPrefs) -> Vec<(String, String)> {
+    let mut v = vec![(
+        "http-header-fields-append".to_string(),
+        format!("Authorization: {}", jf::auth_value(device, Some(token))),
+    )];
+    // Which subtitles inside the video start on follows the user's setting
+    // on the server.
+    v.extend(jf::sub_args(prefs).iter().filter_map(|arg| {
+        let (name, value) = arg.strip_prefix("--")?.split_once('=')?;
+        Some((name.to_string(), value.to_string()))
+    }));
+    v
+}
+
+/// A subtitle file on the server. It starts on when the server chose it for
+/// this user.
+fn subtitle(sub: &jf::ExternalSub) -> Subtitle {
+    Subtitle {
+        url: sub.url.clone(),
+        title: jf::sub_display_name(sub),
+        lang: sub.language.clone(),
+        select: sub.chosen,
+    }
+}
+
+/// "Series · S1 · E3 · Episode name", or the movie's name.
+fn title(item: &Item) -> String {
+    match item.episode_label() {
+        Some(l) if !item.series_name.is_empty() => {
+            format!("{} · {l} · {}", item.series_name, item.name)
+        }
+        _ => item.name.clone(),
+    }
+}
+
+/// Tell the control bar something.
+fn osd(client: &Client, args: &[&str]) {
+    let mut command = vec!["script-message-to".into(), OSD.into()];
+    command.extend(args.iter().map(|a| (*a).into()));
+    let _ = client.send(&command);
+}
+
+/// What the control bar says about the card.
+fn card_event(args: &[&str]) -> Option<upnext::Event> {
+    Some(match args {
+        ["catfyn-input", ..] => upnext::Event::Input,
+        ["catfyn-card-result", "play", ..] => upnext::Event::PlayNow,
+        ["catfyn-card-result", "cancel", ..] => upnext::Event::Cancel,
+        ["catfyn-card-result", "continue", ..] => upnext::Event::Continue,
+        ["catfyn-card-result", "stop", ..] => upnext::Event::Stop,
+        _ => return None,
+    })
+}
+
+// ------------------------------------------------------- what comes after
+
+/// What the server says about the episodes around this one. It arrives while
+/// the video already plays.
+struct Plan {
+    previous: Option<Item>,
+    next: Option<Item>,
+    /// `None` until the server answered.
+    segments: Option<Option<String>>,
+    lookup: Option<Receiver<Neighbours>>,
+    picture: Option<Receiver<Option<Thumbnail>>>,
+    thumbnail: Option<Thumbnail>,
+}
+
+struct Neighbours {
+    previous: Option<Item>,
+    next: Option<Item>,
+    segments: Option<String>,
+}
+
+/// Raw BGRA pixels in a file, for mpv's `overlay-add`.
+struct Thumbnail {
+    path: String,
+    width: u32,
+    height: u32,
+}
+
+impl Plan {
+    fn look_up(watch: &Watch, item: &Item) -> Self {
+        let mut plan = Self {
+            previous: None,
+            next: None,
+            segments: None,
+            lookup: None,
+            picture: None,
+            thumbnail: None,
+        };
+        if item.kind() != Kind::Episode || item.series_id.is_empty() {
+            return plan;
+        }
+        let (device, account, item) = (watch.device.clone(), watch.account.clone(), item.clone());
+        plan.lookup = Some(background(move || {
+            // The order of the series, not the server's "Next up", which can
+            // jump back to an older unwatched one.
+            let list =
+                server::series_episodes(&device, &account, &item.series_id).unwrap_or_default();
+            Neighbours {
+                previous: upnext::prev_in_order(&list, &item.id),
+                next: upnext::next_in_order(&list, &item.id),
+                segments: server::segments(&device, &account, &item.id),
+            }
+        }));
+        plan
+    }
+
+    /// True once, when the answer is in.
+    fn arrived(&mut self, watch: &Watch, client: &Client) -> bool {
+        let Some(found) = self.lookup.as_ref().and_then(|l| l.try_recv().ok()) else {
+            return false;
+        };
+        self.lookup = None;
+        self.previous = found.previous;
+        self.next = found.next;
+        self.segments = Some(found.segments);
+        if let Some(next) = self.next.clone() {
+            let width = client
+                .get_property("osd-width")
+                .ok()
+                .and_then(|w| w.as_f64())
+                .filter(|w| *w > 0.0)
+                .unwrap_or(1920.0);
+            let cache = watch.cache.clone();
+            self.picture = Some(background(move || thumbnail(&cache, &next, width)));
+        }
+        true
+    }
+
+    /// The picture's arguments for the card, if it is ready.
+    fn thumbnail(&mut self) -> Vec<String> {
+        if let Some(ready) = self.picture.as_ref().and_then(|p| p.try_recv().ok()) {
+            self.thumbnail = ready;
+        }
+        self.thumbnail.as_ref().map_or_else(Vec::new, |t| {
+            vec![t.path.clone(), t.width.to_string(), t.height.to_string()]
+        })
+    }
+}
+
+fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (send, result) = channel();
+    std::thread::spawn(move || {
+        let _ = send.send(work());
+    });
+    result
+}
+
+/// The next episode's picture at the player's real resolution. The card is
+/// laid out on a 1920x1080 canvas.
+fn thumbnail(cache: &Path, next: &Item, osd_width: f64) -> Option<Thumbnail> {
+    let scale = (osd_width / 1920.0).clamp(0.5, 4.0);
+    let (width, height) = ((256.0 * scale) as u32, (144.0 * scale) as u32);
+    let png = server::fetch_image(cache, &jf::still_url(next))?;
+    let mut pixels = tv_ui::images::decode_png(&png)?
+        .resize_to_fill(width, height, image::imageops::FilterType::Triangle)
+        .to_rgba8()
+        .into_raw();
+    for p in pixels.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+    let path = cache.join("next-episode.bgra");
+    std::fs::write(&path, pixels).ok()?;
+    Some(Thumbnail {
+        path: path.to_string_lossy().into_owned(),
+        width,
+        height,
+    })
+}
+
+// ----------------------------------------------------------------- reports
+
+enum Note {
+    Position(String, Report, f64, bool),
+    Watched(String),
+}
+
+/// Sends positions to the server in order, away from the player: a slow
+/// server must not hold up the buttons.
+struct Reporter {
+    /// `None` for an incognito account: nothing is reported.
+    notes: Option<Sender<Note>>,
+}
+
+impl Reporter {
+    fn start(device: String, account: Account, done: impl FnOnce() + Send + 'static) -> Self {
+        if account.incognito {
+            return Self { notes: None };
+        }
+        let (notes, queue) = channel();
+        std::thread::spawn(move || {
+            while let Ok(note) = queue.recv() {
+                match note {
+                    Note::Position(item, kind, pos, paused) => {
+                        server::report(&device, &account, &item, kind, pos, paused);
+                    }
+                    Note::Watched(item) => server::mark_watched(&device, &account, &item),
+                }
+            }
+            done();
+        });
+        Self { notes: Some(notes) }
+    }
+
+    fn send(&self, item: &Item, kind: Report, pos: f64, paused: bool) {
+        self.note(Note::Position(item.id.clone(), kind, pos, paused));
+    }
+
+    fn watched(&self, item: &Item) {
+        self.note(Note::Watched(item.id.clone()));
+    }
+
+    fn note(&self, note: Note) {
+        if let Some(notes) = &self.notes {
+            let _ = notes.send(note);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_hold_the_sign_in_and_languages() {
+        let prefs = jf::PlayPrefs {
+            sub_mode: jf::SubMode::Always,
+            sub_lang: "hun".into(),
+            audio_lang: "eng".into(),
+        };
+        let v = options("dev", "secret", &prefs);
+        let get = |name: &str| {
+            v.iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert!(
+            get("http-header-fields-append")
+                .unwrap()
+                .ends_with("Token=\"secret\"")
+        );
+        assert_eq!((get("slang"), get("alang")), (Some("hun"), Some("eng")));
+    }
+
+    #[test]
+    fn card_buttons_are_understood() {
+        assert_eq!(
+            card_event(&["catfyn-card-result", "play"]),
+            Some(upnext::Event::PlayNow)
+        );
+        assert_eq!(card_event(&["catfyn-input"]), Some(upnext::Event::Input));
+        assert_eq!(card_event(&["something-else"]), None);
+    }
+}

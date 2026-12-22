@@ -118,6 +118,8 @@ pub enum FinEffect {
         series: String,
         season: String,
     },
+    /// Load one item again, for the page that shows it.
+    LoadItem(String),
     Play {
         item: Box<Item>,
         from_start: bool,
@@ -1177,6 +1179,102 @@ impl Fin {
         }
     }
 
+    /// What to load again after watching something, so that every open
+    /// screen shows the new positions. Hand the answers to the `refresh_*`
+    /// methods: they leave the focus where it is.
+    pub fn after_watching(&self) -> Vec<FinEffect> {
+        let mut v = vec![FinEffect::LoadHome];
+        v.extend(self.stack.iter().filter_map(|s| {
+            match s {
+                Screen::Library { lib, .. } => Some(FinEffect::LoadLibrary(lib.id.clone())),
+                Screen::Series {
+                    series,
+                    seasons,
+                    season,
+                    ..
+                } => seasons
+                    .items()
+                    .get(*season)
+                    .map(|s| FinEffect::LoadEpisodes {
+                        series: series.id.clone(),
+                        season: s.id.clone(),
+                    }),
+                Screen::Details { item, .. } => Some(FinEffect::LoadItem(item.id.clone())),
+                _ => None,
+            }
+        }));
+        v
+    }
+
+    /// New rows for the first screen. The focus stays on the same title when
+    /// it is still in its row.
+    pub fn refresh_home(&mut self, data: HomeData) {
+        let title = self.rows().get(self.row).map(|r| r.title.clone());
+        let item = self
+            .rows()
+            .get(self.row)
+            .and_then(|r| r.items.get(self.col(self.row)))
+            .map(|i| i.id.clone());
+        let header = self.header;
+        self.on_home(Ok(data));
+        self.header |= header;
+        let rows = self.rows();
+        if let Some(row) = rows.iter().position(|r| Some(&r.title) == title.as_ref()) {
+            self.row = row;
+            if let Some(col) = rows[row]
+                .items
+                .iter()
+                .position(|i| Some(&i.id) == item.as_ref())
+            {
+                self.set_col(row, col);
+            }
+            let last = rows[row].items.len().saturating_sub(1);
+            self.set_col(row, self.col(row).min(last));
+        }
+    }
+
+    pub fn refresh_library(&mut self, id: &str, list: Vec<Item>) {
+        for s in &mut self.stack {
+            if let Screen::Library { lib, items, index } = s
+                && lib.id == id
+            {
+                *index = (*index).min(list.len().saturating_sub(1));
+                *items = Scan::Done(list.clone());
+            }
+        }
+    }
+
+    pub fn refresh_episodes(&mut self, season_id: &str, list: Vec<Item>) {
+        for s in &mut self.stack {
+            if let Screen::Series {
+                seasons,
+                season,
+                episodes,
+                index,
+                ..
+            } = s
+                && seasons
+                    .items()
+                    .get(*season)
+                    .is_some_and(|x| x.id == season_id)
+            {
+                *index = (*index).min(list.len().saturating_sub(1));
+                *episodes = Scan::Done(list.clone());
+            }
+        }
+    }
+
+    pub fn refresh_item(&mut self, fresh: Item) {
+        for s in &mut self.stack {
+            if let Screen::Details { item, index } = s
+                && item.id == fresh.id
+            {
+                *index = (*index).min(detail_actions(&fresh).len().saturating_sub(1));
+                *item = fresh.clone();
+            }
+        }
+    }
+
     pub fn on_library(&mut self, id: &str, result: Result<Vec<Item>, String>) {
         for s in &mut self.stack {
             if let Screen::Library { lib, items, .. } = s
@@ -1722,5 +1820,39 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Movies");
         assert!(HomeData::default().home_rows().is_empty());
+    }
+
+    #[test]
+    fn a_refresh_after_watching_keeps_the_focus() {
+        let item = |id: &str| Item {
+            id: id.into(),
+            name: id.into(),
+            kind_raw: "Movie".into(),
+            ..Item::default()
+        };
+        let data = |resume: &[&str], next: &[&str]| HomeData {
+            resume: resume.iter().map(|i| item(i)).collect(),
+            next_up: next.iter().map(|i| item(i)).collect(),
+            ..HomeData::default()
+        };
+        let accounts = Accounts::default();
+        let (mut f, _) = Fin::open(&accounts);
+        f.stack = vec![Screen::Browse];
+        f.on_home(Result::Ok(data(&["a", "b", "c"], &["x", "y"])));
+        f.handle(Action::Right, &accounts);
+        f.handle(Action::Right, &accounts);
+        assert_eq!(f.focused_item().unwrap().id, "c");
+        // The one just watched moves to the front, the focus goes with it.
+        f.refresh_home(data(&["c", "a", "b"], &["x", "y"]));
+        assert_eq!(f.focused_item().unwrap().id, "c");
+        // Watched to the end: its neighbour gets the focus.
+        f.refresh_home(data(&["a", "b"], &["x", "y"]));
+        assert!(f.focused_item().is_some());
+        // The row above is gone: still on the same title.
+        f.handle(Action::Down, &accounts);
+        f.handle(Action::Right, &accounts);
+        assert_eq!(f.focused_item().unwrap().id, "y");
+        f.refresh_home(data(&[], &["x", "y"]));
+        assert_eq!(f.focused_item().unwrap().id, "y");
     }
 }

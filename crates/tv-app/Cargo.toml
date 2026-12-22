@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 cattube-core = { path = "../cattube-core" }
+catfyn-core = { path = "../catfyn-core" }
 tv-input = { path = "../tv-input" }
 tv-ui = { path = "../tv-ui" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

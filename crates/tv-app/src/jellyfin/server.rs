@@ -1,0 +1,203 @@
+//! Requests to the Jellyfin server. They block, so they run on background
+//! threads. The API itself (addresses, bodies, answers) is in
+//! `catfyn_core::jellyfin`; this file runs `curl` and collects the results.
+//! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
+
+use catfyn_core::fin::HomeData;
+use catfyn_core::jellyfin::{self as jf, Account, Item, Report, Server};
+use catfyn_core::process::{Cmd, Runner, SystemRunner};
+use std::path::Path;
+
+/// Rows on the home page hold this many titles.
+const ROW_ITEMS: usize = 16;
+/// "Latest in …" rows, one per library.
+const LATEST_ROWS: usize = 5;
+
+fn run(cmd: &Cmd) -> Result<String, String> {
+    match SystemRunner.run(cmd) {
+        Ok(o) if o.success() => Ok(o.stdout),
+        Ok(o) => Err(jf::friendly_error(&format!("{} {}", o.stderr, o.stdout))),
+        Err(e) => Err(jf::friendly_error(&e.to_string())),
+    }
+}
+
+/// GET (or POST `body`) with the account's token.
+fn call(device: &str, a: &Account, url: &str, body: Option<&str>) -> Result<String, String> {
+    let headers = jf::header_file(device, Some(&a.token))
+        .map_err(|e| format!("Could not prepare the request ({e})"))?;
+    run(&jf::request_cmd(url, headers.path(), body)).map_err(|e| {
+        if e == jf::friendly_error("401") {
+            // Here it is the saved sign-in, not something just typed.
+            "This sign-in has expired. Add the account again in the settings".into()
+        } else {
+            e
+        }
+    })
+}
+
+/// Items of a list request, marked with the server they came from.
+fn items(device: &str, a: &Account, url: &str) -> Result<Vec<Item>, String> {
+    let body = call(device, a, url, None)?;
+    let mut list = jf::parse_items(&body).map_err(|e| e.to_string())?;
+    for item in &mut list {
+        item.server = a.server.clone();
+    }
+    Ok(list)
+}
+
+pub fn login(device: &str, server: &Server, user: &str, password: &str) -> Result<Account, String> {
+    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
+    // The password goes through a private file: a command line is visible to
+    // other programs, and curl on Windows garbles accents in one.
+    let body =
+        jf::write_headers("login", &jf::login_body(user, password)).map_err(|e| e.to_string())?;
+    let reply = run(&jf::request_cmd(
+        &jf::login_url(&server.address),
+        headers.path(),
+        Some(&format!("@{}", body.path().display())),
+    ))?;
+    let (user_id, user_name, token) =
+        jf::parse_login(&reply).ok_or("The server did not accept that")?;
+    Ok(Account {
+        server: server.address.clone(),
+        server_name: server.name.clone(),
+        user_id,
+        user_name,
+        token,
+        ..Account::default()
+    })
+}
+
+// ------------------------------------------------------------------ browse
+
+/// Everything the first screen shows. A failing optional row is left empty;
+/// only an unreachable server is an error.
+pub fn home(device: &str, a: &Account) -> Result<HomeData, String> {
+    let libraries = jf::video_libraries(items(device, a, &jf::views_url(a))?);
+    let row = |url: String| move || items(device, a, &url).unwrap_or_default();
+    std::thread::scope(|s| {
+        let resume = s.spawn(row(jf::resume_url(a, ROW_ITEMS)));
+        let next_up = s.spawn(row(jf::next_up_url(a, ROW_ITEMS)));
+        let latest: Vec<_> = libraries
+            .iter()
+            .take(LATEST_ROWS)
+            .map(|l| {
+                let list = s.spawn(row(jf::latest_url(a, &l.id, ROW_ITEMS)));
+                (l.name.clone(), list)
+            })
+            .collect();
+        Ok(HomeData {
+            resume: resume.join().unwrap_or_default(),
+            next_up: next_up.join().unwrap_or_default(),
+            latest: latest
+                .into_iter()
+                .map(|(name, list)| (name, list.join().unwrap_or_default()))
+                .collect(),
+            libraries: libraries.clone(),
+        })
+    })
+}
+
+pub fn library(device: &str, a: &Account, lib: &str) -> Result<Vec<Item>, String> {
+    items(device, a, &jf::library_url(a, lib))
+}
+
+pub fn seasons(device: &str, a: &Account, series: &str) -> Result<Vec<Item>, String> {
+    items(device, a, &jf::seasons_url(a, series))
+}
+
+pub fn episodes(
+    device: &str,
+    a: &Account,
+    series: &str,
+    season: &str,
+) -> Result<Vec<Item>, String> {
+    items(device, a, &jf::episodes_url(a, series, season))
+}
+
+/// One item with the user's own data (position, watched).
+pub fn item(device: &str, a: &Account, id: &str) -> Option<Item> {
+    let body = call(device, a, &jf::item_url(a, id), None).ok()?;
+    let mut item = jf::parse_single_item(&body)?;
+    item.server = a.server.clone();
+    Some(item)
+}
+
+/// Download a picture into the cache; returns the PNG's path. Pictures need
+/// no sign-in.
+pub fn fetch_image(cache: &Path, url: &str) -> Option<String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = jf::image_cache_path(cache, url);
+    if !path.is_file() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));
+        let loaded = jf::image_cmd(url, &tmp).is_ok_and(|c| run(&c).is_ok())
+            && std::fs::rename(&tmp, &path).is_ok();
+        if !loaded {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+// ---------------------------------------------------------------- playback
+
+/// What the player needs to open an item.
+pub struct Stream {
+    /// The item as the server knows it now, with the latest position.
+    pub item: Item,
+    pub url: String,
+    pub subs: Vec<jf::ExternalSub>,
+}
+
+/// Look an item up for playing. Without an answer it still plays, from what
+/// the list said.
+pub fn stream(device: &str, a: &Account, item: &Item) -> Stream {
+    std::thread::scope(|s| {
+        let fresh = s.spawn(|| self::item(device, a, &item.id));
+        // Subtitle files the server keeps next to the video. The tracks
+        // inside the video need nothing.
+        let subs = call(
+            device,
+            a,
+            &jf::playback_info_url(a, &item.id),
+            Some(&jf::playback_info_body(a)),
+        )
+        .map(|body| jf::parse_external_subs(a, &body))
+        .unwrap_or_default();
+        Stream {
+            item: fresh.join().ok().flatten().unwrap_or_else(|| item.clone()),
+            url: jf::stream_url(a, &item.id),
+            subs,
+        }
+    })
+}
+
+/// The user's language and subtitle settings on the server.
+pub fn play_prefs(device: &str, a: &Account) -> jf::PlayPrefs {
+    call(device, a, &jf::user_url(a), None)
+        .map(|body| jf::parse_play_prefs(&body))
+        .unwrap_or_default()
+}
+
+/// Every episode of a series, in order.
+pub fn series_episodes(device: &str, a: &Account, series: &str) -> Result<Vec<Item>, String> {
+    items(device, a, &jf::series_episodes_url(a, series))
+}
+
+/// The server's markers in a video, for example where the credits start.
+pub fn segments(device: &str, a: &Account, item: &str) -> Option<String> {
+    call(device, a, &jf::segments_url(a, item), None).ok()
+}
+
+pub fn report(device: &str, a: &Account, item: &str, kind: Report, pos: f64, paused: bool) {
+    let (url, body) = jf::report(a, kind, item, pos, paused);
+    let _ = call(device, a, &url, Some(&body));
+}
+
+pub fn mark_watched(device: &str, a: &Account, item: &str) {
+    let _ = call(device, a, &jf::played_url(a, item), Some("{}"));
+}

@@ -7,10 +7,9 @@
 
 mod browse;
 mod home;
+mod jellyfin;
 mod keys;
 mod pad;
-// Used by the YouTube and Jellyfin sections, which are on their way.
-#[allow(dead_code)]
 mod playback;
 mod sample;
 mod section;
@@ -18,6 +17,7 @@ mod shell;
 mod youtube;
 
 use eframe::egui;
+use jellyfin::Jellyfin;
 use sample::Sample;
 use shell::{App, Shell};
 use std::sync::mpsc::{Receiver, channel};
@@ -35,6 +35,7 @@ const RENDERER: &str = "TV_KLIENS_RENDERER";
 /// The home screen's tiles, from left to right.
 fn apps(ctx: &egui::Context) -> Vec<App> {
     const RED: theme::Rgb = (239, 68, 68);
+    const VIOLET: theme::Rgb = (124, 92, 255);
     vec![
         App {
             name: "YouTube",
@@ -47,12 +48,8 @@ fn apps(ctx: &egui::Context) -> Vec<App> {
             name: "Jellyfin",
             subtitle: "Movies and shows",
             icon: "media",
-            tint: (124, 92, 255),
-            section: Box::new(Sample::new(
-                "Jellyfin",
-                "media",
-                &[("Continue Watching", 4), ("Next Up", 7), ("Movies", 14)],
-            )),
+            tint: VIOLET,
+            section: Box::new(Jellyfin::new(ctx, VIOLET)),
         },
         App {
             name: "Moonlight",

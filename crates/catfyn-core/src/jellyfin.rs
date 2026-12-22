@@ -719,6 +719,8 @@ pub struct ExternalSub {
     pub url: String,
     pub title: String,
     pub language: String,
+    /// The server picked this one for the user, by their subtitle settings.
+    pub chosen: bool,
 }
 
 /// External subtitle tracks of the first media source: Jellyfin delivers
@@ -736,6 +738,7 @@ pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
         let Some(streams) = src.get("MediaStreams").and_then(|m| m.as_arr()) else {
             continue;
         };
+        let chosen = src.get("DefaultSubtitleStreamIndex").and_then(Json::as_f64);
         for st in streams {
             let is_sub = st.get("Type").and_then(|t| t.as_str()) == Some("Subtitle");
             let external = st
@@ -750,6 +753,7 @@ pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
                 continue;
             }
             v.push(ExternalSub {
+                chosen: chosen.is_some() && st.get("Index").and_then(Json::as_f64) == chosen,
                 url: format!("{}{path}", a.server),
                 title: st
                     .get("DisplayTitle")
@@ -1724,12 +1728,14 @@ mod tests {
             ]
         );
         let s = ExternalSub {
+            chosen: false,
             url: String::new(),
             title: "Eng,lish; forced=1".into(),
             language: "eng".into(),
         };
         assert_eq!(sub_display_name(&s), "English forced1");
         let s = ExternalSub {
+            chosen: false,
             url: String::new(),
             title: "  ".into(),
             language: "spa".into(),
@@ -1795,5 +1801,22 @@ mod artwork_tests {
         item.thumb = "/thumb".into();
         assert!(wide_url(&item).contains("width=3840&height=2160"));
         assert!(poster_url(&item).contains("width=2160&height=3240"));
+    }
+
+    #[test]
+    fn the_servers_own_subtitle_choice_is_marked() {
+        let a = Account {
+            server: "http://tv:8096".into(),
+            ..Account::default()
+        };
+        let subs = parse_external_subs(
+            &a,
+            r#"{"MediaSources":[{"DefaultSubtitleStreamIndex":3,"MediaStreams":[
+                {"Type":"Audio","Index":1},
+                {"Type":"Subtitle","Index":2,"DeliveryMethod":"External","DeliveryUrl":"/a.srt"},
+                {"Type":"Subtitle","Index":3,"DeliveryMethod":"External","DeliveryUrl":"/b.srt"}]}]}"#,
+        );
+        let chosen: Vec<bool> = subs.iter().map(|s| s.chosen).collect();
+        assert_eq!(chosen, [false, true]);
     }
 }

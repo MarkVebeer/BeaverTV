@@ -2,14 +2,14 @@
 
 Teljes képernyős Windows app, amitől a PC TV boxként működik. Három része van: YouTube, Jellyfin és Moonlight. Távirányítóval vagy kontrollerrel kezeled, egér nem kell hozzá. Rustban készül.
 
-**Állapot: fejlesztés alatt.** A kezdőlap, az irányítás és a YouTube megy. A Jellyfin és a Moonlight még próbaadatokat mutat.
+**Állapot: fejlesztés alatt.** A kezdőlap, az irányítás, a YouTube és a Jellyfin megy. A Moonlight még próbaadatokat mutat.
 
 | Rész | Hol tart |
 |---|---|
 | Kezdőlap és irányítás | Kész |
 | mpv lejátszó | Kész |
 | YouTube | Bekötve: belépés, listák, keresés, lejátszás, SponsorBlock |
-| Jellyfin | A motor lefordul, még nincs bekötve az appba |
+| Jellyfin | Bekötve: belépés, könyvtárak, lejátszás, folytatás, következő rész |
 | Moonlight | Külön próbaprogram, valódi streammel még nincs kipróbálva |
 | Telepítő | Még nincs |
 
@@ -49,6 +49,16 @@ Kijelentkezés: Settings, Accounts, majd tartsd nyomva az OK gombot a fiókodon.
 
 Az első indítás letölti a yt-dlp és a Deno programot ide: `%LOCALAPPDATA%\cattube\data`. A videókhoz mindkettő kell. A yt-dlp naponta frissíti magát.
 
+## Jellyfin
+
+1. Nyisd meg a Jellyfin csempét. Az app megkeresi a szervert a hálózaton. Ha nem találja, válaszd az Add a server gombot, és írd be a címét, például `192.168.1.10:8096`.
+2. Írd be a felhasználónevet és a jelszót. A jelszót az app nem tárolja, csak a szervertől kapott tokent.
+3. Az app legközelebb magától belép.
+
+Az app elküldi a szervernek, hol tartasz, így más eszközön is folytathatod a videót. A stáblistánál felajánlja a következő részt. Ezt a Settings alatt állíthatod.
+
+A fiókok helye: `%APPDATA%\catfyn`.
+
 ## Hogyan épül fel
 
 ```
@@ -66,7 +76,7 @@ tv-kliens/
     └── moonlight-home/ önálló próba: Moonlight indítása és a Home gomb
 ```
 
-- Minden rész a `tv-app` egy modulja, és a `section.rs` `Section` felületén kapcsolódik a kezdőlaphoz. A YouTube kódja a `tv-app/src/youtube` mappában van.
+- Minden rész a `tv-app` egy modulja, és a `section.rs` `Section` felületén kapcsolódik a kezdőlaphoz. A YouTube kódja a `tv-app/src/youtube`, a Jellyfiné a `tv-app/src/jellyfin` mappában van.
 - Minden résznek saját mpv folyamata van. Ezt a `tv-app/src/playback.rs` intézi.
 - A két motor a `tv-platform` crate-en keresztül éri el a Windowst.
 - Az mpv-t csak a `tv-player` vezérli. A motorok az mpv indítási kapcsolóit állítják össze.
@@ -98,7 +108,8 @@ cargo test -p tv-app live -- --ignored
 ### Ismert hiányok
 
 - A YouTube telefonos párosítása (Link with TV code) még nincs bekötve.
-- A `catfyn-osd.lua` a `catostv-ctl` programot hívja, ami csak a CatosTV rendszeren van.
+- A képernyő-billentyűzeten nincsenek magyar ékezetes betűk. Igazi billentyűzettel beírhatók.
+- A `catfyn-osd.lua` hangerőpanelje a CatosTV rendszeré, az appban nem jelenik meg.
 - A bejelentkezési tokenek titkosítás nélkül, a felhasználói mappában vannak.
 - Az Xbox gombot a Windows elveheti az apptól.
 - A Plex kódja benne van a Jellyfin motorban, de ki van kapcsolva. Bekapcsolás: `--features catfyn-core/plex`.
