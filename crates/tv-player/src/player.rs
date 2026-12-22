@@ -461,6 +461,9 @@ fn arguments(config: &Config, address: &str) -> Vec<String> {
         "--no-terminal",
         "--save-position-on-quit=no",
         "--resume-playback=no",
+        // The graphics card decodes what it can. mpv leaves this off, and a
+        // processor alone rarely keeps up with 4K.
+        "--hwdec=auto-safe",
         // Only our keys. The on-screen controller needs a mouse.
         "--input-default-bindings=no",
         "--osc=no",

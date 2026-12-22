@@ -1550,6 +1550,13 @@ mp.register_event("playback-restart", function() checkpoint(true, false) end)
 mp.observe_property("paused-for-cache", "bool", function(_, waiting)
     if waiting then loading(true) elseif mp.get_property("time-pos") then loading(false) end
 end)
+-- A jump that takes a while shows the spinner too, a quick one does not.
+-- "playback-restart" above takes it away.
+local slow_seek = mp.add_timeout(0.6, function() loading(true) end, true)
+mp.observe_property("seeking", "bool", function(_, seeking)
+    slow_seek:kill()
+    if seeking then slow_seek:resume() end
+end)
 -- Pictures follow the screen when its size changes (fullscreen, a new mode).
 mp.observe_property("osd-dimensions", "native", function()
     if card then render() end

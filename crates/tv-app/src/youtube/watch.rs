@@ -24,6 +24,11 @@ use tv_player::{EndReason, Event, Media, Player};
 /// How long playback may wait for data with nothing arriving before the
 /// video is loaded again from the same place.
 const STALL: Duration = Duration::from_secs(30);
+/// How long a jump may take. mpv does not count a jump that hangs as waiting
+/// for data, so `STALL` never sees it.
+const SEEK_STALL: Duration = Duration::from_secs(8);
+/// How often one jump is tried again with a fresh video address.
+const SEEK_RELOADS: u32 = 2;
 /// How long finding and opening a video may take.
 const OPEN: Duration = Duration::from_secs(60);
 /// The Up next countdown.
@@ -274,6 +279,52 @@ fn picked_video(m: &Messages) -> Option<Tile> {
     })
 }
 
+/// Watches for jumps that never arrive.
+#[derive(Default)]
+struct SeekWatch {
+    /// Jumping since, to this place.
+    since: Option<(Instant, f64)>,
+    /// Reloads since playback last ran.
+    reloads: u32,
+}
+
+#[derive(Debug, PartialEq)]
+enum Jump {
+    Fine,
+    /// Load the video again at the place jumped to.
+    Reload,
+    GiveUp,
+}
+
+impl SeekWatch {
+    /// One look at the player; `target` is where the jump goes.
+    fn look(&mut self, seeking: bool, target: f64, now: Instant) -> Jump {
+        if !seeking {
+            *self = Self::default();
+            return Jump::Fine;
+        }
+        match self.since {
+            // Another press moves the target: the wait starts again.
+            Some((since, to)) if (to - target).abs() < 0.01 => {
+                if now.duration_since(since) < SEEK_STALL {
+                    return Jump::Fine;
+                }
+                self.since = None;
+                self.reloads += 1;
+                if self.reloads > SEEK_RELOADS {
+                    Jump::GiveUp
+                } else {
+                    Jump::Reload
+                }
+            }
+            _ => {
+                self.since = Some((now, target));
+                Jump::Fine
+            }
+        }
+    }
+}
+
 fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, String> {
     let mpv = Mpv(player.client().map_err(|e| e.to_string())?.clone());
     prepare(&mpv, s);
@@ -328,6 +379,7 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
         let mut reloaded_at: Option<f64> = None;
         // Waiting for data since, at (position, cached up to).
         let mut stall: Option<(Instant, (f64, f64))> = None;
+        let mut seeks = SeekWatch::default();
         let mut interruption_shown = false;
         let mut card_until: Option<Instant> = None;
 
@@ -444,6 +496,24 @@ fn follow(player: &mut Player, s: &Session, ended: &mut Ended) -> Result<Exit, S
                 .filter(|r| (1..=20).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
             {
                 extras::send_related(&mpv, s, &cur.id, request, &related);
+            }
+
+            // ---- jumps that hang
+            if playing && !live {
+                let seeking = mpv.flag("seeking") == Some(true);
+                match seeks.look(seeking, place.0, Instant::now()) {
+                    Jump::Fine => {}
+                    Jump::Reload => {
+                        stall = None;
+                        interruption_shown = false;
+                        id = load(player, &cur, place.0)?;
+                        continue;
+                    }
+                    Jump::GiveUp => {
+                        ended.positions.push((cur.id.clone(), place.0, place.1));
+                        return Err("Could not jump there. Your place is saved.".into());
+                    }
+                }
             }
 
             // ---- cut-out and stalled streams
@@ -585,6 +655,27 @@ mod tests {
         assert_eq!(m.want("cattube-quality"), Some("1080"));
         assert_eq!(m.want("cattube-input"), None);
         assert_eq!(m.want("cattube-chat"), None);
+    }
+
+    #[test]
+    fn a_hanging_jump_is_reloaded_then_given_up() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut w = SeekWatch::default();
+        assert_eq!(w.look(true, 300.0, at(0)), Jump::Fine);
+        // Pressing on moves the target and restarts the wait.
+        assert_eq!(w.look(true, 310.0, at(7)), Jump::Fine);
+        assert_eq!(w.look(true, 310.0, at(14)), Jump::Fine);
+        assert_eq!(w.look(true, 310.0, at(15)), Jump::Reload);
+        // The reloaded video hangs at the same place.
+        assert_eq!(w.look(true, 310.0, at(20)), Jump::Fine);
+        assert_eq!(w.look(true, 310.0, at(28)), Jump::Reload);
+        assert_eq!(w.look(true, 310.0, at(30)), Jump::Fine);
+        assert_eq!(w.look(true, 310.0, at(38)), Jump::GiveUp);
+        // Once it plays, the next jump has all its tries again.
+        assert_eq!(w.look(false, 311.0, at(40)), Jump::Fine);
+        assert_eq!(w.look(true, 900.0, at(41)), Jump::Fine);
+        assert_eq!(w.look(true, 900.0, at(49)), Jump::Reload);
     }
 
     #[test]
