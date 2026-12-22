@@ -28,7 +28,7 @@ use crate::section::{Flow, Section as AppSection};
 use cattube_core::account::{self, Accounts};
 use cattube_core::player::{self, Codec, RESOLUTIONS, SPEEDS};
 use cattube_core::scan::Scan;
-use cattube_core::tube::{Ctx, Effect, Screen, Section, SettingRow, Tube};
+use cattube_core::tube::{Ctx, Effect, Screen, SettingRow, Tube};
 use cattube_core::youtube::{self as ytc, Details, Page, Tile};
 use eframe::egui;
 use std::cell::RefCell;
@@ -901,6 +901,7 @@ fn save_positions(data: &std::path::Path, ended: &[(String, f64, Option<f64>)]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cattube_core::tube::Section;
 
     #[test]
     fn search_replies_follow_the_current_query_and_request() {
