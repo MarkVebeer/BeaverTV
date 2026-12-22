@@ -17,13 +17,14 @@ mod shell;
 mod youtube;
 
 use eframe::egui;
+use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use jellyfin::Jellyfin;
 use sample::Sample;
 use shell::{App, Shell};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use tv_input::{InputEvent, InputMapper, RawKey, Source};
-use tv_platform::home_key;
+use tv_platform::{home_key, media_keys};
 use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
 use youtube::YouTube;
@@ -72,6 +73,12 @@ struct Window {
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
+        if let Ok(handle) = cc.window_handle()
+            && let RawWindowHandle::Win32(window) = handle.as_raw()
+        {
+            playback::set_window(window.hwnd.get());
+            media_keys::watch(window.hwnd.get(), playback::media_key);
+        }
         let (tx, outside) = channel();
         pad::listen(cc.egui_ctx.clone(), tx.clone());
         let ctx = cc.egui_ctx.clone();
@@ -94,7 +101,7 @@ impl Window {
     fn input(&mut self, ctx: &egui::Context, now: f64) {
         let mut events = keys::collect(ctx);
         events.extend(self.outside.try_iter());
-        let active = ctx.input(|i| i.focused) || self.shell.playing();
+        let active = ctx.input(|i| i.focused);
         home_key::set_wanted(active);
         if !active {
             // Another program is in front, for example a game in Moonlight.

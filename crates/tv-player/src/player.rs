@@ -19,7 +19,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// prefix is newer than mpv 0.37.)
 const TOGGLE_PAUSE: &str = "ignore; cycle pause";
 
-/// Keys while the video window has the focus. Back and Home only report to
+/// What mpv does with the keys it gets. Back and Home only report to
 /// the app, which decides what they mean on the current screen.
 const KEYS: &[(&str, &str)] = &[
     ("LEFT", "osd-msg-bar seek -10"),
@@ -55,6 +55,12 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct Config {
     /// mpv's program file. `None` looks beside our program, then on the PATH.
     pub mpv: Option<PathBuf>,
+    /// Draw into this window (its `HWND`) instead of a window of mpv's own.
+    /// mpv fills it with a child window, which is only there while a video
+    /// is. The keyboard stays with the window: send keys on with mpv's
+    /// `keypress` command.
+    pub window: Option<isize>,
+    /// For a window of mpv's own.
     pub fullscreen: bool,
     /// More mpv options, after our own.
     pub extra_args: Vec<String>,
@@ -65,6 +71,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mpv: None,
+            window: None,
             fullscreen: true,
             extra_args: Vec::new(),
             waker: None,
@@ -307,7 +314,9 @@ impl Player {
             *turn
         };
         running.client.set_property("pause", false)?;
-        running.process.allow_foreground();
+        if self.config.window.is_none() {
+            running.process.allow_foreground();
+        }
         let reply = running.client.command_named(vec![
             ("name".into(), "loadfile".into()),
             ("url".into(), url.as_str().into()),
@@ -455,10 +464,14 @@ fn arguments(config: &Config, address: &str) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
-    args.push(format!(
-        "--fullscreen={}",
-        if config.fullscreen { "yes" } else { "no" }
-    ));
+    args.push(match config.window {
+        // Window handles have 32 bits, and mpv takes no negative number.
+        Some(window) => format!("--wid={}", window as u32),
+        None => format!(
+            "--fullscreen={}",
+            if config.fullscreen { "yes" } else { "no" }
+        ),
+    });
     args.push(format!("--input-ipc-server={address}"));
     args.extend(config.extra_args.iter().cloned());
     args

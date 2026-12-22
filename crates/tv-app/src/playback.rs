@@ -9,15 +9,51 @@
 //! itself on a worker thread until the user leaves the video. The window's
 //! thread only forwards buttons ([`Playback::key`]) and picks up how it ended
 //! ([`Playback::finished`]).
+//!
+//! The video covers the app's own window ([`set_window`]), which keeps the
+//! keyboard. So every button takes the same way, whichever device it is on.
 
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tv_input::Action;
+use tv_platform::media_keys::MediaKey;
 use tv_player::{Client, Config, Event, Player};
+
+/// The app's window. Videos play in it.
+static WINDOW: OnceLock<isize> = OnceLock::new();
+/// The mpv that plays now, in whichever section.
+static PLAYING: Mutex<Option<Arc<Client>>> = Mutex::new(None);
+
+/// Play videos in this window (its `HWND`). Call it before the sections are
+/// made. Without it, mpv opens a window of its own.
+pub fn set_window(window: isize) {
+    let _ = WINDOW.set(window);
+}
+
+/// Press a media button in the video that plays. False when none does.
+pub fn media_key(key: MediaKey) -> bool {
+    let playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(client) = &*playing else {
+        return false;
+    };
+    let key = match key {
+        MediaKey::PlayPause => "PLAYPAUSE",
+        MediaKey::Play => "PLAY",
+        MediaKey::Pause => "PAUSE",
+        MediaKey::Stop => "STOP",
+        MediaKey::FastForward => "FORWARD",
+        MediaKey::Rewind => "REWIND",
+    };
+    client.send(&["keypress".into(), key.into()]).is_ok()
+}
+
+fn set_playing(client: Option<Arc<Client>>) {
+    *PLAYING.lock().unwrap_or_else(|e| e.into_inner()) = client;
+}
 
 /// How a watch session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +93,10 @@ pub struct Playback {
 impl Playback {
     /// Starts mpv in the background.
     pub fn new(ctx: &egui::Context, config: Config) -> Self {
+        let config = Config {
+            window: WINDOW.get().copied(),
+            ..config
+        };
         let (sessions, queue) = channel::<Session>();
         let shared = Arc::new(Shared::default());
         let (ctx, for_worker) = (ctx.clone(), shared.clone());
@@ -88,9 +128,7 @@ impl Playback {
         self.shared.exit().take()
     }
 
-    /// Press a button in the player. The remote reaches mpv's window by
-    /// itself; this is for controllers, and for the time before that window
-    /// is open.
+    /// Press a button in the player.
     pub fn key(&self, action: Action) {
         let Some(key) = key_name(action) else { return };
         if let Some(client) = &*self.shared.client() {
@@ -123,8 +161,12 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
         while player.poll_event().is_some() {}
         let exit = match error {
             Some(e) => Exit::Failed(format!("The player did not start ({e})")),
-            None => session(&mut player),
+            None => {
+                set_playing(player.client().ok().cloned());
+                session(&mut player)
+            }
         };
+        set_playing(None);
         let _ = player.stop();
         *shared.exit() = Some(exit);
         shared.active.store(false, Ordering::SeqCst);

@@ -4,9 +4,16 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use tv_player::json::Json;
 use tv_player::{Config, EndReason, Event, Media, PlayOptions, Player, Subtitle};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DispatchMessageW, EnumWindows, FindWindowExW, GetClientRect, GetMessageW,
+    GetWindowThreadProcessId, IsWindowVisible, MSG, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_POPUP,
+    WS_VISIBLE,
+};
 
 const VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/test.mp4");
 
@@ -15,7 +22,7 @@ fn player() -> Player {
         mpv: std::env::var_os("TV_PLAYER_MPV").map(Into::into),
         fullscreen: false,
         extra_args: vec!["--vo=null".into(), "--ao=null".into()],
-        waker: None,
+        ..Config::default()
     });
     player.start().unwrap();
     player
@@ -372,6 +379,91 @@ fn dead_subtitles_do_not_hold_up_a_video() {
     let started = Instant::now();
     drop(player);
     assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+/// Windows of a process: all its top-level ones that show, and its child of
+/// `parent`, with its size.
+fn windows_of(pid: u32, parent: HWND) -> (usize, Option<(i32, i32)>) {
+    unsafe extern "system" fn count(window: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` is the tuple below, which outlives the call.
+        unsafe {
+            let (pid, found) = &mut *(data as *mut (u32, usize));
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &mut owner);
+            if owner == *pid && IsWindowVisible(window) != 0 {
+                *found += 1;
+            }
+        }
+        1
+    }
+    let mut data = (pid, 0usize);
+    // SAFETY: the pointers are to live values of the types Windows expects.
+    unsafe {
+        EnumWindows(Some(count), (&raw mut data) as LPARAM);
+        let class: Vec<u16> = "mpv\0".encode_utf16().collect();
+        let child = FindWindowExW(parent, null_mut(), class.as_ptr(), null());
+        let size = (!child.is_null()).then(|| {
+            let mut r = RECT::default();
+            GetClientRect(child, &mut r);
+            (r.right, r.bottom)
+        });
+        (data.1, size)
+    }
+}
+
+#[test]
+#[ignore = "needs mpv and a desktop"]
+fn a_video_stays_inside_the_window_it_is_given() {
+    let (send, window) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: a plain window of a class Windows has. This thread made it
+        // and handles its messages until the test ends.
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let window = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                class.as_ptr(),
+                null(),
+                WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                0,
+                0,
+                320,
+                180,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            send.send(window as isize).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&message);
+            }
+        }
+    });
+    let window = window.recv().unwrap();
+    assert_ne!(window, 0);
+    let mut player = Player::new(Config {
+        mpv: std::env::var_os("TV_PLAYER_MPV").map(Into::into),
+        window: Some(window),
+        extra_args: vec!["--ao=null".into()],
+        ..Config::default()
+    });
+    player.start().unwrap();
+    let pid = pid(&player).unwrap() as u32;
+    let parent = window as HWND;
+    assert_eq!(windows_of(pid, parent), (0, None), "idle");
+
+    for _ in 0..2 {
+        play(&mut player, &PlayOptions::default());
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            assert_eq!(windows_of(pid, parent).0, 0, "a window outside");
+        }
+        assert_eq!(windows_of(pid, parent).1, Some((320, 180)));
+    }
+    player.stop().unwrap();
+    until("the video is gone", || windows_of(pid, parent).1.is_none());
 }
 
 #[test]

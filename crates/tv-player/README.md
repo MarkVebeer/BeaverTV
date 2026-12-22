@@ -17,6 +17,7 @@ player.stop()?;                                   // az mpv tovább fut
 - A `PlayOptions::options` csak arra az egy videóra érvényes mpv beállításokat tartalmazza.
 - A `PlayOptions::subtitles` külön feliratfájljai a videó indulása után töltődnek be, egymástól függetlenül. Így egy elérhetetlen cím nem tartja fel a videót. A `select` mondja meg, melyik kapcsoljon be, mert az mpv nyelv szerinti választása (`slang`) ezeket nem látja.
 - Az mpv-ben futó szkriptek üzenetei `Event::Message` eseményként érkeznek.
+- A `Config::window` egy ablak azonosítója (`HWND`). Ha meg van adva, a videó abban az ablakban jelenik meg. A billentyűzet ilyenkor az ablaké marad, a gombokat a `keypress` paranccsal kell továbbadni.
 - A `Config::waker` minden esemény után lefut. Egui alatt ide való a `request_repaint`.
 
 ## Gombok videó közben
@@ -39,7 +40,7 @@ A keresés sorrendje: `mpv` mappa a program mellett, majd a PATH. A példa és a
 
 ## Feltételezések
 
-- Várakozás közben az mpv-nek nincs ablaka (`--force-window=no`), így az app látszik. Az ablak minden videónál újra megnyílik.
+- Várakozás közben az mpv-nek nincs ablaka (`--force-window=no`), így az app látszik. Beágyazva is csak videó közben van gyerekablaka.
 - A felhasználó saját mpv beállításai nem számítanak (`--no-config`).
 - A Back és a Home jelentéséről az app dönt, nem az mpv.
 - A YouTube-hoz szükséges yt-dlp beállítások és a két eredeti vezérlősáv még nincsenek bekötve. Az `extra_args` erre való.
