@@ -21,7 +21,7 @@
 //! | progress | `POST /Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped` |
 //!
 //! The access token never appears on a command line: requests read their
-//! headers from a 0600 file in `$XDG_RUNTIME_DIR` (`curl -H @file`), and
+//! headers from a private temp file (`curl -H @file`), and
 //! mpv gets the stream through the same header file (`--http-header-fields`
 //! is avoided for the same reason; mpv reads `--include` config).
 
@@ -43,7 +43,7 @@ pub fn device_name() -> String {
                 .collect::<String>()
         })
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| if cfg!(windows) { "Windows" } else { "Linux" }.into())
+        .unwrap_or_else(|| "Windows".into())
 }
 pub const DISCOVERY_PORT: u16 = 7359;
 pub const DISCOVERY_MESSAGE: &str = "who is JellyfinServer?";
@@ -227,7 +227,7 @@ pub struct Account {
     pub server_id: String,
 }
 
-/// All Catfyn accounts (`accounts.conf` in [`crate::env::config_dir`], mode 0600).
+/// All Catfyn accounts (`accounts.conf` in [`crate::env::config_dir`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Accounts {
     pub device_id: String,
@@ -404,7 +404,7 @@ pub fn load_accounts(config: &Path) -> Accounts {
     a
 }
 
-/// Save with mode 0600 (tokens), atomically.
+/// Save atomically, in a file only its owner can read (tokens).
 pub fn save_accounts(config: &Path, a: &Accounts) -> std::io::Result<()> {
     let path = accounts_path(config);
     if let Some(d) = path.parent() {
@@ -1176,12 +1176,7 @@ pub fn image_cmd(url: &str, out: &Path) -> Result<Cmd> {
 
 // --------------------------------------------------------------------- mpv
 
-/// mpv control socket for Catfyn playback.
-pub fn player_socket() -> PathBuf {
-    tv_platform::ipc::address("catfyn-mpv")
-}
-
-/// mpv config file carrying the auth header (0600), so the token is not on
+/// mpv config file carrying the auth header (private), so the token is not on
 /// mpv's command line.
 pub fn player_config(device_id: &str, token: &str) -> Result<PathBuf> {
     player_config_with(Some(&format!(
@@ -1276,8 +1271,6 @@ pub fn player_argv_full(
         "--keep-open=no",
         "--no-terminal",
         "--ytdl=no",
-        #[cfg(not(windows))]
-        "--wayland-app-id=catfyn-player",
         "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
     ]
     .iter()

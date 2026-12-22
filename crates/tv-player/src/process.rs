@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MPV: &str = if cfg!(windows) { "mpv.exe" } else { "mpv" };
+const MPV: &str = "mpv.exe";
 
 /// The bundled mpv (`mpv/` next to our program), else one on the PATH.
 pub fn find_mpv() -> Option<PathBuf> {
@@ -23,7 +23,6 @@ pub fn find_mpv() -> Option<PathBuf> {
 
 pub struct Process {
     child: Child,
-    #[cfg(windows)]
     _job: Option<job::Job>,
 }
 
@@ -36,7 +35,6 @@ impl Process {
             .stderr(Stdio::null())
             .spawn()?;
         Ok(Self {
-            #[cfg(windows)]
             _job: job::Job::holding(&child).ok(),
             child,
         })
@@ -50,7 +48,6 @@ impl Process {
     /// Lets the next window mpv opens come to the front. Windows refuses that
     /// to a background process, and an mpv that has been idle is one.
     pub fn allow_foreground(&self) {
-        #[cfg(windows)]
         // SAFETY: no pointers involved. A refusal is harmless.
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(self.child.id());
@@ -71,7 +68,6 @@ impl Process {
     }
 }
 
-#[cfg(windows)]
 mod job {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

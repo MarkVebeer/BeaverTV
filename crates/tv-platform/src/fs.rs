@@ -1,23 +1,17 @@
 //! Files only their owner may read (sign-ins, pairings, request headers).
 //!
-//! Linux: mode 0600. Windows: a new file inherits its folder's access list,
-//! and the user profile, where all of [`crate::dirs`] points, is closed to
-//! other users. The text itself is not encrypted on either system.
+//! A new file inherits its folder's access list, and the user profile, where
+//! all of [`crate::dirs`] points, is closed to other users. The text itself is
+//! not encrypted.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Create `path` for its owner only. Fails when it already exists.
+/// Create `path`. Fails when it already exists, so nobody can put a file with
+/// a looser access list there first.
 pub fn create_private(path: &Path) -> io::Result<File> {
-    let mut o = OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(path)
+    OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// Write a private file in one step through `tmp` (in the same folder): a
@@ -27,21 +21,6 @@ pub fn write_private(path: &Path, tmp: &Path, text: &str) -> io::Result<()> {
     // Closed before the rename: Windows refuses to move an open file.
     create_private(tmp)?.write_all(text.as_bytes())?;
     std::fs::rename(tmp, path)
-}
-
-/// Make an existing file private. Nothing to do on Windows (see above).
-pub fn make_private(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(m) = std::fs::metadata(path)
-            && m.permissions().mode() & 0o077 != 0
-        {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 #[cfg(test)]

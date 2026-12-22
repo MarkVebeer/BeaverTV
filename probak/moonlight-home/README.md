@@ -112,6 +112,4 @@ Felhős Linux gépen, Wine 9 alatt, a Moonlight helyett egy utánzó programmal:
 
 ## Fordítás
 
-Windowson: `cargo build --release`
-
-Linuxon: `cargo build --release --target x86_64-pc-windows-gnu`, ehhez a `gcc-mingw-w64-x86-64` csomag kell.
+`cargo build --release`

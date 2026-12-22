@@ -3,6 +3,6 @@ name = "tv-platform"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The operating system differences the engines need: Windows and Linux"
+description = "What the engines need from Windows"
 
 [dependencies]

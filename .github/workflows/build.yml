@@ -10,23 +10,16 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev
       - run: cargo +stable build --workspace --locked
       - run: cargo +stable test --workspace --locked --no-fail-fast
       # The probe is its own workspace, so the steps above leave it out.
-      - if: runner.os == 'Windows'
-        run: cargo +stable build --locked --manifest-path probak/moonlight-home/Cargo.toml
+      - run: cargo +stable build --locked --manifest-path probak/moonlight-home/Cargo.toml

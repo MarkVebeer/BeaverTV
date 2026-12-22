@@ -260,11 +260,7 @@ fn a_lost_mpv_comes_back_with_the_next_video() {
 
 #[test]
 fn a_program_that_is_not_mpv_is_an_error() {
-    let program = if cfg!(windows) {
-        r"C:\Windows\System32\whoami.exe"
-    } else {
-        "/bin/false"
-    };
+    let program = r"C:\Windows\System32\whoami.exe";
     let mut player = Player::new(Config {
         mpv: Some(program.into()),
         ..Config::default()

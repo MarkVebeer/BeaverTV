@@ -383,39 +383,6 @@ pub mod fake {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn captures_stdout_and_exit_code() {
-        let out = run_with_timeout(&Cmd::new("sh").args(["-c", "echo hi; exit 3"])).unwrap();
-        assert_eq!(out.stdout.trim(), "hi");
-        assert_eq!(out.code, Some(3));
-        assert!(!out.success());
-        assert_eq!(out.failure_reason(), "exit code 3: hi");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn kills_hung_process_after_timeout() {
-        let start = Instant::now();
-        let out = run_with_timeout(
-            &Cmd::new("sleep")
-                .arg("5")
-                .timeout(Duration::from_millis(200)),
-        )
-        .unwrap();
-        assert!(out.timed_out);
-        assert!(!out.success());
-        assert!(start.elapsed() < Duration::from_secs(3));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stdin_is_closed_so_interactive_tools_cannot_block() {
-        // `cat` with no args reads stdin; with stdin=/dev/null it exits at once.
-        let out = run_with_timeout(&Cmd::new("cat").timeout(Duration::from_secs(2))).unwrap();
-        assert!(out.success());
-    }
-
     #[test]
     fn missing_program_is_a_readable_error() {
         let err = run_with_timeout(&Cmd::new("definitely-not-a-real-tool-xyz")).unwrap_err();
@@ -439,15 +406,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn find_executable_finds_sh() {
-        assert!(find_executable("sh").is_some());
-        assert!(find_executable("no-such-binary-catfyn").is_none());
-        assert!(find_executable("").is_none());
-    }
-
-    #[cfg(windows)]
     #[test]
     fn windows_commands_run_and_time_out() {
         let out = run_with_timeout(&Cmd::new("cmd").args(["/c", "echo hi& exit 3"])).unwrap();

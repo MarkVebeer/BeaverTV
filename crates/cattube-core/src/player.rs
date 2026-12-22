@@ -2,7 +2,7 @@
 //!
 //! YouTube changes often, and a yt-dlp from a distribution goes stale
 //! within weeks, so CatTube keeps its own copy (the official single-file
-//! release, run with the system's Python) up to date in its data folder.
+//! release) up to date in its data folder.
 //! Full quality (above 360p) needs YouTube's
 //! script challenges solved, which yt-dlp does with a JavaScript runtime:
 //! the system's Deno or Node if there is one, else CatTube's own Deno.
@@ -14,35 +14,24 @@ use crate::process::Cmd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(not(windows))]
-pub const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
-#[cfg(not(windows))]
-pub const DENO_URL: &str =
-    "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip";
 /// The Windows release brings its own Python.
-#[cfg(windows)]
 pub const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-#[cfg(windows)]
 pub const DENO_URL: &str =
     "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 /// How often CatTube asks yt-dlp to update itself.
 pub const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
-/// `~/.local/share/cattube` (Windows: `%LOCALAPPDATA%\cattube\data`): yt-dlp, Deno, positions.
+/// `%LOCALAPPDATA%\cattube\data`: yt-dlp, Deno, positions.
 pub fn data_home() -> PathBuf {
     tv_platform::dirs::data_home("cattube")
 }
 
 pub fn yt_dlp_path(data: &Path) -> PathBuf {
-    data.join(if cfg!(windows) {
-        "yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    })
+    data.join("yt-dlp.exe")
 }
 
 pub fn own_deno_path(data: &Path) -> PathBuf {
-    data.join(if cfg!(windows) { "deno.exe" } else { "deno" })
+    data.join("deno.exe")
 }
 
 /// `curl` saving `url` to `out` (follows GitHub's redirects).
@@ -61,24 +50,8 @@ pub fn download_cmd(url: &str, out: &Path) -> Cmd {
         .timeout(Duration::from_secs(320))
 }
 
-/// Unpack Deno's zip with the system's Python (yt-dlp needs Python anyway).
-#[cfg(not(windows))]
-pub fn unzip_cmd(zip: &Path, dir: &Path) -> Cmd {
-    Cmd::new("python3")
-        .args([
-            "-I".to_string(),
-            "-c".to_string(),
-            "import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extract('deno',sys.argv[2])"
-                .to_string(),
-            zip.display().to_string(),
-            dir.display().to_string(),
-        ])
-        .timeout(Duration::from_secs(120))
-}
-
 /// Unpack Deno's zip with the `tar.exe` that Windows 10 (1803) and 11 bring;
 /// it reads zip files too.
-#[cfg(windows)]
 pub fn unzip_cmd(zip: &Path, dir: &Path) -> Cmd {
     Cmd::new("tar")
         .args([
@@ -249,8 +222,6 @@ pub fn mpv_argv(
         "--save-position-on-quit=no",
         "--resume-playback=no",
         "--no-terminal",
-        #[cfg(not(windows))]
-        "--wayland-app-id=cattube-player",
         "--osc=no",
         "--cache=yes",
         // YouTube's video addresses only work a few seconds after they are
@@ -343,10 +314,6 @@ pub fn mpv_argv(
     v.push("--".into());
     v.push(crate::youtube::watch_url(&o.video_id));
     v
-}
-
-pub fn player_socket() -> PathBuf {
-    tv_platform::ipc::address("cattube-mpv")
 }
 
 // ------------------------------------------------------------- positions

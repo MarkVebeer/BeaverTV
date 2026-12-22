@@ -8,7 +8,7 @@ publish = false
 # Önálló próba, nem része a fő workspace-nek.
 [workspace]
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

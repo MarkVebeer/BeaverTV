@@ -1,5 +1,4 @@
 //! The named pipe against a small server that stands in for mpv.
-#![cfg(windows)]
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};

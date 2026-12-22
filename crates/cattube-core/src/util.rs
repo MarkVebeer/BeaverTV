@@ -15,10 +15,6 @@ pub fn write_private(path: &std::path::Path, text: &str) -> io::Result<()> {
     tv_platform::fs::write_private(path, &path.with_extension("tmp"), text)
 }
 
-/// Make an existing file private (files written before
-/// [`write_private`] was used).
-pub use tv_platform::fs::make_private;
-
 /// Percent-encode everything but unreserved characters (RFC 3986).
 pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -52,29 +48,6 @@ pub fn grid_move(i: usize, action: Action, cols: usize, n: usize) -> Option<usiz
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    #[test]
-    fn private_files_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("cattube-private-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("remote.conf");
-        std::fs::write(&p, "old").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        super::make_private(&p);
-        assert_eq!(
-            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        super::write_private(&p, "screen = x\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "screen = x\n");
-        assert_eq!(
-            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     use super::*;
 
     #[test]

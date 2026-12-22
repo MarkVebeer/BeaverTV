@@ -14,9 +14,9 @@ Teljes képernyős Windows app, amitől a PC TV boxként működik. Három rész
 
 ## Indítás
 
-Kell hozzá a [Rust](https://rustup.rs) és Windowson a Visual Studio C++ Build Tools.
+Windows 10 vagy 11 kell hozzá, a [Rust](https://rustup.rs) és a Visual Studio C++ Build Tools.
 
-```
+```powershell
 git clone https://github.com/MarkVebeer/tv-kliens
 cd tv-kliens
 cargo run --release -p tv-app
@@ -45,7 +45,7 @@ tv-kliens/
 │   ├── tv-app/         az app: ablak, kezdőlap, navigáció
 │   ├── tv-input/       gombokból műveletek, távirányítóhoz és kontrollerhez
 │   ├── tv-player/      egy folyamatosan futó mpv vezérlése
-│   ├── tv-platform/    a Windows és a Linux eltérései
+│   ├── tv-platform/    Windows segédek: mappák, privát fájlok, programok
 │   ├── cattube-core/   YouTube motor (CatTube)
 │   └── catfyn-core/    Jellyfin motor (Catfyn)
 ├── assets/             az eredeti appok mpv vezérlősávja és gombkiosztása
@@ -54,7 +54,8 @@ tv-kliens/
 ```
 
 - Az app most a `tv-input` crate-et használja. A `tv-player` és a két motor bekötése a következő lépés.
-- A két motor a `tv-platform` crate-en keresztül éri el a rendszert. Minden Windows és Linux eltérés oda való.
+- A két motor a `tv-platform` crate-en keresztül éri el a Windowst.
+- Az mpv-t csak a `tv-player` vezérli. A motorok az mpv indítási kapcsolóit állítják össze.
 - A motorok ablak és hálózat nélkül tesztelhetők.
 
 További leírás: [tv-player](crates/tv-player/README.md), [Moonlight próba](probak/moonlight-home/README.md).
@@ -66,7 +67,7 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-A GitHub minden `main` ágra küldött változást lefordít és tesztel Windowson és Linuxon.
+A GitHub minden `main` ágra küldött változást lefordít és tesztel Windowson.
 
 Ha telepítve van az mpv, a lejátszó valódi videóval is tesztelhető:
 
@@ -74,26 +75,17 @@ Ha telepítve van az mpv, a lejátszó valódi videóval is tesztelhető:
 cargo test -p tv-player -- --ignored
 ```
 
-Linuxon kell a `libudev-dev` csomag. Linuxról így fordíthatsz Windowsra:
-
-```
-sudo apt install gcc-mingw-w64-x86-64
-rustup target add x86_64-pc-windows-gnu
-cargo build --workspace --target x86_64-pc-windows-gnu
-```
-
 ### Ismert hiányok
 
-- A két motor saját mpv kapcsolata Windowson mindig hibát ad (`tv-platform`, `IpcStream`). A `tv-player` váltja majd ki.
-- A `cattube-osd.lua` Windowson nem tudja felülírni a mentett pozíciót.
-- A két Lua fájl a `catostv-ctl` programot hívja, ami Windowson nincs.
+- A `cattube-osd.lua` nem tudja felülírni a mentett pozíciót.
+- A két Lua fájl a `catostv-ctl` programot hívja, ami csak a CatosTV rendszeren van.
 - A bejelentkezési tokenek titkosítás nélkül, a felhasználói mappában vannak.
 - A Browser Home gombot az app ablaka még nem látja. Az Xbox gombot a Windows elveheti az apptól.
 - A Plex kódja benne van a Jellyfin motorban, de ki van kapcsolva. Bekapcsolás: `--features catfyn-core/plex`.
 
 ## Források és licencek
 
-A két motor szerzője [coderastic](https://github.com/coderastic), a licencük MIT. A `tv-app`, a `tv-input` és a `tv-player` is használ részeket a CatTube-ból. A licencszövegek a crate-ek mappájában és az `assets` mappában vannak.
+A két motor szerzője [coderastic](https://github.com/coderastic), a licencük MIT. A `tv-app`, a `tv-input` és a `tv-player` is használ részeket a CatTube-ból. A Linuxos kódjukat kivettem, mert az app csak Windowsra készül. A licencszövegek a crate-ek mappájában és az `assets` mappában vannak.
 
 | Forrás | Verzió | Licenc |
 |---|---|---|

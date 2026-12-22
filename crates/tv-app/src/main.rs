@@ -1,6 +1,6 @@
 //! TV client: one full-screen window, driven by a remote or a controller.
 
-#![cfg_attr(windows, windows_subsystem = "windows")]
+#![windows_subsystem = "windows"]
 
 mod keys;
 mod motion;

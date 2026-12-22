@@ -177,9 +177,6 @@ impl Player {
                 return Err(e);
             }
         };
-        // The open connection stays; its name in the file system can go.
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&address);
 
         let first_id = self.next_first_id;
         let state = Arc::new(Mutex::new(State::default()));

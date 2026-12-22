@@ -26,7 +26,7 @@
 //! | progress | `GET /:/timeline?ratingKey&key&state&time&duration` (ms) |
 //! | watched | `GET /:/scrobble?key={key}&identifier=com.plexapp.plugins.library` |
 //!
-//! The token is sent as the `X-Plex-Token` header from a 0600 file, never
+//! The token is sent as the `X-Plex-Token` header from a private file, never
 //! on a command line or in an address, the same way as Jellyfin's.
 
 use crate::jellyfin::{Account, Backend, ExternalSub, Item, Server, is_token_like};
@@ -65,7 +65,7 @@ pub fn header_file(
 }
 
 /// The mpv option that sends the token with the stream and subtitle files
-/// (in the player's 0600 config, see [`crate::jellyfin::player_config`]).
+/// (in the player's private config, see [`crate::jellyfin::player_config`]).
 pub fn player_header(token: &str) -> Option<String> {
     (!token.is_empty()).then(|| format!("X-Plex-Token: {token}"))
 }

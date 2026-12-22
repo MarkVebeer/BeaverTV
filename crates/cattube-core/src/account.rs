@@ -11,7 +11,7 @@
 //! | who | `POST /youtubei/v1/account/accounts_list` (signed in) |
 //!
 //! The client id is read from YouTube's own TV page each time it is needed,
-//! not kept in this source. Tokens live in `accounts.conf` (mode 0600).
+//! not kept in this source. Tokens live in `accounts.conf`.
 
 use crate::mpv::{Json, json_string, parse_json};
 use std::path::{Path, PathBuf};
@@ -228,7 +228,7 @@ impl Account {
     }
 }
 
-/// The signed-in accounts (`accounts.conf`, 0600) and the device id YouTube
+/// The signed-in accounts (`accounts.conf`) and the device id YouTube
 /// knows this TV by.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Accounts {
@@ -334,7 +334,7 @@ pub fn load(config: &Path) -> Accounts {
     a
 }
 
-/// Save with mode 0600 (tokens), atomically.
+/// Save atomically, in a file only its owner can read (tokens).
 pub fn save(config: &Path, a: &Accounts) -> std::io::Result<()> {
     std::fs::create_dir_all(config)?;
     let path = accounts_path(config);
