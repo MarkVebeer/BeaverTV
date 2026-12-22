@@ -591,7 +591,11 @@ mod tests {
         assert!(v.contains(&"--idle=yes".to_string()));
         assert!(v.contains(&"--speed=1.5".to_string()));
         assert!(v.contains(&"--force-media-title=Spring".to_string()));
-        assert!(v.contains(&"--script-opts=ytdl_hook-ytdl_path=/d/yt-dlp,ytdl_hook-try_ytdl_first=yes,cattube_osd-accent=7c6cf0,cattube_osd-position_dir=/d/positions,cattube_osd-auto_sub=en".to_string()));
+        assert!(v.contains(&format!(
+            "--script-opts=ytdl_hook-ytdl_path={},ytdl_hook-try_ytdl_first=yes,cattube_osd-accent=7c6cf0,cattube_osd-position_dir={},cattube_osd-auto_sub=en",
+            yt_dlp_path(Path::new("/d")).display(),
+            Path::new("/d").join("positions").display()
+        )));
         assert!(v.contains(
             &"--ytdl-raw-options=js-runtimes=deno:/d/deno,sub-langs=\"all,-live_chat\",write-subs=".to_string()
         ));
