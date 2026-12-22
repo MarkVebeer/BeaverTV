@@ -268,10 +268,35 @@ local function rect(a, x, y, w, h, r)
     a:round_rect_cw(x, y, x + w, y + h, math.min(r, w / 2, h / 2))
 end
 
-local function text_width(label, size)
-    -- Rough: the font is proportional, 0.52 em per character is close for
-    -- the labels used here.
-    return #label * size * 0.52
+-- How wide the characters from space to "~" are in Inter SemiBold, in
+-- hundredths of the font's em.
+local WIDTHS = {
+    25, 32, 52, 64, 65, 100, 66, 33, 37, 37, 54, 67, 32, 47, 32, 38, 66, 42, 62,
+    64, 67, 61, 64, 58, 64, 64, 32, 33, 67, 67, 67, 54, 100, 73, 66, 74, 72, 61,
+    59, 75, 75, 28, 58, 70, 57, 92, 76, 77, 65, 77, 65, 65, 66, 74, 73, 102, 72,
+    71, 65, 37, 38, 37, 48, 47, 35, 57, 62, 58, 62, 59, 39, 63, 61, 26, 26, 57,
+    26, 90, 61, 61, 62, 62, 40, 55, 35, 61, 59, 84, 57, 59, 57, 45, 36, 45, 67,
+}
+
+-- About how wide `t` is at the font size `size` (\fs), a bit too wide for
+-- thinner text. An em is \fs / 1.21 in Inter.
+local function text_width(t, size)
+    local sum = 0
+    for c in t:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        local b = c:byte()
+        -- Other alphabets are wider, Asian characters fill the em.
+        sum = sum + (WIDTHS[b - 31] or (b < 195 and 60) or (b < 198 and 68) or (b < 224 and 75) or 100)
+    end
+    return sum * size / 121
+end
+
+-- `t`, cut with "…" where it gets wider than `width`.
+local function fit(t, size, width)
+    if text_width(t, size) <= width then return t end
+    while t ~= "" and text_width(t .. "…", size) > width do
+        t = t:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")
+    end
+    return t:gsub("%s+$", "") .. "…"
 end
 
 local render_menu, render_card, render_chat, render_related, render_toast -- below
@@ -302,6 +327,8 @@ local function set_osd(text)
         render_toast(c)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
+    -- The bold of the app is Inter SemiBold, a font of its own to mpv.
+    text = text:gsub("\\b1", "\\fnInter SemiBold"):gsub("\\b0", "\\fnInter")
     mp.set_osd_ass(W, H, text)
 end
 
@@ -678,22 +705,15 @@ local function comments_moved()
     end
 end
 
--- Characters on screen (UTF-8 continuation bytes do not count).
-local function chars(t)
-    return select(2, t:gsub("[^\128-\191]", ""))
-end
-
 -- Word-wrapped lines of `t`, at most `max` (the last cut with "…").
 local function wrap(t, size, width, max)
-    local per = math.floor(width / (size * 0.5))
     local out = {}
     for para in (t .. "\n"):gmatch("(.-)\n") do
         local line = ""
         for word in para:gmatch("%S+") do
-            if line == "" then
-                line = word
-            elseif chars(line) + 1 + chars(word) <= per then
-                line = line .. " " .. word
+            local longer = line == "" and word or line .. " " .. word
+            if line == "" or text_width(longer, size) <= width then
+                line = longer
             else
                 out[#out + 1] = line
                 line = word
@@ -701,12 +721,13 @@ local function wrap(t, size, width, max)
         end
         if line ~= "" then out[#out + 1] = line end
     end
+    -- The rest goes behind the last line, which "…" then cuts.
     if #out > max then
-        local cut = {}
-        for i = 1, max do cut[i] = out[i] end
-        cut[max] = cut[max] .. " …"
-        return cut
+        out[max] = table.concat(out, " ", max)
+        for i = #out, max + 1, -1 do out[i] = nil end
     end
+    -- A single word may be too long, too.
+    for i, line in ipairs(out) do out[i] = fit(line, size, width) end
     return out
 end
 
@@ -903,17 +924,6 @@ end
 
 local function clean(t)
     t = (t or ""):gsub("[{}\\]", "")
-    return t
-end
-
--- Characters, not bytes ("·" is two bytes); cut at a character boundary.
-local function fit(t, size, width)
-    local max = math.floor(width / (size * 0.45))
-    local n = utf8 and utf8.len(t) or #t
-    if n and n > max then
-        local cut = utf8 and utf8.offset(t, max) or max
-        t = t:sub(1, cut - 1) .. "…"
-    end
     return t
 end
 
@@ -1295,7 +1305,7 @@ render_related = function(a)
         local it = items[i]
         if it then
             local ink = (0.7 + 0.3 * t) * show
-            local lines = wrap(clean(it.t), 24, RW, 2)
+            local lines = wrap(clean(it.t), 27, RW, 2)
             for line, text in ipairs(lines) do
                 a:new_event()
                 a:append(string.format("{\\an7\\pos(%.1f,%.1f)\\bord0\\shad0\\fs27\\b1%s\\1c&HFFFFFF&\\1a%s}%s",

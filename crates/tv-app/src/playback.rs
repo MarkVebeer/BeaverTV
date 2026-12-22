@@ -103,7 +103,11 @@ pub struct Playback {
 
 impl Playback {
     /// Starts mpv in the background.
-    pub fn new(ctx: &egui::Context, config: Config) -> Self {
+    pub fn new(ctx: &egui::Context, mut config: Config) -> Self {
+        match font_args() {
+            Ok(args) => config.extra_args.extend(args),
+            Err(e) => eprintln!("tv-kliens: the player has no font ({e})"),
+        }
         let config = Config {
             window: WINDOW.get().copied(),
             ..config
@@ -198,33 +202,28 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
     }
 }
 
-/// The control bars use the app's font. An mpv that does not take it still
-/// plays.
-fn use_app_font(player: &Player) {
+/// mpv's options for the font of the app: the control bars and mpv's own
+/// messages use it, and Windows does not have it. mpv reads the folder only
+/// once, before it draws its first text.
+fn font_args() -> std::io::Result<[String; 2]> {
     let dir = tv_platform::dirs::cache_dir("tv-kliens").join("fonts");
-    let written = std::fs::create_dir_all(&dir).and_then(|()| {
-        tv_ui::theme::FONT_FILES
-            .iter()
-            .try_for_each(|(name, data)| {
-                let path = dir.join(name);
-                // mpv may have the file open, so do not write it again.
-                match std::fs::metadata(&path) {
-                    Ok(m) if m.len() == data.len() as u64 => Ok(()),
-                    _ => std::fs::write(&path, data),
-                }
-            })
-    });
-    if let (Ok(()), Ok(client)) = (written, player.client()) {
-        let _ = client.set_property("osd-fonts-dir", &*dir.to_string_lossy());
-        let _ = client.set_property("osd-font", "Inter");
+    std::fs::create_dir_all(&dir)?;
+    for (name, data) in tv_ui::theme::FONT_FILES {
+        let path = dir.join(name);
+        // The other section's mpv may have the file open.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() == data.len() as u64) {
+            continue;
+        }
+        std::fs::write(&path, data)?;
     }
+    Ok([
+        format!("--osd-fonts-dir={}", dir.display()),
+        "--osd-font=Inter".into(),
+    ])
 }
 
 fn start(player: &mut Player, shared: &Shared) -> Option<std::io::Error> {
     let error = player.start().err();
-    if error.is_none() {
-        use_app_font(player);
-    }
     *shared.client() = player.client().ok().cloned();
     error
 }

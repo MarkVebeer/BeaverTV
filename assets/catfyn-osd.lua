@@ -132,10 +132,35 @@ local function rect(a, x, y, w, h, r)
     a:round_rect_cw(x, y, x + w, y + h, math.min(r, w / 2, h / 2))
 end
 
-local function text_width(label, size)
-    -- Rough: the font is proportional, 0.56 em per character is close for
-    -- the labels used here.
-    return #label * size * 0.56
+-- How wide the characters from space to "~" are in Inter SemiBold, in
+-- hundredths of the font's em.
+local WIDTHS = {
+    25, 32, 52, 64, 65, 100, 66, 33, 37, 37, 54, 67, 32, 47, 32, 38, 66, 42, 62,
+    64, 67, 61, 64, 58, 64, 64, 32, 33, 67, 67, 67, 54, 100, 73, 66, 74, 72, 61,
+    59, 75, 75, 28, 58, 70, 57, 92, 76, 77, 65, 77, 65, 65, 66, 74, 73, 102, 72,
+    71, 65, 37, 38, 37, 48, 47, 35, 57, 62, 58, 62, 59, 39, 63, 61, 26, 26, 57,
+    26, 90, 61, 61, 62, 62, 40, 55, 35, 61, 59, 84, 57, 59, 57, 45, 36, 45, 67,
+}
+
+-- About how wide `t` is at the font size `size` (\fs), a bit too wide for
+-- thinner text. An em is \fs / 1.21 in Inter.
+local function text_width(t, size)
+    local sum = 0
+    for c in t:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        local b = c:byte()
+        -- Other alphabets are wider, Asian characters fill the em.
+        sum = sum + (WIDTHS[b - 31] or (b < 195 and 60) or (b < 198 and 68) or (b < 224 and 75) or 100)
+    end
+    return sum * size / 121
+end
+
+-- `t`, cut with "…" where it gets wider than `width`.
+local function fit(t, size, width)
+    if text_width(t, size) <= width then return t end
+    while t ~= "" and text_width(t .. "…", size) > width do
+        t = t:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")
+    end
+    return t:gsub("%s+$", "") .. "…"
 end
 
 local render_menu, render_card, render_volume -- below
@@ -154,6 +179,8 @@ local function set_osd(text)
         render_volume(a)
         text = (text ~= "" and (text .. "\n") or "") .. a.text
     end
+    -- The bold of the app is Inter SemiBold, a font of its own to mpv.
+    text = text:gsub("\\b1", "\\fnInter SemiBold"):gsub("\\b0", "\\fnInter")
     mp.set_osd_ass(W, H, text)
 end
 
@@ -411,17 +438,6 @@ end
 
 local function clean(t)
     t = (t or ""):gsub("[{}\\]", "")
-    return t
-end
-
--- Characters, not bytes ("·" is two bytes); cut at a character boundary.
-local function fit(t, size, width)
-    local max = math.floor(width / (size * 0.45))
-    local n = utf8 and utf8.len(t) or #t
-    if n and n > max then
-        local cut = utf8 and utf8.offset(t, max) or max
-        t = t:sub(1, cut - 1) .. "…"
-    end
     return t
 end
 
