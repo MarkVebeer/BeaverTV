@@ -10,6 +10,7 @@
 //! ```text
 //! Connect   servers found on the network · "Enter address"
 //! Address   on-screen keyboard for a server address
+//! QuickConnect  a code to approve on another device · "Use a password"
 //! SignIn    user name, then password (on-screen keyboard)
 //! Browse    Continue watching · Next up · Libraries · Latest in <library>…
 //!           (Up from the first row: the account button)
@@ -110,6 +111,12 @@ pub enum FinEffect {
         user: String,
         password: String,
     },
+    /// Get a Quick Connect code from this server and wait for its approval.
+    /// Answered with [`Fin::on_quick_code`] or [`Fin::on_quick_off`], then
+    /// [`Fin::on_login`]. Replaces a code asked for earlier.
+    QuickConnect(Server),
+    /// Stop waiting for the approval (left the screen).
+    QuickConnectStop,
     /// Load the Browse rows of the active account.
     LoadHome,
     LoadLibrary(String),
@@ -300,6 +307,14 @@ pub enum Screen {
         index: usize,
         busy: bool,
     },
+    /// Sign in without typing: the code to approve on a device that is
+    /// signed in (`Busy` while the server makes one). `index` is the button
+    /// of [`quick_actions`] with focus.
+    QuickConnect {
+        server: Server,
+        code: Scan<String>,
+        index: usize,
+    },
     SignIn {
         server: Server,
         step: SignInStep,
@@ -334,6 +349,17 @@ pub enum Screen {
         /// Options of account `i` open: (i, focused option).
         menu: Option<(usize, usize)>,
     },
+}
+
+pub const QUICK_NEW: &str = "New code";
+pub const QUICK_PASSWORD: &str = "Use a password";
+
+/// Buttons under the Quick Connect code.
+pub fn quick_actions(code: &Scan<String>) -> &'static [&'static str] {
+    match code {
+        Scan::Failed(_) => &[QUICK_NEW, QUICK_PASSWORD],
+        _ => &[QUICK_PASSWORD],
+    }
 }
 
 /// Details buttons for an item.
@@ -534,7 +560,9 @@ impl Fin {
                         match backend {
                             Backend::Jellyfin => {
                                 if let Some(s) = servers.items().get(i).cloned() {
-                                    self.stack.push(sign_in(s));
+                                    self.error = None;
+                                    self.stack.push(quick_connect(&s));
+                                    return vec![FinEffect::QuickConnect(s)];
                                 } else {
                                     self.stack.push(address_screen(Backend::Jellyfin));
                                 }
@@ -584,12 +612,13 @@ impl Fin {
                         Some(address) => {
                             self.error = None;
                             self.stack.pop();
-                            self.stack.push(sign_in(Server {
+                            let server = Server {
                                 id: String::new(),
                                 name: text.trim().to_string(),
                                 address,
-                            }));
-                            vec![]
+                            };
+                            self.stack.push(quick_connect(&server));
+                            vec![FinEffect::QuickConnect(server)]
                         }
                         None => {
                             self.error = Some("That doesn't look like a server address".into());
@@ -642,6 +671,34 @@ impl Fin {
                             user_name: user_name.clone(),
                             cloud_token: cloud_token.clone(),
                         }];
+                    }
+                    _ => {}
+                }
+                vec![]
+            }
+            Screen::QuickConnect {
+                server,
+                code,
+                index,
+            } => {
+                let actions = quick_actions(code);
+                match action {
+                    Action::Back => {
+                        let mut v = vec![FinEffect::QuickConnectStop];
+                        v.extend(self.back());
+                        return v;
+                    }
+                    Action::Left => *index = index.saturating_sub(1),
+                    Action::Right => *index = (*index + 1).min(actions.len() - 1),
+                    Action::Ok | Action::OkLong if actions[*index] == QUICK_NEW => {
+                        *code = Scan::Busy;
+                        *index = 0;
+                        return vec![FinEffect::QuickConnect(server.clone())];
+                    }
+                    // The code stays valid underneath: Back returns to it.
+                    Action::Ok | Action::OkLong => {
+                        let screen = sign_in(server.clone());
+                        self.stack.push(screen);
                     }
                     _ => {}
                 }
@@ -1052,6 +1109,37 @@ impl Fin {
         }
     }
 
+    /// The Quick Connect code, or why there is none (any more).
+    pub fn on_quick_code(&mut self, result: Result<String, String>) {
+        for s in &mut self.stack {
+            if let Screen::QuickConnect { code, index, .. } = s {
+                *code = match &result {
+                    Ok(c) => Scan::Done(vec![c.clone()]),
+                    Err(e) => Scan::Failed(e.clone()),
+                };
+                *index = 0;
+            }
+        }
+    }
+
+    /// This server has Quick Connect turned off: the password it is.
+    pub fn on_quick_off(&mut self) {
+        let Some(at) = self
+            .stack
+            .iter()
+            .position(|s| matches!(s, Screen::QuickConnect { .. }))
+        else {
+            return;
+        };
+        let Screen::QuickConnect { server, .. } = self.stack.remove(at) else {
+            return;
+        };
+        // Unless the user chose the password already.
+        if at == self.stack.len() {
+            self.stack.push(sign_in(server));
+        }
+    }
+
     /// Sign-in finished. On success the caller has stored the account;
     /// Catfyn goes to Browse.
     pub fn on_login(&mut self, result: Result<(), String>) -> Vec<FinEffect> {
@@ -1372,6 +1460,14 @@ pub fn header_switch(accounts: &Accounts) -> bool {
     accounts.backends().len() > 1
 }
 
+fn quick_connect(server: &Server) -> Screen {
+    Screen::QuickConnect {
+        server: server.clone(),
+        code: Scan::Busy,
+        index: 0,
+    }
+}
+
 fn sign_in(server: Server) -> Screen {
     Screen::SignIn {
         server,
@@ -1464,7 +1560,9 @@ mod tests {
             name: "Den".into(),
             address: "http://10.0.0.5:8096".into(),
         }]);
-        f.handle(Ok, &none);
+        let eff = f.handle(Ok, &none);
+        assert!(matches!(&eff[..], [FinEffect::QuickConnect(s)] if s.name == "Den"));
+        f.handle(Ok, &none); // "Use a password"
         assert!(f.text_mode());
         type_text(&mut f, &none, "ok");
         assert!(submit(&mut f, &none).is_empty());
@@ -1490,10 +1588,71 @@ mod tests {
         f.on_discovered(vec![]);
         f.handle(Ok, &none); // "Enter address"
         type_text(&mut f, &none, "nas");
-        submit(&mut f, &none);
+        let eff = submit(&mut f, &none);
+        assert!(matches!(&eff[..], [FinEffect::QuickConnect(s)] if s.address == "http://nas:8096"));
         assert!(
-            matches!(f.screen(), Some(Screen::SignIn { server, .. }) if server.address == "http://nas:8096")
+            matches!(f.screen(), Some(Screen::QuickConnect { server, .. }) if server.address == "http://nas:8096")
         );
+    }
+
+    /// The Quick Connect screen of a server found on the network.
+    fn at_quick_connect(none: &Accounts) -> Fin {
+        let (mut f, _) = Fin::open(none);
+        f.on_discovered(vec![Server {
+            id: "1".into(),
+            name: "Den".into(),
+            address: "http://10.0.0.5:8096".into(),
+        }]);
+        f.handle(Ok, none);
+        f
+    }
+
+    #[test]
+    fn quick_connect_signs_in_and_makes_new_codes() {
+        let none = Accounts::default();
+        let mut f = at_quick_connect(&none);
+        f.on_quick_code(Result::Ok("123456".into()));
+        assert!(
+            matches!(f.screen(), Some(Screen::QuickConnect { code: Scan::Done(c), .. }) if c[0] == "123456")
+        );
+        // Expired: OK asks for another one, Right goes to the password.
+        f.on_quick_code(Err("The code has expired".into()));
+        assert!(matches!(
+            &f.handle(Ok, &none)[..],
+            [FinEffect::QuickConnect(_)]
+        ));
+        f.on_quick_code(Err("The code has expired".into()));
+        f.handle(Right, &none);
+        assert!(f.handle(Ok, &none).is_empty());
+        assert!(matches!(f.screen(), Some(Screen::SignIn { .. })));
+        // Back returns to the code, and from there to the servers.
+        f.handle(Back, &none);
+        assert!(matches!(f.screen(), Some(Screen::QuickConnect { .. })));
+        assert_eq!(f.handle(Back, &none), vec![FinEffect::QuickConnectStop]);
+        assert!(matches!(f.screen(), Some(Screen::Connect { .. })));
+        // Approved.
+        f.handle(Ok, &none);
+        f.on_quick_code(Result::Ok("654321".into()));
+        assert_eq!(f.on_login(Result::Ok(())), vec![FinEffect::LoadHome]);
+        assert!(matches!(f.screen(), Some(Screen::Browse)));
+    }
+
+    #[test]
+    fn quick_connect_off_asks_for_the_password() {
+        let none = Accounts::default();
+        let mut f = at_quick_connect(&none);
+        f.on_quick_off();
+        assert!(matches!(f.screen(), Some(Screen::SignIn { .. })));
+        f.handle(Back, &none);
+        assert!(matches!(f.screen(), Some(Screen::Connect { .. })));
+        // Chosen before the server answered: what was typed stays.
+        f.handle(Ok, &none);
+        f.handle(Ok, &none);
+        type_text(&mut f, &none, "kat");
+        f.on_quick_off();
+        assert!(matches!(f.screen(), Some(Screen::SignIn { osk, .. }) if osk.text() == "kat"));
+        f.handle(Back, &none);
+        assert!(matches!(f.screen(), Some(Screen::Connect { .. })));
     }
 
     #[cfg(feature = "plex")]

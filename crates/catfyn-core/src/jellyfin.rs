@@ -467,6 +467,19 @@ pub fn write_headers(tag: &str, text: &str) -> Result<RequestHeaders> {
 
 /// `curl` for one API call. `body` makes it a POST.
 pub fn request_cmd(url: &str, headers: &Path, body: Option<&str>) -> Cmd {
+    match body {
+        Some(b) => curl_cmd(url, headers, &["--data-binary", b]),
+        None => curl_cmd(url, headers, &[]),
+    }
+}
+
+/// GET with the query in a file, for a query with a secret in it.
+pub fn query_cmd(url: &str, headers: &Path, query: &Path) -> Cmd {
+    let query = format!("@{}", query.display());
+    curl_cmd(url, headers, &["-G", "--data-binary", &query])
+}
+
+fn curl_cmd(url: &str, headers: &Path, data: &[&str]) -> Cmd {
     let mut args: Vec<String> = vec![
         "-sS".into(),
         "--fail-with-body".into(),
@@ -475,10 +488,7 @@ pub fn request_cmd(url: &str, headers: &Path, body: Option<&str>) -> Cmd {
         "-H".into(),
         format!("@{}", headers.display()),
     ];
-    if let Some(b) = body {
-        args.push("--data-binary".into());
-        args.push(b.into());
-    }
+    args.extend(data.iter().map(|a| a.to_string()));
     args.push("--".into());
     args.push(url.into());
     Cmd::new("curl")
@@ -515,6 +525,57 @@ pub fn parse_login(text: &str) -> Option<(String, String, String)> {
         .unwrap_or("")
         .to_string();
     (is_token_like(&token) && is_token_like(&id)).then_some((id, name, token))
+}
+
+/// How long the server keeps a Quick Connect code.
+pub const QUICK_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+/// A Quick Connect request: the user approves `code` on a device that is
+/// signed in, and `secret` then gives us the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quick {
+    pub code: String,
+    pub secret: String,
+    pub approved: bool,
+}
+
+pub fn quick_enabled_url(server: &str) -> String {
+    format!("{server}/QuickConnect/Enabled")
+}
+
+/// POST, with an empty body.
+pub fn quick_start_url(server: &str) -> String {
+    format!("{server}/QuickConnect/Initiate")
+}
+
+/// Whether the code is approved. GET, with [`quick_query`].
+pub fn quick_state_url(server: &str) -> String {
+    format!("{server}/QuickConnect/Connect")
+}
+
+pub fn quick_query(secret: &str) -> String {
+    format!("secret={}", q(secret))
+}
+
+/// Answers like a password sign-in: see [`parse_login`].
+pub fn quick_login_url(server: &str) -> String {
+    format!("{server}/Users/AuthenticateWithQuickConnect")
+}
+
+pub fn quick_login_body(secret: &str) -> String {
+    format!("{{\"Secret\":{}}}", json_string(secret))
+}
+
+/// Reply of `Initiate` and `Connect`.
+pub fn parse_quick(text: &str) -> Option<Quick> {
+    let v = parse_json(text.trim())?;
+    let field = |name: &str| Some(v.get(name)?.as_str()?.to_string());
+    let (code, secret) = (field("Code")?, field("Secret")?);
+    (is_token_like(&code) && is_token_like(&secret)).then_some(Quick {
+        code,
+        secret,
+        approved: v.get("Authenticated").and_then(Json::as_bool) == Some(true),
+    })
 }
 
 /// A server's error reply in a sentence for the TV.
@@ -1529,6 +1590,30 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn quick_connect_replies() {
+        let waiting = r#"{"Authenticated":false,"Secret":"AB12","Code":"123456"}"#;
+        let quick = parse_quick(waiting).unwrap();
+        assert_eq!((&*quick.code, &*quick.secret), ("123456", "AB12"));
+        assert!(!quick.approved);
+        assert!(
+            parse_quick(&waiting.replace("false", "true"))
+                .unwrap()
+                .approved
+        );
+        assert!(parse_quick(r#"{"Secret":"AB12"}"#).is_none());
+        assert!(parse_quick("Quick connect is not active").is_none());
+        assert_eq!(quick_login_body("AB12"), r#"{"Secret":"AB12"}"#);
+        // The secret stays off the command line.
+        let cmd = query_cmd("http://nas/x", Path::new("h"), Path::new("secret-file"));
+        assert!(
+            cmd.args
+                .windows(2)
+                .any(|a| a == ["--data-binary", "@secret-file"])
+        );
+        assert!(cmd.args.contains(&"-G".to_string()));
     }
 
     #[test]

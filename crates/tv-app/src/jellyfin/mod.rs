@@ -23,6 +23,8 @@ use settings::Settings;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tv_input::Action;
 use tv_ui::canvas::Canvas;
@@ -42,6 +44,7 @@ const TOAST: Duration = Duration::from_secs(3);
 enum Msg {
     Servers(Vec<Server>),
     Login(Result<Account, String>),
+    Quick(QuickMsg),
     /// With the account it belongs to: the user may have switched since.
     Home(Account, Result<HomeData, String>, bool),
     Library(String, Result<Vec<Item>, String>, bool),
@@ -51,6 +54,13 @@ enum Msg {
     Picture(String, Option<String>),
     /// The server knows where the last video stopped.
     Watched,
+}
+
+enum QuickMsg {
+    /// The code to show, or why there is none (any more).
+    Code(Result<String, String>),
+    /// The server has Quick Connect turned off.
+    Off,
 }
 
 pub struct Jellyfin {
@@ -67,6 +77,8 @@ pub struct Jellyfin {
     /// Pictures the last frame wanted.
     wanted: RefCell<Vec<String>>,
     loading: HashSet<String>,
+    /// Set to true to end the running wait for a Quick Connect approval.
+    quick_stop: Arc<AtomicBool>,
     toast: Option<(String, Instant)>,
 }
 
@@ -88,6 +100,7 @@ impl Jellyfin {
             pictures: HashMap::new(),
             wanted: RefCell::new(Vec::new()),
             loading: HashSet::new(),
+            quick_stop: Arc::default(),
             toast: None,
         };
         section.carry_out(effects, false);
@@ -134,6 +147,8 @@ impl Jellyfin {
                 self.jobs
                     .spawn(move || Msg::Login(server::login(&device, &server, &user, &password)));
             }
+            FinEffect::QuickConnect(server) => self.quick_connect(device, server),
+            FinEffect::QuickConnectStop => self.stop_quick_connect(),
             FinEffect::LoadHome => self.load(move |a| {
                 let home = server::home(&device, &a);
                 Msg::Home(a, home, again)
@@ -196,6 +211,37 @@ impl Jellyfin {
         }
     }
 
+    /// Show a code, wait for its approval, sign in.
+    fn quick_connect(&mut self, device: String, server: Server) {
+        self.stop_quick_connect();
+        let stop = self.quick_stop.clone();
+        let (messages, ctx) = self.jobs.sender();
+        std::thread::spawn(move || {
+            let send = |msg| {
+                if !stop.load(Ordering::Relaxed) {
+                    let _ = messages.send(msg);
+                    ctx.request_repaint();
+                }
+            };
+            let quick = match server::quick_start(&device, &server) {
+                Ok(Some(quick)) => quick,
+                Ok(None) => return send(Msg::Quick(QuickMsg::Off)),
+                Err(e) => return send(Msg::Quick(QuickMsg::Code(Err(e)))),
+            };
+            send(Msg::Quick(QuickMsg::Code(Ok(quick.code.clone()))));
+            match server::quick_finish(&device, &server, &quick, &stop) {
+                Some(Ok(account)) => send(Msg::Login(Ok(account))),
+                Some(Err(e)) => send(Msg::Quick(QuickMsg::Code(Err(e)))),
+                None => {}
+            }
+        });
+    }
+
+    fn stop_quick_connect(&mut self) {
+        self.quick_stop.store(true, Ordering::Relaxed);
+        self.quick_stop = Arc::default();
+    }
+
     /// Ask the active account's server for something.
     fn load(&self, work: impl FnOnce(Account) -> Msg + Send + 'static) {
         if let Some(account) = self.accounts.active().cloned() {
@@ -231,12 +277,15 @@ impl Jellyfin {
             Msg::Servers(list) => self.fin.on_discovered(list),
             Msg::Login(result) => {
                 let result = result.map(|account| {
+                    self.stop_quick_connect();
                     self.accounts.add(account);
                     self.save_accounts();
                 });
                 let effects = self.fin.on_login(result);
                 self.carry_out(effects, false);
             }
+            Msg::Quick(QuickMsg::Code(result)) => self.fin.on_quick_code(result),
+            Msg::Quick(QuickMsg::Off) => self.fin.on_quick_off(),
             Msg::Home(account, result, again) => {
                 let current = self
                     .accounts
@@ -299,7 +348,8 @@ impl Jellyfin {
                     Screen::Connect {
                         servers: Scan::Busy,
                         ..
-                    } | Screen::SignIn { busy: true, .. }
+                    } | Screen::QuickConnect { .. }
+                        | Screen::SignIn { busy: true, .. }
                         | Screen::Library {
                             items: Scan::Busy,
                             ..

@@ -431,6 +431,11 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
         ),
         // Plex is off (see `fin::PLEX`), so these never open.
         Some(Screen::PlexLink { .. } | Screen::PlexServers { .. }) => {}
+        Some(Screen::QuickConnect {
+            server: s,
+            code,
+            index,
+        }) => draw_quick_connect(c, s, code, *index, now),
         Some(Screen::SignIn {
             server: s,
             step,
@@ -666,6 +671,80 @@ fn draw_connect(c: &C, f: &Fin, servers: &Scan<jf::Server>, index: usize, now: f
         y += 72.0;
     }
     error_line(c, f, 604.0);
+}
+
+/// Same page as the YouTube sign-in: a code to enter on another device.
+fn draw_quick_connect(c: &C, server: &jf::Server, code: &Scan<String>, index: usize, now: f64) {
+    let line = |y: f32, text: &str, size: f32, color: Color32, weight: Weight| {
+        c.text(640.0, y, Align2::CENTER_CENTER, text, size, color, weight);
+    };
+    c.glass(c.r(250.0, 90.0, 780.0, 540.0), 32.0);
+    icons::draw(c, "media", 640.0, 146.0, 46.0, theme::accent());
+    let title = c.fit(
+        &format!("Sign in to {}", server.name),
+        700.0,
+        28.0,
+        Weight::Semibold,
+    );
+    line(204.0, &title, 28.0, theme::text(), Weight::Semibold);
+    match code {
+        Scan::Done(v) if !v.is_empty() => {
+            line(
+                250.0,
+                "On your phone or computer, open Jellyfin and go to",
+                18.0,
+                theme::text2(),
+                Weight::Regular,
+            );
+            line(
+                288.0,
+                "Settings, Quick Connect",
+                30.0,
+                theme::accent(),
+                Weight::Semibold,
+            );
+            line(
+                326.0,
+                "and enter this code",
+                18.0,
+                theme::text2(),
+                Weight::Regular,
+            );
+            let k = 1.0 - (1.0 - c.appear("fin-quick", 0.4)).powi(3);
+            widgets::code(c, &code_parts(&v[0]), 366.0, 680.0, k);
+            let msg = "Waiting for you to enter it…";
+            let w = c.text_width(msg, 16.0, Weight::Medium) + 30.0;
+            widgets::busy_line(c, 640.0 - w / 2.0, 482.0, msg, true, now);
+        }
+        Scan::Failed(e) => {
+            icons::draw(c, "refresh", 640.0, 340.0, 30.0, theme::text3());
+            line(390.0, e, 19.0, theme::text2(), Weight::Medium);
+        }
+        _ => widgets::busy_line(c, 545.0, 380.0, "Getting a code…", true, now),
+    }
+    let actions = fin::quick_actions(code);
+    let width = |label: &str| c.text_width(label, 18.0, Weight::Semibold) + 56.0;
+    let total: f32 =
+        actions.iter().map(|a| width(a)).sum::<f32>() + 16.0 * (actions.len() - 1) as f32;
+    let mut x = 640.0 - total / 2.0;
+    for (i, label) in actions.iter().enumerate() {
+        let style = if i == index {
+            ButtonStyle::Primary
+        } else {
+            ButtonStyle::Secondary
+        };
+        let t = focus_t(c, ("fin-quick-act", label), i == index);
+        widgets::button(c, c.r(x, 536.0, width(label), 54.0), label, style, t);
+        x += width(label) + 16.0;
+    }
+}
+
+/// "123456" as "123-456": easier to read across the room.
+fn code_parts(code: &str) -> String {
+    match code.split_at_checked(code.len() / 2) {
+        Some((a, b)) if code.len() == 6 => format!("{a}-{b}"),
+        _ => code.to_string(),
+    }
 }
 
 fn error_line(c: &C, f: &Fin, y: f32) {

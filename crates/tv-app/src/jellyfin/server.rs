@@ -4,14 +4,19 @@
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
 use catfyn_core::fin::HomeData;
-use catfyn_core::jellyfin::{self as jf, Account, Item, Report, Server};
+use catfyn_core::jellyfin::{self as jf, Account, Item, Quick, Report, Server};
 use catfyn_core::process::{Cmd, Runner, SystemRunner};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Rows on the home page hold this many titles.
 const ROW_ITEMS: usize = 16;
 /// "Latest in …" rows, one per library.
 const LATEST_ROWS: usize = 5;
+/// How often to ask whether the Quick Connect code is approved.
+const QUICK_POLL: Duration = Duration::from_secs(3);
+const EXPIRED: &str = "The code has expired";
 
 fn run(cmd: &Cmd) -> Result<String, String> {
     match SystemRunner.run(cmd) {
@@ -56,8 +61,13 @@ pub fn login(device: &str, server: &Server, user: &str, password: &str) -> Resul
         headers.path(),
         Some(&format!("@{}", body.path().display())),
     ))?;
+    account(server, &reply)
+}
+
+/// The account in the server's answer to a sign-in.
+fn account(server: &Server, reply: &str) -> Result<Account, String> {
     let (user_id, user_name, token) =
-        jf::parse_login(&reply).ok_or("The server did not accept that")?;
+        jf::parse_login(reply).ok_or("The server did not accept that")?;
     Ok(Account {
         server: server.address.clone(),
         server_name: server.name.clone(),
@@ -66,6 +76,67 @@ pub fn login(device: &str, server: &Server, user: &str, password: &str) -> Resul
         token,
         ..Account::default()
     })
+}
+
+/// Get a Quick Connect code. `None`: this server has it turned off.
+pub fn quick_start(device: &str, server: &Server) -> Result<Option<Quick>, String> {
+    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
+    let ask = |url: String, body| run(&jf::request_cmd(&url, headers.path(), body));
+    if ask(jf::quick_enabled_url(&server.address), None)?.trim() != "true" {
+        return Ok(None);
+    }
+    let reply = ask(jf::quick_start_url(&server.address), Some(""))?;
+    jf::parse_quick(&reply)
+        .map(Some)
+        .ok_or_else(|| "The server gave no code".into())
+}
+
+/// Wait until the user approves the code, then sign in. `None`: `stop` was
+/// set before that.
+pub fn quick_finish(
+    device: &str,
+    server: &Server,
+    quick: &Quick,
+    stop: &AtomicBool,
+) -> Option<Result<Account, String>> {
+    let started = Instant::now();
+    loop {
+        std::thread::sleep(QUICK_POLL);
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        match quick_approved(device, server, &quick.secret) {
+            Ok(true) => return Some(quick_login(device, server, &quick.secret)),
+            Ok(false) => {}
+            // The server forgets a code that has expired.
+            Err(e) if e == jf::friendly_error("404") => return Some(Err(EXPIRED.into())),
+            // The network may come back while the code is still good.
+            Err(_) => {}
+        }
+        if started.elapsed() > jf::QUICK_LIFETIME {
+            return Some(Err(EXPIRED.into()));
+        }
+    }
+}
+
+fn quick_approved(device: &str, server: &Server, secret: &str) -> Result<bool, String> {
+    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
+    let query = jf::write_headers("quick", &jf::quick_query(secret)).map_err(|e| e.to_string())?;
+    let url = jf::quick_state_url(&server.address);
+    let reply = run(&jf::query_cmd(&url, headers.path(), query.path()))?;
+    Ok(jf::parse_quick(&reply).is_some_and(|q| q.approved))
+}
+
+fn quick_login(device: &str, server: &Server, secret: &str) -> Result<Account, String> {
+    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
+    let body =
+        jf::write_headers("quick", &jf::quick_login_body(secret)).map_err(|e| e.to_string())?;
+    let reply = run(&jf::request_cmd(
+        &jf::quick_login_url(&server.address),
+        headers.path(),
+        Some(&format!("@{}", body.path().display())),
+    ))?;
+    account(server, &reply)
 }
 
 // ------------------------------------------------------------------ browse

@@ -52,8 +52,9 @@ Az első indítás letölti a yt-dlp és a Deno programot ide: `%LOCALAPPDATA%\c
 ## Jellyfin
 
 1. Nyisd meg a Jellyfin csempét. Az app megkeresi a szervert a hálózaton. Ha nem találja, válaszd az Add a server gombot, és írd be a címét, például `192.168.1.10:8096`.
-2. Írd be a felhasználónevet és a jelszót. A jelszót az app nem tárolja, csak a szervertől kapott tokent.
-3. Az app legközelebb magától belép.
+2. Az app egy hatjegyű kódot mutat. Nyisd meg a Jellyfint a telefonodon vagy a böngészőben, ahol már be vagy lépve. Menj a Settings, Quick Connect részre, és írd be a kódot. Az app magától belép.
+3. Jelszóval is beléphetsz a Use a password gombbal. Ha a szerveren ki van kapcsolva a Quick Connect, az app rögtön a jelszót kéri.
+4. Az app legközelebb magától belép. A jelszót nem tárolja, csak a szervertől kapott tokent.
 
 Az app elküldi a szervernek, hol tartasz, így más eszközön is folytathatod a videót. A stáblistánál felajánlja a következő részt. Ezt a Settings alatt állíthatod.
 

@@ -1111,17 +1111,6 @@ fn short_url(url: &str) -> String {
     u.trim_end_matches('/').to_string()
 }
 
-/// How big to draw a sign-in code so it fits `max_w`: (letter size,
-/// space per letter, padding inside a part, gap between parts).
-fn code_layout(code: &str, max_w: f32) -> (f32, f32, f32, f32) {
-    let parts = code.split('-').filter(|p| !p.is_empty()).count().max(1) as f32;
-    let letters = code.chars().filter(|c| *c != '-').count().max(1) as f32;
-    // At full size: letters 40, 44 apart, 18 padding, 36 between parts.
-    let full = letters * 44.0 + parts * 36.0 + (parts - 1.0) * 36.0;
-    let k = (max_w / full).min(1.0);
-    (40.0 * k, 44.0 * k, 18.0 * k, 36.0 * k)
-}
-
 fn draw_sign_in(c: &C, v: &View, code: &Scan<(String, String)>) {
     backdrop(c, v, None);
     let panel = c.r(250.0, 90.0, 780.0, 540.0);
@@ -1169,46 +1158,7 @@ fn draw_sign_in(c: &C, v: &View, code: &Scan<(String, String)>) {
                 theme::text2(),
                 Weight::Regular,
             );
-            // The code in its parts ("QZY-PCK-NJB": three pills), each
-            // letter well apart; everything shrinks to fit the panel, so
-            // a longer code never runs off it.
-            let (size, step, pad, gap) = code_layout(user_code, 680.0);
-            let parts: Vec<&str> = user_code.split('-').filter(|p| !p.is_empty()).collect();
-            let widths: Vec<f32> = parts
-                .iter()
-                .map(|p| p.chars().count() as f32 * step + 2.0 * pad)
-                .collect();
-            let total = widths.iter().sum::<f32>() + gap * (parts.len().saturating_sub(1)) as f32;
-            let mut x = 640.0 - total / 2.0;
-            let h = size * 2.0;
-            for (pi, (part, w)) in parts.iter().zip(&widths).enumerate() {
-                let ki = (k * 1.6 - pi as f32 * 0.12).clamp(0.0, 1.0);
-                let r = c.r(x, 366.0 - 12.0 * (1.0 - ki), *w, h);
-                c.fill(r, 18.0, theme::rgba(theme::WHITE, (18.0 * ki) as u8));
-                c.top_highlight(r, 18.0, theme::rgba(theme::WHITE, (140.0 * ki) as u8));
-                c.outline(r, 18.0, 1.0, theme::rgba(theme::WHITE, (40.0 * ki) as u8));
-                let (_, cy) = c.to_design(r.center());
-                for (ci, ch) in part.chars().enumerate() {
-                    c.text(
-                        x + pad + step * (ci as f32 + 0.5),
-                        cy,
-                        Align2::CENTER_CENTER,
-                        &ch.to_string(),
-                        size,
-                        theme::rgba(theme::INK, (255.0 * ki) as u8),
-                        Weight::Semibold,
-                    );
-                }
-                if pi + 1 < parts.len() {
-                    // The dash between parts, as on the code people read.
-                    c.fill(
-                        c.r(x + w + gap / 2.0 - 7.0, cy - 1.5, 14.0, 3.0),
-                        1.5,
-                        theme::rgba(theme::WHITE, (90.0 * ki) as u8),
-                    );
-                }
-                x += w + gap;
-            }
+            widgets::code(c, user_code, 366.0, 680.0, k);
             let msg = "Waiting for you to enter it…";
             let w = c.text_width(msg, 16.0, Weight::Medium) + 30.0;
             widgets::busy_line(c, 640.0 - w / 2.0, 490.0, msg, true, v.now);
@@ -1483,7 +1433,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sign_in_code_and_address_fit_the_panel() {
+    fn sign_in_address_is_shown_as_people_type_it() {
         assert_eq!(
             short_url("https://www.google.com/device"),
             "google.com/device"
@@ -1492,15 +1442,6 @@ mod tests {
             short_url("http://youtube.com/activate/"),
             "youtube.com/activate"
         );
-        // Google's usual code: full size, inside the 680 wide area.
-        let (size, step, pad, gap) = code_layout("QZY-PCK-NJB", 680.0);
-        assert_eq!(size, 40.0);
-        assert!(9.0 * step + 3.0 * 2.0 * pad + 2.0 * gap <= 680.0);
-        // A longer one shrinks to fit.
-        let code = "ABCD-EFGH-IJKL-MNOP";
-        let (size, step, pad, gap) = code_layout(code, 680.0);
-        assert!(size < 40.0);
-        assert!(16.0 * step + 4.0 * 2.0 * pad + 3.0 * gap <= 680.0 + 0.01);
     }
 
     #[test]
