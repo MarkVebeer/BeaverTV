@@ -228,13 +228,14 @@ impl Player {
 
     /// Starts mpv if it is not running.
     pub fn start(&mut self) -> io::Result<()> {
-        if let Some(running) = &mut self.running
-            && running.process.exit_status().is_none()
-            && running.client.get_property("pid").is_ok()
-        {
-            return Ok(());
+        if let Some(running) = &mut self.running {
+            if running.process.exit_status().is_none() && running.client.get_property("pid").is_ok()
+            {
+                return Ok(());
+            }
+            // Gone, or it hangs. Asking it to quit would only take longer.
+            self.running = None;
         }
-        self.end_process();
         let program = match &self.config.mpv {
             Some(path) => path.clone(),
             None => find_mpv()
@@ -242,13 +243,7 @@ impl Player {
         };
         let address = unique_address();
         let mut process = Process::start(&program, &arguments(&self.config, &address))?;
-        let stream = match connect(&address, &mut process) {
-            Ok(stream) => stream,
-            Err(e) => {
-                process.finish(Duration::ZERO);
-                return Err(e);
-            }
-        };
+        let stream = connect(&address, &mut process)?;
 
         let first_id = self.next_first_id;
         let progress = Arc::new(Progress::default());
@@ -420,8 +415,10 @@ impl Player {
     pub fn wait_event(&self, timeout: Duration) -> Option<Event> {
         self.events.recv_timeout(timeout).ok()
     }
+}
 
-    fn end_process(&mut self) {
+impl Drop for Player {
+    fn drop(&mut self) {
         if let Some(Running {
             client,
             mut process,
@@ -432,12 +429,6 @@ impl Player {
             process.finish(Duration::from_secs(if asked { 2 } else { 0 }));
             drop(client);
         }
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        self.end_process();
     }
 }
 
@@ -517,7 +508,9 @@ fn connect(address: &str, process: &mut Process) -> io::Result<Stream> {
             Err(e) => e,
         };
         if let Some(status) = process.exit_status() {
-            return Err(io::Error::other(format!("mpv did not start ({status})")));
+            return Err(io::Error::other(format!(
+                "mpv ended at once ({status}). It has to be version 0.39 or newer"
+            )));
         }
         if Instant::now() >= deadline {
             return Err(io::Error::new(
