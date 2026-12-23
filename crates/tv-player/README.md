@@ -1,63 +1,63 @@
 # tv-player
 
-Egy mpv folyamatot indít az app elején, és azt használja minden videóhoz. Az appban a YouTube és a Jellyfin külön `Player` példányt kap, mert az mpv nem tud szkriptet eltávolítani. Két videó között az mpv ablak nélkül vár.
+Starts one mpv process when the app starts, and uses it for every video. In the app, YouTube and Jellyfin each get their own `Player`, because mpv can't unload a script. Between two videos, mpv waits without a window.
 
 ```rust
 let mut player = Player::new(Config::default());
-player.start()?;                                  // az app indulásakor, háttérszálon
+player.start()?;                                  // when the app starts, on a background thread
 let id = player.play(Media::File(path), &PlayOptions { start: 90.0, ..PlayOptions::default() })?;
 while let Some(event) = player.poll_event() { /* Loaded, Ended, Back, Home, ... */ }
-player.stop()?;                                   // az mpv tovább fut
+player.stop()?;                                   // mpv keeps running
 ```
 
-- A `play` hívás előző `stop` nélkül is lecseréli a videót.
-- Az `Ended` esemény megadja az utolsó pozíciót, ebből lehet folytatni.
-- Ha az mpv leáll, a következő `play` újraindítja.
-- Ha az app összeomlik, a Windows az mpv-t is bezárja (Job Object).
-- A `PlayOptions::options` csak arra az egy videóra érvényes mpv beállításokat tartalmazza.
-- A `PlayOptions::subtitles` külön feliratfájljai a videó indulása után töltődnek be, egymástól függetlenül. Így egy elérhetetlen cím nem tartja fel a videót. A `select` mondja meg, melyik kapcsoljon be, mert az mpv nyelv szerinti választása (`slang`) ezeket nem látja.
-- Az mpv-ben futó szkriptek üzenetei `Event::Message` eseményként érkeznek.
-- A `Config::window` egy ablak azonosítója (`HWND`). Ha meg van adva, a videó abban az ablakban jelenik meg. A billentyűzet ilyenkor az ablaké marad, a gombokat a `keypress` paranccsal kell továbbadni.
-- A `Config::waker` minden esemény után lefut. Egui alatt ide való a `request_repaint`.
+- `play` replaces the current video, also without a `stop` first.
+- The `Ended` event has the last position, so the video can be resumed from there.
+- If mpv quits, the next `play` starts it again.
+- If the app crashes, Windows closes mpv too (Job Object).
+- `PlayOptions::options` holds mpv options that apply to that one video only.
+- The subtitle files in `PlayOptions::subtitles` load after the video has started, independently of each other. An address that doesn't answer can't hold up the video. `select` says which one to turn on, because mpv's choice by language (`slang`) doesn't see these.
+- Messages from scripts inside mpv arrive as `Event::Message`.
+- `Config::window` is the handle of a window (`HWND`). If it is set, the video appears in that window. The window then keeps the keyboard, and buttons have to be passed on with the `keypress` command.
+- `Config::waker` runs after every event. With egui, this is the place for `request_repaint`.
 
-## Gombok videó közben
+## Buttons during a video
 
-| Gomb | Mit csinál |
+| Button | What it does |
 |---|---|
-| Left, Right | 10 másodperc vissza, előre. Nyomva tartva ismétel |
-| OK (Enter), Space, Play/Pause | Szünet és folytatás. Nyomva tartva is egyszer számít |
-| Back (Esc, Backspace, Browser Back), Stop, ablak bezárása | `Event::Back` az appnak |
-| Home, Browser Home | `Event::Home` az appnak |
+| Left, Right | 10 seconds back or forward. Repeats while held |
+| OK (Enter), Space, Play/Pause | Pause and resume. Counts once, also when held |
+| Back (Esc, Backspace, Browser Back), Stop, closing the window | `Event::Back` for the app |
+| Home, Browser Home | `Event::Home` for the app |
 
-## Kipróbálás
+## Trying it out
 
 ```
-cargo run -p tv-player --example play -- elso.mkv masodik.mp4
+cargo run -p tv-player --example play -- first.mkv second.mp4
 cargo test -p tv-player -- --ignored
 ```
 
-A keresés sorrendje: `mpv` mappa a program mellett, majd a PATH. A példa és a tesztek a `TV_PLAYER_MPV` változóból is elfogadnak egy mpv útvonalat.
+mpv is looked for in the `mpv` folder next to the program, then on the PATH. The example and the tests also accept a path to mpv in the `TV_PLAYER_MPV` variable.
 
-## Feltételezések
+## Assumptions
 
-- Az mpv 0.39 vagy újabb. A régebbi nem ismeri a `--media-controls` kapcsolót, és nem indul el.
-- Várakozás közben az mpv-nek nincs ablaka (`--force-window=no`), így az app látszik. Beágyazva is csak videó közben van gyerekablaka.
-- A felhasználó saját mpv beállításai nem számítanak (`--no-config`).
-- A Back és a Home jelentéséről az app dönt, nem az mpv.
-- A YouTube yt-dlp beállításait és a két vezérlősávot a `tv-app` adja át, az `extra_args` és a `PlayOptions::options` mezőben.
+- mpv 0.39 or newer. Older versions don't know the `--media-controls` option and don't start.
+- While waiting, mpv has no window (`--force-window=no`), so the app is visible. When embedded, it also has a child window only during a video.
+- The user's own mpv settings don't count (`--no-config`).
+- The app decides what Back and Home mean, not mpv.
+- `tv-app` passes in the yt-dlp settings for YouTube and the two control bars, through `extra_args` and `PlayOptions::options`.
 
-## Az mpv mellékelése
+## Bundling mpv
 
-Az mpv külön program, külön folyamatban fut, és csak a named pipe köti össze az appal. A GPL ezt "aggregate" esetnek nevezi, így az app MIT licence maradhat. Ez a mi értelmezésünk, nem jogi tanács.
+mpv is a separate program in its own process, and only a named pipe connects it to the app. The GPL calls this an "aggregate", so the app's own code doesn't have to be under the GPL. This is our reading, not legal advice.
 
-- Az mpv alapból GPLv2 vagy újabb licencű ([Copyright](https://github.com/mpv-player/mpv/blob/master/Copyright)).
-- Az mpv.io által ajánlott shinchiro build az FFmpeg-et `--enable-gpl --enable-version3` kapcsolókkal fordítja ([ffmpeg.cmake](https://github.com/shinchiro/mpv-winbuild-cmake/blob/master/packages/ffmpeg.cmake)). Az egész csomagra ezért a GPLv3 vonatkozik.
+- mpv is under GPLv2 or later by default ([Copyright](https://github.com/mpv-player/mpv/blob/master/Copyright)).
+- The shinchiro build that mpv.io recommends compiles FFmpeg with `--enable-gpl --enable-version3` ([ffmpeg.cmake](https://github.com/shinchiro/mpv-winbuild-cmake/blob/master/packages/ffmpeg.cmake)). GPLv3 therefore applies to the whole package.
 
-Ha a telepítőbe bekerül, ezek kellenek:
+If mpv goes into the installer, this is needed:
 
-1. Az mpv maradjon külön, változatlan fájl, a saját licencszövegeivel (GPLv3 és az mpv `Copyright` fájlja).
-2. Az app licencoldala nevezze meg az mpv-t, a pontos verziót és a licencet.
-3. A letöltés mellett legyen elérhető a hozzá tartozó teljes forrás: mpv, FFmpeg, a többi könyvtár és a build szkriptek, pont abban a verzióban. A GPLv3 6d pontja más szerverre mutató linket is enged, de nekünk kell gondoskodnunk róla, hogy a forrás elérhető maradjon. Biztosabb saját másolatot feltölteni.
-4. Az app feltételei nem tilthatják az mpv cseréjét vagy módosítását.
+1. mpv stays a separate, unchanged file with its own license texts (GPLv3 and mpv's `Copyright` file).
+2. The app's license page names mpv, its exact version and its license.
+3. The complete matching source is available next to the download: mpv, FFmpeg, the other libraries and the build scripts, in exactly that version. Section 6d of the GPLv3 also allows a link to another server, but it is up to us to make sure the source stays available. Uploading our own copy is safer.
+4. The app's terms must not forbid replacing or modifying mpv.
 
-Ha az app az első indításkor a készítő oldaláról tölti le az mpv-t, akkor nem mi terjesztjük. Saját használatra egyik pont sem kell.
+If the app downloads mpv from its maker's site on the first start, we are not the ones distributing it. None of these points apply to personal use.
