@@ -239,7 +239,7 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
         shared.active.store(false, Ordering::SeqCst);
         ctx.request_repaint();
         // The user need not wait for this. The next video does.
-        crate::refresh::restore();
+        crate::refresh::restore(&player);
     }
 }
 

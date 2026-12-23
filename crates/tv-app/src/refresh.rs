@@ -62,6 +62,11 @@ pub fn fit(player: &mut Player, window: isize) {
             screen.set_rate(rate)
         };
         if done {
+            std::thread::sleep(SETTLE);
+        }
+        // mpv plays too fast or too slow when it believes in a rate that the
+        // screen does not have, so look at what it really does.
+        if done && screen.rate() == Some(rate) {
             tv_platform::log!(
                 "{fps:.3} pictures a second: the screen goes from {now} to {rate} Hz"
             );
@@ -70,7 +75,11 @@ pub fn fit(player: &mut Player, window: isize) {
                 usual,
                 rate,
             });
+        } else if done {
+            tv_platform::log!("the screen did not go to {rate} Hz, so it goes back");
+            screen.restore();
             std::thread::sleep(SETTLE);
+            *changed = None;
         }
         let _ = player.set_paused(paused);
         hold(&client, false);
@@ -81,12 +90,16 @@ pub fn fit(player: &mut Player, window: isize) {
     let _ = client.set_property("display-fps-override", told);
 }
 
-/// The player has closed: the screen is as before.
-pub fn restore() {
+/// The video has closed: the screen is as before, and `player` is ready for
+/// the next one.
+pub fn restore(player: &Player) {
     let mut changed = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = changed.take() {
         tv_platform::log!("the screen goes back to {} Hz", c.usual);
         c.screen.restore();
+        if let Ok(client) = player.client() {
+            let _ = client.set_property("display-fps-override", 0.0);
+        }
     }
 }
 
