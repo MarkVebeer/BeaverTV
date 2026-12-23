@@ -7,6 +7,7 @@ pub mod fin;
 pub mod jellyfin;
 pub mod net;
 pub mod plex;
+pub mod quality;
 pub mod upnext;
 
 pub use tv_core::error::{Error, Result};

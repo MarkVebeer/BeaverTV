@@ -427,7 +427,7 @@ pub fn headers(device_id: &str, token: Option<&str>) -> [(&'static str, String);
     ]
 }
 /// Percent-encode a query value.
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     crate::util::percent_encode(s)
 }
 
@@ -733,6 +733,8 @@ pub fn playback_info_body(a: &Account) -> String {
 /// A subtitle track the server serves as its own file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExternalSub {
+    /// The server's number for it.
+    pub index: Option<i64>,
     pub url: String,
     pub title: String,
     pub language: String,
@@ -769,8 +771,10 @@ pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
             if !is_sub || !external || !path.starts_with('/') || path.contains("..") {
                 continue;
             }
+            let index = st.get("Index").and_then(Json::as_f64);
             v.push(ExternalSub {
-                chosen: chosen.is_some() && st.get("Index").and_then(Json::as_f64) == chosen,
+                index: index.map(|i| i as i64),
+                chosen: chosen.is_some() && index == chosen,
                 url: format!("{}{path}", a.server),
                 title: st
                     .get("DisplayTitle")
@@ -1003,14 +1007,22 @@ pub enum Report {
     Stopped,
 }
 
-/// URL and JSON body of a playback report.
+/// URL and JSON body of a playback report. `session` is the server's name for
+/// a video that it converts, and empty for the file as it is.
 pub fn report(
     a: &Account,
     kind: Report,
     item_id: &str,
     seconds: f64,
     paused: bool,
+    session: &str,
 ) -> (String, String) {
+    // Without the name, the server ends a conversion during a long pause.
+    let method = if session.is_empty() {
+        "\"DirectPlay\"".to_string()
+    } else {
+        format!("\"Transcode\",\"PlaySessionId\":{}", json_string(session))
+    };
     let ticks = (seconds.max(0.0) * TICKS) as u64;
     let path = match kind {
         Report::Start => "Sessions/Playing",
@@ -1020,7 +1032,7 @@ pub fn report(
     (
         format!("{}/{path}", a.server),
         format!(
-            "{{\"ItemId\":{},\"PositionTicks\":{ticks},\"IsPaused\":{paused},\"PlayMethod\":\"DirectPlay\",\"CanSeek\":true}}",
+            "{{\"ItemId\":{},\"PositionTicks\":{ticks},\"IsPaused\":{paused},\"PlayMethod\":{method},\"CanSeek\":true}}",
             json_string(item_id)
         ),
     )
@@ -1230,7 +1242,7 @@ fn num(v: &Json, k: &str) -> Option<f64> {
     v.get(k).and_then(Json::as_f64)
 }
 
-fn text(v: &Json, k: &str) -> String {
+pub(crate) fn text(v: &Json, k: &str) -> String {
     v.get(k).and_then(Json::as_str).unwrap_or("").to_string()
 }
 
@@ -1608,7 +1620,10 @@ mod tests {
             "http://10.0.0.5:8096/Items/m1/Images/Backdrop/0?maxWidth=1280&quality=85&format=Png"
         );
         assert!(stream_url(&a, "m1").ends_with("/Videos/m1/stream?static=true&MediaSourceId=m1"));
-        let (url, body) = report(&a, Report::Progress, "m1", 90.5, true);
+        let (url, body) = report(&a, Report::Progress, "m1", 90.5, true, "");
+        assert!(body.contains("\"PlayMethod\":\"DirectPlay\"") && !body.contains("PlaySession"));
+        let converted = report(&a, Report::Progress, "m1", 90.5, true, "p1").1;
+        assert!(converted.contains("\"PlayMethod\":\"Transcode\",\"PlaySessionId\":\"p1\""));
         assert_eq!(url, "http://10.0.0.5:8096/Sessions/Playing/Progress");
         assert!(body.contains("\"PositionTicks\":905000000") && body.contains("\"IsPaused\":true"));
         let auth = auth_value("dev", Some("tok"));
@@ -1682,6 +1697,7 @@ mod tests {
             ]
         );
         let s = ExternalSub {
+            index: None,
             chosen: false,
             url: String::new(),
             title: "Eng,lish; forced=1".into(),
@@ -1689,6 +1705,7 @@ mod tests {
         };
         assert_eq!(sub_display_name(&s), "English forced1");
         let s = ExternalSub {
+            index: None,
             chosen: false,
             url: String::new(),
             title: "  ".into(),

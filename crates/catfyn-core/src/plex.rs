@@ -602,6 +602,7 @@ pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
         .filter_map(|s| {
             let key = path_of(s, "key");
             key.starts_with("/library/streams/").then(|| ExternalSub {
+                index: None,
                 chosen: false,
                 url: format!("{}{key}", a.server),
                 title: match text_of(s, "displayTitle") {
