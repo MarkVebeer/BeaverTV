@@ -4,7 +4,7 @@
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
 use catfyn_core::fin::HomeData;
-use catfyn_core::jellyfin::{self as jf, Account, Item, Quick, Report, Server};
+use catfyn_core::jellyfin::{self as jf, About, Account, Flag, Item, Quick, Report, Server};
 use catfyn_core::process::{Cmd, Runner, SystemRunner};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,9 +30,14 @@ fn run(cmd: &Cmd) -> Result<String, String> {
 
 /// GET (or POST `body`) with the account's token.
 fn call(device: &str, a: &Account, url: &str, body: Option<&str>) -> Result<String, String> {
+    send(device, a, |headers| jf::request_cmd(url, headers, body))
+}
+
+/// Run a request with the account's token. `request` gets the headers' file.
+fn send(device: &str, a: &Account, request: impl Fn(&Path) -> Cmd) -> Result<String, String> {
     let headers = jf::header_file(device, Some(&a.token))
         .map_err(|e| format!("Could not prepare the request ({e})"))?;
-    run(&jf::request_cmd(url, headers.path(), body)).map_err(|e| {
+    run(&request(headers.path())).map_err(|e| {
         if e == jf::friendly_error("401") {
             // Here it is the saved sign-in, not something just typed.
             "This sign-in has expired. Add the account again in the settings".into()
@@ -188,12 +193,27 @@ pub fn episodes(
     items(device, a, &jf::episodes_url(a, series, season))
 }
 
-/// One item with the user's own data (position, watched).
-pub fn item(device: &str, a: &Account, id: &str) -> Option<Item> {
+/// One item with the user's own data (position, watched), and who made it.
+pub fn item(device: &str, a: &Account, id: &str) -> Option<(Item, About)> {
     let body = call(device, a, &jf::item_url(a, id), None).ok()?;
     let mut item = jf::parse_single_item(&body)?;
     item.server = a.server.clone();
-    Some(item)
+    Some((item, jf::parse_about(&body)))
+}
+
+/// Titles like this one. Nothing on an error: the page is fine without.
+pub fn similar(device: &str, a: &Account, id: &str) -> Vec<Item> {
+    items(device, a, &jf::similar_url(a, id, ROW_ITEMS)).unwrap_or_default()
+}
+
+/// Set or take away a mark (watched, favorite).
+pub fn mark(device: &str, a: &Account, item: &str, flag: Flag, on: bool) -> Result<(), String> {
+    let url = jf::mark_url(a, item, flag);
+    send(device, a, |headers| match on {
+        true => jf::request_cmd(&url, headers, Some("")),
+        false => jf::delete_cmd(&url, headers),
+    })
+    .map(|_| ())
 }
 
 /// Download a picture into the cache; returns the PNG's path. Pictures need
@@ -244,7 +264,11 @@ pub fn stream(device: &str, a: &Account, item: &Item) -> Stream {
         .map(|body| jf::parse_external_subs(a, &body));
         let trouble = subs.as_ref().err().cloned();
         Stream {
-            item: fresh.join().ok().flatten().unwrap_or_else(|| item.clone()),
+            item: fresh
+                .join()
+                .ok()
+                .flatten()
+                .map_or_else(|| item.clone(), |(fresh, _)| fresh),
             url: jf::stream_url(a, &item.id),
             subs: subs.unwrap_or_default(),
             trouble,
@@ -272,8 +296,4 @@ pub fn segments(device: &str, a: &Account, item: &str) -> Option<String> {
 pub fn report(device: &str, a: &Account, item: &str, kind: Report, pos: f64, paused: bool) {
     let (url, body) = jf::report(a, kind, item, pos, paused);
     let _ = call(device, a, &url, Some(&body));
-}
-
-pub fn mark_watched(device: &str, a: &Account, item: &str) {
-    let _ = call(device, a, &jf::played_url(a, item), Some("{}"));
 }

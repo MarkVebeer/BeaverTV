@@ -16,7 +16,7 @@ mod watch;
 use crate::playback::{self, Exit, Playback};
 use crate::section::{Flow, Section};
 use catfyn_core::fin::{Fin, FinEffect, HomeData, Screen};
-use catfyn_core::jellyfin::{self as jf, Account, Accounts, Item, Server};
+use catfyn_core::jellyfin::{self as jf, About, Account, Accounts, Flag, Item, Server};
 use catfyn_core::scan::Scan;
 use eframe::egui;
 use settings::Settings;
@@ -53,7 +53,11 @@ enum Msg {
     Library(String, Result<Vec<Item>, String>),
     Seasons(String, Result<Vec<Item>, String>),
     Episodes(String, Result<Vec<Item>, String>),
-    Item(Option<Item>),
+    Item(Option<Box<(Item, About)>>),
+    /// Titles like the item with this id.
+    Similar(String, Vec<Item>),
+    /// The answer to a switch, and the account it was for.
+    Marked(Account, String, Flag, Result<(), String>),
     Picture(String, Option<String>),
     /// The server knows where the last video stopped.
     Watched,
@@ -181,8 +185,22 @@ impl Jellyfin {
             }
             FinEffect::LoadItem(id) => {
                 self.load(format!("item {id}"), move |a| {
-                    Msg::Item(server::item(&device, a, &id))
+                    Msg::Item(server::item(&device, a, &id).map(Box::new))
                 });
+            }
+            FinEffect::LoadSimilar { id, of } => {
+                self.load(format!("similar {id}"), move |a| {
+                    let list = server::similar(&device, a, &of);
+                    Msg::Similar(id, list)
+                });
+            }
+            FinEffect::Mark { id, flag, on } => {
+                if let Some(a) = self.accounts.active().cloned() {
+                    self.jobs.spawn(move || {
+                        let result = server::mark(&device, &a, &id, flag, on);
+                        Msg::Marked(a, id, flag, result)
+                    });
+                }
             }
             FinEffect::Play { item, from_start } => self.play(*item, from_start),
             FinEffect::SwitchAccount(i) => {
@@ -338,8 +356,15 @@ impl Jellyfin {
             }
             Msg::Episodes(season, result) => self.fin.on_episodes(&season, result),
             Msg::Item(item) => {
-                if let Some(item) = item {
-                    self.fin.refresh_item(item);
+                if let Some(answer) = item {
+                    self.fin.on_item(&answer.0, &answer.1);
+                }
+            }
+            Msg::Similar(id, list) => self.fin.on_similar(&id, &list),
+            Msg::Marked(account, id, flag, result) => {
+                if self.in_use(&account) {
+                    let effects = self.fin.on_marked(&id, flag, result);
+                    self.carry_out(effects);
                 }
             }
             Msg::Picture(url, path) => {

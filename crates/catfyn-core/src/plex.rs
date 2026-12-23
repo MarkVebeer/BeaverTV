@@ -482,6 +482,7 @@ pub fn parse_item(v: &Json, server: &str) -> Option<Item> {
         position: num(v, "viewOffset").map_or(0.0, |o| o / MS),
         played_pct: None,
         played,
+        favorite: false,
         has_primary: !thumb.is_empty(),
         backdrop_item: (!art.is_empty()).then(|| id.clone()),
         collection: String::new(),

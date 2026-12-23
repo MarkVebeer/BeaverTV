@@ -16,6 +16,8 @@
 //! | latest | `GET /Users/{u}/Items/Latest?ParentId={lib}` (bare array) |
 //! | a library | `GET /Users/{u}/Items?ParentId=…&Recursive=true&IncludeItemTypes=Movie,Series` |
 //! | seasons / episodes | `GET /Shows/{s}/Seasons`, `GET /Shows/{s}/Episodes?SeasonId=…` |
+//! | more like this | `GET /Items/{id}/Similar?userId={u}` |
+//! | watched / favorite | `POST` or `DELETE /UserPlayedItems/{id}?userId={u}`, `/UserFavoriteItems/{id}?userId={u}` |
 //! | images | `GET /Items/{id}/Images/{Primary|Backdrop/0}?maxWidth=…&format=Png` (no auth) |
 //! | play | `GET /Videos/{id}/stream?static=true` (direct play, any codec mpv can decode: 4K, HDR) |
 //! | progress | `POST /Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped` |
@@ -463,6 +465,11 @@ pub fn request_cmd(url: &str, headers: &Path, body: Option<&str>) -> Cmd {
         Some(b) => curl_cmd(url, headers, &["--data-binary", b]),
         None => curl_cmd(url, headers, &[]),
     }
+}
+
+/// DELETE, to take a mark away again.
+pub fn delete_cmd(url: &str, headers: &Path) -> Cmd {
+    curl_cmd(url, headers, &["-X", "DELETE"])
 }
 
 /// GET with the query in a file, for a query with a secret in it.
@@ -936,23 +943,94 @@ pub fn parse_media_segments(body: &str) -> Vec<MediaSegment> {
         .collect()
 }
 
-/// Mark an item watched for the user (`POST`).
-pub fn played_url(a: &Account, item_id: &str) -> String {
+/// What a user can switch on an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flag {
+    Watched,
+    Favorite,
+}
+
+/// `POST` switches a flag on, `DELETE` off. These are the routes since 10.9;
+/// 12.1 still has the older `/Users/{uid}/PlayedItems/{id}`, but only "for
+/// backwards compatibility", and later versions drop such ones.
+pub fn mark_url(a: &Account, item_id: &str, flag: Flag) -> String {
+    let route = match flag {
+        Flag::Watched => "UserPlayedItems",
+        Flag::Favorite => "UserFavoriteItems",
+    };
+    format!("{}/{route}/{}?userId={}", a.server, q(item_id), a.user_id)
+}
+
+/// Titles like this one. An episode has none, its series does.
+pub fn similar_url(a: &Account, item_id: &str, limit: usize) -> String {
     format!(
-        "{}/Users/{}/PlayedItems/{}",
+        "{}/Items/{}/Similar?userId={}&limit={limit}&fields={ITEM_FIELDS}",
         a.server,
-        a.user_id,
-        q(item_id)
+        q(item_id),
+        a.user_id
     )
 }
 
-/// One item with the user's data (`GET /Users/{uid}/Items/{id}`).
+/// One item with the user's data (`GET /Users/{uid}/Items/{id}`), and all its
+/// fields: this request takes no list of them.
 pub fn item_url(a: &Account, item_id: &str) -> String {
     format!("{}/Users/{}/Items/{}", a.server, a.user_id, q(item_id))
 }
 
 pub fn parse_single_item(body: &str) -> Option<Item> {
     parse_item(&crate::mpv::parse_json(body.trim())?)
+}
+
+/// Who made a title and what kind it is: the part of [`item_url`]'s answer
+/// that lists do not have.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct About {
+    pub genres: Vec<String>,
+    pub directors: Vec<String>,
+    pub cast: Vec<Person>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// The character.
+    pub role: String,
+    pub has_picture: bool,
+}
+
+pub fn parse_about(body: &str) -> About {
+    let Some(v) = parse_json(body.trim()) else {
+        return About::default();
+    };
+    let list = |name| v.get(name).and_then(Json::as_arr).unwrap_or_default();
+    let mut about = About {
+        genres: list("Genres")
+            .iter()
+            .filter_map(|g| Some(g.as_str()?.to_string()))
+            .collect(),
+        ..About::default()
+    };
+    for p in list("People") {
+        let person = Person {
+            id: text(p, "Id"),
+            name: text(p, "Name"),
+            role: text(p, "Role"),
+            has_picture: p.get("PrimaryImageTag").and_then(Json::as_str).is_some(),
+        };
+        if person.name.is_empty() {
+            continue;
+        }
+        match text(p, "Type").as_str() {
+            "Director" => about.directors.push(person.name),
+            // Someone with two characters is listed twice.
+            "Actor" | "GuestStar" if !about.cast.iter().any(|c| c.name == person.name) => {
+                about.cast.push(person);
+            }
+            _ => {}
+        }
+    }
+    about
 }
 
 /// Direct play (no transcoding: mpv decodes 4K / HDR / any codec itself).
@@ -1030,6 +1108,7 @@ pub struct Item {
     /// The server's own 0–100 figure (set when the runtime is unknown too).
     pub played_pct: Option<f32>,
     pub played: bool,
+    pub favorite: bool,
     pub has_primary: bool,
     /// Item that holds the backdrop (the series for an episode).
     pub backdrop_item: Option<String>,
@@ -1056,6 +1135,38 @@ impl Item {
             "Episode" => Kind::Episode,
             "CollectionFolder" | "UserView" => Kind::Library,
             _ => Kind::Other,
+        }
+    }
+
+    pub fn is(&self, flag: Flag) -> bool {
+        match flag {
+            Flag::Watched => self.played,
+            Flag::Favorite => self.favorite,
+        }
+    }
+
+    /// Like the server does it: both ways, a watched switch also forgets the
+    /// position.
+    pub fn set(&mut self, flag: Flag, on: bool) {
+        match flag {
+            Flag::Watched => {
+                self.played = on;
+                self.position = 0.0;
+                self.played_pct = None;
+            }
+            Flag::Favorite => self.favorite = on,
+        }
+    }
+
+    /// Take over what `flag` switches.
+    pub fn copy_mark(&mut self, flag: Flag, from: &Item) {
+        match flag {
+            Flag::Watched => {
+                self.played = from.played;
+                self.position = from.position;
+                self.played_pct = from.played_pct;
+            }
+            Flag::Favorite => self.favorite = from.favorite,
         }
     }
 
@@ -1189,6 +1300,10 @@ pub fn parse_item(v: &Json) -> Option<Item> {
             .map(|p| p as f32),
         played: user
             .and_then(|u| u.get("Played"))
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+        favorite: user
+            .and_then(|u| u.get("IsFavorite"))
             .and_then(Json::as_bool)
             .unwrap_or(false),
         has_primary,
@@ -1649,6 +1764,62 @@ mod tests {
     }
 
     #[test]
+    fn switches_and_similar_titles() {
+        let a = acct();
+        assert_eq!(
+            mark_url(&a, "m1", Flag::Watched),
+            "http://10.0.0.5:8096/UserPlayedItems/m1?userId=u1"
+        );
+        assert_eq!(
+            mark_url(&a, "m1", Flag::Favorite),
+            "http://10.0.0.5:8096/UserFavoriteItems/m1?userId=u1"
+        );
+        assert_eq!(
+            similar_url(&a, "m1", 16),
+            format!(
+                "http://10.0.0.5:8096/Items/m1/Similar?userId=u1&limit=16&fields={ITEM_FIELDS}"
+            )
+        );
+        let cmd = delete_cmd("http://nas/x", Path::new("h"));
+        assert!(cmd.args.windows(2).any(|a| a == ["-X", "DELETE"]));
+        assert_eq!(cmd.args.last().unwrap(), "http://nas/x");
+
+        let mut item = parse_single_item(
+            r#"{"Id":"m1","Type":"Movie","RunTimeTicks":100,"UserData":
+               {"PlaybackPositionTicks":50,"PlayedPercentage":50,"Played":false,"IsFavorite":true}}"#,
+        )
+        .unwrap();
+        assert!(item.is(Flag::Favorite) && !item.is(Flag::Watched));
+        item.set(Flag::Watched, true);
+        assert!(item.played && item.favorite && item.progress().is_none());
+        item.set(Flag::Favorite, false);
+        assert!(item.played && !item.favorite);
+    }
+
+    #[test]
+    fn genres_and_people_are_read() {
+        let about = parse_about(
+            r#"{"Id":"m1","Genres":["Drama","Mystery"],"People":[
+                {"Name":"Ada","Id":"p1","Role":"Keeper","Type":"Actor","PrimaryImageTag":"t"},
+                {"Name":"Bo","Id":"p2","Type":"GuestStar"},
+                {"Name":"Ada","Id":"p1","Role":"Her sister","Type":"Actor"},
+                {"Name":"Greta","Id":"p3","Type":"Director"},
+                {"Name":"Tom","Id":"p4","Type":"Writer"},{"Type":"Actor"}]}"#,
+        );
+        assert_eq!(about.genres, ["Drama", "Mystery"]);
+        assert_eq!(about.directors, ["Greta"]);
+        let cast: Vec<_> = about.cast.iter().map(|p| (&*p.name, &*p.role)).collect();
+        assert_eq!(cast, [("Ada", "Keeper"), ("Bo", "")]);
+        assert!(about.cast[0].has_picture && !about.cast[1].has_picture);
+        // Nothing known, or no answer that can be read.
+        assert_eq!(
+            parse_about(r#"{"Id":"m1","People":null}"#),
+            About::default()
+        );
+        assert_eq!(parse_about("Not Found"), About::default());
+    }
+
+    #[test]
     fn next_episode_lookup() {
         let a = Account {
             server: "http://10.0.0.5:8096".into(),
@@ -1667,10 +1838,6 @@ mod tests {
         assert_eq!(
             segments_url(&a, "ep5"),
             "http://10.0.0.5:8096/MediaSegments/ep5"
-        );
-        assert_eq!(
-            played_url(&a, "ep5"),
-            "http://10.0.0.5:8096/Users/u1/PlayedItems/ep5"
         );
         assert_eq!(
             item_url(&a, "ep6"),

@@ -11,7 +11,7 @@ use super::server::{self, Stream};
 use super::settings::{Settings, Subtitles, language};
 use crate::playback::{Exit, wait_for};
 use crate::skip::{Part, Skipper, Step};
-use catfyn_core::jellyfin::{self as jf, Account, Item, Kind, Report};
+use catfyn_core::jellyfin::{self as jf, Account, Flag, Item, Kind, Report};
 use catfyn_core::upnext::{self, UpNext};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -714,7 +714,9 @@ impl Reporter {
                     Note::Position(item, kind, pos, paused) => {
                         server::report(&device, &account, &item, kind, pos, paused);
                     }
-                    Note::Watched(item) => server::mark_watched(&device, &account, &item),
+                    Note::Watched(item) => {
+                        let _ = server::mark(&device, &account, &item, Flag::Watched, true);
+                    }
                 }
             }
             done();

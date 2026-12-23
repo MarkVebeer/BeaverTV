@@ -16,8 +16,9 @@
 //!           open tab's page. Home: Continue watching · Next up · Libraries ·
 //!           Latest in <library>… A library: a poster grid. Up from the first
 //!           row and Back go to the bar; Back there closes Catfyn
-//! Series    seasons row + episode list
-//! Details   Resume / Play from start / Go to series
+//! Series    watched switch · seasons row · episode list
+//! Details   buttons (Resume / Play from start, watched, favorite, Go to
+//!           series) · cast · More like this
 //! Settings  accounts (OK = options: use, incognito, sign out), Add
 //!           account, next-episode autoplay and countdown
 //! ```
@@ -25,7 +26,7 @@
 use crate::input::Action;
 #[cfg(test)]
 use crate::jellyfin::Account;
-use crate::jellyfin::{Accounts, Backend, Item, Kind, Server};
+use crate::jellyfin::{About, Accounts, Backend, Flag, Item, Kind, Server};
 use crate::osk::{Osk, OskEvent};
 use crate::plex::PlexServer;
 use crate::scan::Scan;
@@ -79,8 +80,20 @@ pub enum FinEffect {
         series: String,
         season: String,
     },
-    /// Load one item again, for the page that shows it.
+    /// Load everything about one item, for the page that shows it.
     LoadItem(String),
+    /// Load titles like `of`, for the page of the item `id`.
+    LoadSimilar {
+        id: String,
+        of: String,
+    },
+    /// Tell the server that an item is watched or a favorite, or not.
+    /// Answered with [`Fin::on_marked`].
+    Mark {
+        id: String,
+        flag: Flag,
+        on: bool,
+    },
     Play {
         item: Box<Item>,
         from_start: bool,
@@ -122,6 +135,16 @@ pub struct Row {
     pub libraries: bool,
 }
 
+impl Row {
+    /// Continue watching and Next up: landscape stills, and OK plays.
+    pub fn continues(&self) -> bool {
+        self.title == CONTINUE || self.title == NEXT_UP
+    }
+}
+
+const CONTINUE: &str = "Continue watching";
+const NEXT_UP: &str = "Next up";
+
 /// Everything the Browse screen shows, loaded in one go.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HomeData {
@@ -150,21 +173,33 @@ pub fn one_per_series(items: &[Item]) -> Vec<Item> {
 }
 
 impl HomeData {
+    /// What is part way through. A switch on an item's page also ends that,
+    /// before the server's new list is here.
+    fn half_watched(&self) -> Vec<Item> {
+        let begun = |i: &&Item| i.position > 0.0 || i.played_pct.is_some_and(|p| p > 0.0);
+        let list: Vec<Item> = self.resume.iter().filter(begun).cloned().collect();
+        one_per_series(&list)
+    }
+
+    /// Next up, without what was marked as watched since.
+    fn unwatched_next(&self) -> Vec<Item> {
+        let list = self.next_up.iter().filter(|i| !i.played);
+        list.cloned().collect()
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         let mut v = Vec::new();
-        if !self.resume.is_empty() {
-            v.push(Row {
-                title: "Continue watching".into(),
-                items: one_per_series(&self.resume),
-                libraries: false,
-            });
-        }
-        if !self.next_up.is_empty() {
-            v.push(Row {
-                title: "Next up".into(),
-                items: self.next_up.clone(),
-                libraries: false,
-            });
+        for (title, items) in [
+            (CONTINUE, self.half_watched()),
+            (NEXT_UP, self.unwatched_next()),
+        ] {
+            if !items.is_empty() {
+                v.push(Row {
+                    title: title.into(),
+                    items,
+                    libraries: false,
+                });
+            }
         }
         if !self.libraries.is_empty() {
             v.push(Row {
@@ -187,10 +222,10 @@ impl HomeData {
 
     /// What to continue, newest first, no duplicates.
     pub fn continue_items(&self) -> Vec<Item> {
-        let mut v = one_per_series(&self.resume);
-        for i in &self.next_up {
-            if !v.iter().any(|x| x.id == i.id || same_series(x, i)) {
-                v.push(i.clone());
+        let mut v = self.half_watched();
+        for i in self.unwatched_next() {
+            if !v.iter().any(|x| x.id == i.id || same_series(x, &i)) {
+                v.push(i);
             }
         }
         v.truncate(12);
@@ -248,18 +283,15 @@ pub enum Screen {
     },
     Browse,
     Series {
-        series: Item,
+        series: Box<Item>,
         seasons: Scan<Item>,
         season: usize,
         episodes: Scan<Item>,
-        /// false = seasons row, true = episode list.
-        in_episodes: bool,
+        /// See [`series_area`].
+        area: SeriesArea,
         index: usize,
     },
-    Details {
-        item: Item,
-        index: usize,
-    },
+    Details(Box<Details>),
     /// Catfyn's settings: the
     /// accounts, "Add account", then playback (the [`SETTINGS_AUTOPLAY`]
     /// to [`SETTINGS_SKIP`] rows after the accounts).
@@ -289,6 +321,108 @@ pub struct LibraryPage {
     pub index: usize,
 }
 
+/// The part of a series page with focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesArea {
+    /// The button at the top: the watched switch, or "Try again" when the
+    /// seasons did not load.
+    Button,
+    Seasons,
+    Episodes,
+}
+
+/// Where the focus shows: on the button while there are no seasons.
+pub fn series_area(area: SeriesArea, seasons: &Scan<Item>) -> SeriesArea {
+    if seasons.items().is_empty() {
+        SeriesArea::Button
+    } else {
+        area
+    }
+}
+
+/// The page of one title. It shows at once with what the card knew; the rest
+/// follows from the server.
+#[derive(Debug, Clone)]
+pub struct Details {
+    pub item: Item,
+    pub button: DetailAction,
+    pub about: About,
+    /// "More like this".
+    pub similar: Vec<Item>,
+    /// That row has the focus, not the buttons.
+    pub in_similar: bool,
+    pub col: usize,
+}
+
+impl Details {
+    /// The button with focus. Another one may have gone with new data.
+    pub fn focused(&self) -> DetailAction {
+        let actions = detail_actions(&self.item);
+        if actions.contains(&self.button) {
+            self.button
+        } else {
+            actions[0]
+        }
+    }
+}
+
+/// A button on a title's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailAction {
+    /// Goes on where it stopped.
+    Play,
+    FromStart,
+    Watched,
+    Favorite,
+    Series,
+    Episodes,
+}
+
+impl DetailAction {
+    pub fn label(self, item: &Item) -> &'static str {
+        match self {
+            Self::Play if resumes(item) => "Resume",
+            Self::Play => "Play",
+            Self::FromStart => "Play from start",
+            Self::Watched if item.played => "Mark as unwatched",
+            Self::Watched => "Mark as watched",
+            Self::Favorite if item.favorite => "Remove from favorites",
+            Self::Favorite => "Favorite",
+            Self::Series => "Go to series",
+            Self::Episodes => "Episodes",
+        }
+    }
+}
+
+/// Far enough in to go on from there.
+fn resumes(item: &Item) -> bool {
+    item.position > 5.0
+}
+
+/// A switch the server has not confirmed yet. The screen shows it already.
+#[derive(Debug, Clone)]
+struct Change {
+    id: String,
+    flag: Flag,
+    /// What the user chose last.
+    wanted: bool,
+    /// What the server was asked for. One request at a time, so that they
+    /// arrive in order.
+    asked: bool,
+    /// What the server said yes to since the first press.
+    confirmed: Option<bool>,
+    /// The items it changed, as they were before the first press.
+    before: HashMap<String, Item>,
+    /// Home's focus before and after its rows changed.
+    focus: [(usize, Vec<usize>); 2],
+}
+
+/// Whether a switch on `id` changes `item`: marking a series marks its
+/// episodes.
+fn concerns(item: &Item, id: &str, flag: Flag) -> bool {
+    item.id == id || (flag == Flag::Watched && item.series_id == id)
+}
+
 pub const QUICK_NEW: &str = "New code";
 pub const QUICK_PASSWORD: &str = "Use a password";
 
@@ -301,21 +435,20 @@ pub fn quick_actions(code: &Scan<String>) -> &'static [&'static str] {
 }
 
 /// Details buttons for an item.
-pub fn detail_actions(item: &Item) -> Vec<&'static str> {
+pub fn detail_actions(item: &Item) -> Vec<DetailAction> {
     let mut v = Vec::new();
     if item.playable() {
-        if item.position > 5.0 {
-            v.push("Resume");
-            v.push("Play from start");
-        } else {
-            v.push("Play");
+        v.push(DetailAction::Play);
+        if resumes(item) {
+            v.push(DetailAction::FromStart);
         }
     }
-    if item.kind() == Kind::Episode && !item.series_id.is_empty() {
-        v.push("Go to series");
-    }
     if item.kind() == Kind::Series {
-        v.push("Episodes");
+        v.push(DetailAction::Episodes);
+    }
+    v.extend([DetailAction::Watched, DetailAction::Favorite]);
+    if matches!(item.kind(), Kind::Episode | Kind::Season) && !item.series_id.is_empty() {
+        v.push(DetailAction::Series);
     }
     v
 }
@@ -349,6 +482,7 @@ pub struct Fin {
     /// Nothing was pressed since Home was opened, so its rows take the focus
     /// when they arrive.
     landing: bool,
+    changes: Vec<Change>,
     /// Last error to show (sign-in, loading).
     pub error: Option<String>,
 }
@@ -367,6 +501,7 @@ impl Fin {
             header: true,
             header_tab: Tab::Home,
             landing: true,
+            changes: Vec::new(),
             error: None,
         };
         let eff = if accounts.active().is_some() {
@@ -394,6 +529,7 @@ impl Fin {
         self.header = true;
         self.header_tab = Tab::Home;
         self.landing = true;
+        self.changes.clear();
     }
 
     /// An on-screen keyboard has focus (typed characters go to it).
@@ -527,24 +663,42 @@ impl Fin {
                 };
                 self.open_series(series)
             }
-            _ => {
-                self.stack.push(Screen::Details { item, index: 0 });
-                vec![]
-            }
+            _ => self.open_details(item),
         }
+    }
+
+    fn open_details(&mut self, item: Item) -> Vec<FinEffect> {
+        let id = item.id.clone();
+        // An episode has nothing like it, its series does.
+        let of = match item.kind() {
+            Kind::Episode | Kind::Season if !item.series_id.is_empty() => item.series_id.clone(),
+            _ => id.clone(),
+        };
+        self.stack.push(Screen::Details(Box::new(Details {
+            button: detail_actions(&item)[0],
+            item,
+            about: About::default(),
+            similar: Vec::new(),
+            in_similar: false,
+            col: 0,
+        })));
+        vec![
+            FinEffect::LoadItem(id.clone()),
+            FinEffect::LoadSimilar { id, of },
+        ]
     }
 
     pub fn open_series(&mut self, series: Item) -> Vec<FinEffect> {
         let id = series.id.clone();
         self.stack.push(Screen::Series {
-            series,
+            series: Box::new(series),
             seasons: Scan::Busy,
             season: 0,
             episodes: Scan::Idle,
-            in_episodes: false,
+            area: SeriesArea::Seasons,
             index: 0,
         });
-        vec![FinEffect::LoadSeasons(id)]
+        vec![FinEffect::LoadSeasons(id.clone()), FinEffect::LoadItem(id)]
     }
 
     pub fn handle(&mut self, action: Action, accounts: &Accounts) -> Vec<FinEffect> {
@@ -780,64 +934,111 @@ impl Fin {
                 seasons,
                 season,
                 episodes,
-                in_episodes,
+                area,
                 index,
             } => {
                 let ns = seasons.items().len();
                 let ne = episodes.items().len();
+                if action == Action::Back {
+                    return self.back();
+                }
+                match series_area(*area, seasons) {
+                    SeriesArea::Button => {
+                        // The seasons do not take the focus from who was here.
+                        *area = SeriesArea::Button;
+                        match (action, &seasons) {
+                            (Action::Down, _) if ns > 0 => *area = SeriesArea::Seasons,
+                            // The press that opened the page may have been a
+                            // double one.
+                            (Action::Ok | Action::OkLong, Scan::Busy) => {}
+                            (Action::Ok | Action::OkLong, Scan::Failed(_)) => {
+                                *seasons = Scan::Busy;
+                                *area = SeriesArea::Seasons;
+                                return vec![FinEffect::LoadSeasons(series.id.clone())];
+                            }
+                            (Action::Ok | Action::OkLong, _) => {
+                                let series = series.clone();
+                                return self.toggle(&series, Flag::Watched);
+                            }
+                            _ => {}
+                        }
+                    }
+                    SeriesArea::Seasons => match action {
+                        Action::Left if *season > 0 => {
+                            *season -= 1;
+                            return load_season(series, seasons, *season, episodes, index);
+                        }
+                        Action::Right if *season + 1 < ns => {
+                            *season += 1;
+                            return load_season(series, seasons, *season, episodes, index);
+                        }
+                        Action::Ok | Action::OkLong => {
+                            return load_season(series, seasons, *season, episodes, index);
+                        }
+                        Action::Up => *area = SeriesArea::Button,
+                        Action::Down if ne > 0 => *area = SeriesArea::Episodes,
+                        _ => {}
+                    },
+                    SeriesArea::Episodes => match action {
+                        Action::Down => *index = (*index + 1).min(ne.saturating_sub(1)),
+                        Action::Up if *index == 0 => *area = SeriesArea::Seasons,
+                        Action::Up => *index -= 1,
+                        Action::Ok if *index < ne => {
+                            let it = episodes.items()[*index].clone();
+                            return vec![FinEffect::Play {
+                                item: Box::new(it),
+                                from_start: false,
+                            }];
+                        }
+                        Action::OkLong | Action::Options if *index < ne => {
+                            let it = episodes.items()[*index].clone();
+                            return self.open_details(it);
+                        }
+                        _ => {}
+                    },
+                }
+                vec![]
+            }
+            Screen::Details(page) if page.in_similar => {
                 match action {
                     Action::Back => return self.back(),
-                    Action::Left if !*in_episodes && *season > 0 => {
-                        *season -= 1;
-                        return load_season(series, seasons, *season, episodes, index);
+                    Action::Up => page.in_similar = false,
+                    Action::Left => page.col = page.col.saturating_sub(1),
+                    Action::Right => page.col = (page.col + 1).min(page.similar.len() - 1),
+                    Action::Ok => {
+                        let item = page.similar[page.col].clone();
+                        return self.open_item(item);
                     }
-                    Action::Right if !*in_episodes && *season + 1 < ns => {
-                        *season += 1;
-                        return load_season(series, seasons, *season, episodes, index);
-                    }
-                    Action::Ok | Action::OkLong if !*in_episodes => {
-                        return load_season(series, seasons, *season, episodes, index);
-                    }
-                    Action::Down if !*in_episodes && ne > 0 => *in_episodes = true,
-                    Action::Down if *in_episodes => *index = (*index + 1).min(ne.saturating_sub(1)),
-                    Action::Up if *in_episodes && *index == 0 => *in_episodes = false,
-                    Action::Up if *in_episodes => *index -= 1,
-                    Action::Ok if *in_episodes && *index < ne => {
-                        let it = episodes.items()[*index].clone();
-                        return vec![FinEffect::Play {
-                            item: Box::new(it),
-                            from_start: false,
-                        }];
-                    }
-                    Action::OkLong | Action::Options if *in_episodes && *index < ne => {
-                        let it = episodes.items()[*index].clone();
-                        self.stack.push(Screen::Details { item: it, index: 0 });
+                    Action::OkLong | Action::Options => {
+                        let item = page.similar[page.col].clone();
+                        return self.open_details(item);
                     }
                     _ => {}
                 }
                 vec![]
             }
-            Screen::Details { item, index } => {
-                let acts = detail_actions(item);
+            Screen::Details(page) => {
+                let acts = detail_actions(&page.item);
+                let focused = page.focused();
+                let at = acts.iter().position(|a| *a == focused).unwrap_or(0);
                 match action {
                     // The menu button also closes what it opened.
                     Action::Back | Action::Options => return self.back(),
-                    Action::Left | Action::Up => *index = index.saturating_sub(1),
-                    Action::Right | Action::Down => {
-                        *index = (*index + 1).min(acts.len().saturating_sub(1))
-                    }
+                    Action::Left => page.button = acts[at.saturating_sub(1)],
+                    Action::Right => page.button = acts[(at + 1).min(acts.len() - 1)],
+                    Action::Down => page.in_similar = !page.similar.is_empty(),
                     Action::Ok | Action::OkLong => {
-                        let item = item.clone();
-                        return match acts.get(*index).copied() {
-                            Some("Resume") | Some("Play") => vec![FinEffect::Play {
-                                item: Box::new(item),
-                                from_start: false,
-                            }],
-                            Some("Play from start") => vec![FinEffect::Play {
-                                item: Box::new(item),
-                                from_start: true,
-                            }],
-                            Some("Go to series") => {
+                        let item = page.item.clone();
+                        return match focused {
+                            act @ (DetailAction::Play | DetailAction::FromStart) => {
+                                vec![FinEffect::Play {
+                                    item: Box::new(item),
+                                    from_start: act == DetailAction::FromStart,
+                                }]
+                            }
+                            DetailAction::Watched => self.toggle(&item, Flag::Watched),
+                            DetailAction::Favorite => self.toggle(&item, Flag::Favorite),
+                            DetailAction::Series => {
                                 let series = Item {
                                     server: item.server.clone(),
                                     backend: item.backend,
@@ -850,8 +1051,7 @@ impl Fin {
                                 };
                                 self.open_series(series)
                             }
-                            Some("Episodes") => self.open_series(item),
-                            _ => vec![],
+                            DetailAction::Episodes => self.open_series(item),
                         };
                     }
                     _ => {}
@@ -972,13 +1172,12 @@ impl Fin {
                     if it.kind() == Kind::Library {
                         return self.open_item(it);
                     }
-                    self.stack.push(Screen::Details { item: it, index: 0 });
+                    return self.open_details(it);
                 }
             }
             Action::Ok => {
                 if let Some(it) = self.focused_item() {
-                    // Continue watching / Next up: play right away.
-                    if it.playable() && self.row < 2 && !rows[self.row].libraries {
+                    if it.playable() && rows[self.row].continues() {
                         return vec![FinEffect::Play {
                             item: Box::new(it),
                             from_start: false,
@@ -1033,7 +1232,7 @@ impl Fin {
             // The same menu as on the first page.
             Action::OkLong | Action::Options => {
                 let item = item.clone();
-                self.stack.push(Screen::Details { item, index: 0 });
+                return self.open_details(item);
             }
             a => match crate::util::grid_move(page.index, a, GRID_COLS, list.len()) {
                 Some(i) => page.index = i,
@@ -1041,6 +1240,147 @@ impl Fin {
             },
         }
         vec![]
+    }
+
+    // --------------------------------------------------------- switches
+
+    /// Every item that was loaded, wherever it shows.
+    fn each_item(&mut self, mut visit: impl FnMut(&mut Item)) {
+        if let Scan::Done(home) = &mut self.home {
+            for h in home {
+                let latest = h.latest.iter_mut().flat_map(|(_, items)| items);
+                h.resume
+                    .iter_mut()
+                    .chain(&mut h.next_up)
+                    .chain(latest)
+                    .for_each(&mut visit);
+            }
+        }
+        for page in self.pages.values_mut() {
+            page.items.items_mut().iter_mut().for_each(&mut visit);
+        }
+        for screen in &mut self.stack {
+            match screen {
+                Screen::Series {
+                    series,
+                    seasons,
+                    episodes,
+                    ..
+                } => {
+                    visit(series);
+                    seasons.items_mut().iter_mut().for_each(&mut visit);
+                    episodes.items_mut().iter_mut().for_each(&mut visit);
+                }
+                Screen::Details(page) => {
+                    visit(&mut page.item);
+                    page.similar.iter_mut().for_each(&mut visit);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Show a switch on everything it concerns.
+    fn show(&mut self, id: &str, flag: Flag, on: bool) {
+        self.each_item(|item| {
+            if concerns(item, id, flag) {
+                item.set(flag, on);
+            }
+        });
+    }
+
+    /// Show the switches the server does not know about yet, on items it
+    /// just sent.
+    fn show_changes(&mut self) {
+        for change in self.changes.clone() {
+            self.show(&change.id, change.flag, change.wanted);
+        }
+    }
+
+    /// Turn a switch of an item. The screen changes at once.
+    fn toggle(&mut self, item: &Item, flag: Flag) -> Vec<FinEffect> {
+        let (id, on) = (item.id.clone(), !item.is(flag));
+        let known = |c: &&mut Change| c.id == id && c.flag == flag;
+        if let Some(change) = self.changes.iter_mut().find(known) {
+            // The answer to the last press is still on its way.
+            change.wanted = on;
+            self.change_home(|f| f.show(&id, flag, on));
+            return vec![];
+        }
+        let mut before = HashMap::new();
+        self.each_item(|item| {
+            if concerns(item, &id, flag) {
+                before.insert(item.id.clone(), item.clone());
+            }
+        });
+        let old_focus = (self.row, self.cols.clone());
+        self.change_home(|f| f.show(&id, flag, on));
+        self.changes.push(Change {
+            id: id.clone(),
+            flag,
+            wanted: on,
+            asked: on,
+            confirmed: None,
+            before,
+            focus: [old_focus, (self.row, self.cols.clone())],
+        });
+        vec![FinEffect::Mark { id, flag, on }]
+    }
+
+    /// The server's answer to [`FinEffect::Mark`].
+    pub fn on_marked(
+        &mut self,
+        id: &str,
+        flag: Flag,
+        result: Result<(), String>,
+    ) -> Vec<FinEffect> {
+        let known = |c: &Change| c.id == id && c.flag == flag;
+        let Some(at) = self.changes.iter().position(known) else {
+            return vec![];
+        };
+        let change = &mut self.changes[at];
+        if result.is_ok() {
+            change.confirmed = Some(change.asked);
+            if change.wanted != change.asked {
+                // Pressed again since.
+                change.asked = change.wanted;
+                return vec![FinEffect::Mark {
+                    id: id.into(),
+                    flag,
+                    on: change.wanted,
+                }];
+            }
+        }
+        let change = self.changes.remove(at);
+        let mut effects = Vec::new();
+        if let Err(e) = result {
+            // The card comes back on Home. A page opened from it returns to it,
+            // unless the focus has moved since.
+            let [before, after] = change.focus;
+            let returns = self.stack.len() > 1 && (self.row, &self.cols) == (after.0, &after.1);
+            // The first request asked for the opposite of what it was.
+            let old = change.confirmed.unwrap_or(!change.asked);
+            let old_marks = change.before;
+            self.change_home(|f| match change.confirmed {
+                Some(on) => f.show(id, flag, on),
+                None => f.each_item(|item| {
+                    if let Some(old) = old_marks.get(&item.id) {
+                        item.copy_mark(flag, old);
+                    }
+                }),
+            });
+            if returns {
+                (self.row, self.cols) = before;
+            }
+            self.change_home(Self::show_changes);
+            if old != change.wanted {
+                effects.push(FinEffect::Toast(format!("Not saved. {e}")));
+            }
+        }
+        // Next up and a series' own state are the server's to say, and answers
+        // still on their way may be older than the switch.
+        effects.extend(self.after_watching());
+        effects
     }
 
     // ---------------------------------------------------------- results
@@ -1204,7 +1544,10 @@ impl Fin {
     pub fn on_home(&mut self, result: Result<HomeData, String>) {
         match result {
             Ok(d) => {
-                self.change_home(|f| f.home = Scan::Done(vec![d]));
+                self.change_home(|f| {
+                    f.home = Scan::Done(vec![d]);
+                    f.show_changes();
+                });
                 self.error = None;
             }
             Err(_) if matches!(self.home, Scan::Done(_)) => {}
@@ -1270,36 +1613,68 @@ impl Fin {
         if let Tab::Library(id) = &self.tab {
             v.push(FinEffect::LoadLibrary(id.clone()));
         }
-        v.extend(self.stack.iter().filter_map(|s| {
+        for s in &self.stack {
             match s {
                 Screen::Series {
                     series,
                     seasons,
                     season,
                     ..
-                } => seasons
-                    .items()
-                    .get(*season)
-                    .map(|s| FinEffect::LoadEpisodes {
-                        series: series.id.clone(),
-                        season: s.id.clone(),
-                    }),
-                Screen::Details { item, .. } => Some(FinEffect::LoadItem(item.id.clone())),
-                _ => None,
+                } => {
+                    v.push(FinEffect::LoadItem(series.id.clone()));
+                    v.extend(
+                        seasons
+                            .items()
+                            .get(*season)
+                            .map(|s| FinEffect::LoadEpisodes {
+                                series: series.id.clone(),
+                                season: s.id.clone(),
+                            }),
+                    );
+                }
+                Screen::Details(page) => v.push(FinEffect::LoadItem(page.item.id.clone())),
+                _ => {}
             }
-        }));
+        }
         v
     }
 
-    pub fn refresh_item(&mut self, fresh: Item) {
+    /// Everything about one item. Its cards show the new state as well.
+    pub fn on_item(&mut self, fresh: &Item, about: &About) {
+        self.change_home(|f| {
+            f.each_item(|item| {
+                if item.id == fresh.id {
+                    item.copy_mark(Flag::Watched, fresh);
+                    item.copy_mark(Flag::Favorite, fresh);
+                }
+            });
+            for s in &mut f.stack {
+                match s {
+                    Screen::Series { series, .. } if series.id == fresh.id => {
+                        **series = fresh.clone();
+                    }
+                    Screen::Details(page) if page.item.id == fresh.id => {
+                        page.item = fresh.clone();
+                        page.about = about.clone();
+                    }
+                    _ => {}
+                }
+            }
+            f.show_changes();
+        });
+    }
+
+    /// Titles like the item `id`.
+    pub fn on_similar(&mut self, id: &str, list: &[Item]) {
         for s in &mut self.stack {
-            if let Screen::Details { item, index } = s
-                && item.id == fresh.id
+            if let Screen::Details(page) = s
+                && page.item.id == id
+                && page.similar.is_empty()
             {
-                *index = (*index).min(detail_actions(&fresh).len().saturating_sub(1));
-                *item = fresh.clone();
+                page.similar = list.to_vec();
             }
         }
+        self.show_changes();
     }
 
     /// A library's items. When there are some already, the focus stays on its
@@ -1308,6 +1683,7 @@ impl Fin {
         if let Some(page) = self.pages.get_mut(id) {
             reload_list(&mut page.items, &mut page.index, result);
         }
+        self.show_changes();
         self.settle();
     }
 
@@ -1337,6 +1713,7 @@ impl Fin {
                 eff = load_season(series, seasons, *season, episodes, index);
             }
         }
+        self.show_changes();
         eff
     }
 
@@ -1348,6 +1725,7 @@ impl Fin {
                 seasons,
                 season,
                 episodes,
+                area,
                 index,
                 ..
             } = s
@@ -1361,8 +1739,12 @@ impl Fin {
                 if first {
                     *index = episodes.items().iter().position(|x| !x.played).unwrap_or(0);
                 }
+                if episodes.items().is_empty() && *area == SeriesArea::Episodes {
+                    *area = SeriesArea::Seasons;
+                }
             }
         }
+        self.show_changes();
     }
 }
 
@@ -1508,6 +1890,26 @@ mod tests {
         ids.iter().map(|id| item(id, "Movie")).collect()
     }
 
+    /// Something half watched.
+    fn begun(id: &str, kind: &str) -> Item {
+        Item {
+            position: 600.0,
+            runtime: Some(1200.0),
+            ..item(id, kind)
+        }
+    }
+
+    /// What the page of `id` asks for when it opens.
+    fn page_loads(id: &str, of: &str) -> Vec<FinEffect> {
+        vec![
+            FinEffect::LoadItem(id.into()),
+            FinEffect::LoadSimilar {
+                id: id.into(),
+                of: of.into(),
+            },
+        ]
+    }
+
     /// On Home, with two libraries and three rows: Next up (n1, n2),
     /// Libraries (films, shows), Latest in films (m1, m2).
     fn at_home() -> (Fin, Accounts) {
@@ -1555,10 +1957,8 @@ mod tests {
         let (mut f, a) = in_films();
         f.handle(Right, &a);
         for open in [Options, OkLong] {
-            assert!(f.handle(open, &a).is_empty());
-            assert!(
-                matches!(f.stack.last(), Some(Screen::Details { item, .. }) if item.id == "f1")
-            );
+            assert_eq!(f.handle(open, &a), page_loads("f1", "f1"));
+            assert!(matches!(f.stack.last(), Some(Screen::Details(page)) if page.item.id == "f1"));
             f.handle(Options, &a);
             assert!(matches!(f.screen(), Some(Screen::Browse)));
             assert_eq!((f.library().unwrap().index, f.header), (1, false));
@@ -1647,7 +2047,7 @@ mod tests {
     fn a_page_returns_to_the_poster_it_was_opened_from() {
         let (mut f, a) = in_films();
         press(&mut f, &a, &[Right, Right, Ok]);
-        assert!(matches!(f.screen(), Some(Screen::Details { item, .. }) if item.id == "f2"));
+        assert!(matches!(f.screen(), Some(Screen::Details(page)) if page.item.id == "f2"));
         f.handle(Back, &a);
         assert_eq!((f.library().unwrap().index, f.header), (2, false));
         // The settings return to their button.
@@ -1988,7 +2388,13 @@ mod tests {
             Result::Ok(vec![item("s1", "Series"), item("m2", "Movie")]),
         );
         f.handle(Down, &a);
-        assert_eq!(f.handle(Ok, &a), vec![FinEffect::LoadSeasons("s1".into())]);
+        assert_eq!(
+            f.handle(Ok, &a),
+            vec![
+                FinEffect::LoadSeasons("s1".into()),
+                FinEffect::LoadItem("s1".into())
+            ]
+        );
         let mut s1 = item("se1", "Season");
         s1.played = true;
         let eff = f.on_seasons("s1", Result::Ok(vec![s1, item("se2", "Season")]));
@@ -2016,7 +2422,7 @@ mod tests {
         let a = signed_in();
         let (mut f, _) = Fin::open(&a);
         let mut data = HomeData {
-            resume: vec![item("m1", "Movie"), item("m2", "Movie")],
+            resume: vec![begun("m1", "Movie"), begun("m2", "Movie")],
             ..Default::default()
         };
         f.on_home(Result::Ok(data.clone()));
@@ -2030,13 +2436,320 @@ mod tests {
 
     #[test]
     fn details_actions() {
+        let labels =
+            |i: &Item| -> Vec<&str> { detail_actions(i).into_iter().map(|a| a.label(i)).collect() };
         let mut m = item("m", "Movie");
-        assert_eq!(detail_actions(&m), vec!["Play"]);
+        assert_eq!(labels(&m), ["Play", "Mark as watched", "Favorite"]);
         m.position = 600.0;
-        assert_eq!(detail_actions(&m), vec!["Resume", "Play from start"]);
+        m.played = true;
+        m.favorite = true;
+        assert_eq!(
+            labels(&m),
+            [
+                "Resume",
+                "Play from start",
+                "Mark as unwatched",
+                "Remove from favorites"
+            ]
+        );
         let mut e = item("e", "Episode");
         e.series_id = "s".into();
-        assert_eq!(detail_actions(&e), vec!["Play", "Go to series"]);
+        assert_eq!(
+            labels(&e),
+            ["Play", "Mark as watched", "Favorite", "Go to series"]
+        );
+        assert_eq!(
+            labels(&item("s", "Series")),
+            ["Episodes", "Mark as watched", "Favorite"]
+        );
+    }
+
+    fn page(f: &Fin) -> &Details {
+        match f.screen() {
+            Some(Screen::Details(page)) => page,
+            other => panic!("no title page: {other:?}"),
+        }
+    }
+
+    fn mark(id: &str, flag: Flag, on: bool) -> FinEffect {
+        FinEffect::Mark {
+            id: id.into(),
+            flag,
+            on,
+        }
+    }
+
+    /// The page of the half-watched film "half", opened from Home's Continue
+    /// watching (half, other). The focus is on the watched switch. "half" is
+    /// in the open library as well.
+    fn on_a_page() -> (Fin, Accounts) {
+        let (mut f, a) = in_films();
+        f.on_library("films", Result::Ok(vec![begun("half", "Movie")]));
+        f.on_home(Result::Ok(HomeData {
+            resume: vec![begun("half", "Movie"), begun("other", "Movie")],
+            ..home_data()
+        }));
+        press(&mut f, &a, &[Up, Left, Ok, Up]);
+        assert_eq!(f.focused_item().unwrap().id, "half");
+        assert_eq!(f.handle(Options, &a), page_loads("half", "half"));
+        press(&mut f, &a, &[Right, Right]);
+        assert_eq!(page(&f).focused(), DetailAction::Watched);
+        (f, a)
+    }
+
+    fn continue_ids(f: &Fin) -> Vec<String> {
+        let row = f.rows().into_iter().find(|r| r.title == CONTINUE);
+        row.map_or(Vec::new(), |r| r.items.into_iter().map(|i| i.id).collect())
+    }
+
+    #[test]
+    fn a_watched_switch_shows_everywhere_at_once() {
+        let (mut f, a) = on_a_page();
+        assert_eq!(f.handle(Ok, &a), [mark("half", Flag::Watched, true)]);
+        assert!(page(&f).item.played);
+        // Resume is gone, the focus stays on the switch.
+        assert_eq!(page(&f).focused(), DetailAction::Watched);
+        assert_eq!(
+            detail_actions(&page(&f).item)[0].label(&page(&f).item),
+            "Play"
+        );
+        assert_eq!(continue_ids(&f), ["other"]);
+        let film = &f.pages["films"].items.items()[0];
+        assert!(film.played && film.progress().is_none());
+        // Old news, asked for before: the switch stays.
+        f.on_item(&begun("half", "Movie"), &About::default());
+        f.on_library("films", Result::Ok(vec![begun("half", "Movie")]));
+        assert!(page(&f).item.played);
+        assert!(f.pages["films"].items.items()[0].played);
+        // Confirmed: the rest loads again.
+        let again = f.on_marked("half", Flag::Watched, Result::Ok(()));
+        assert_eq!(
+            again,
+            [FinEffect::LoadHome, FinEffect::LoadItem("half".into())]
+        );
+        // Its card is gone from the row, the next one has the focus.
+        f.handle(Back, &a);
+        assert_eq!(f.focused_item().unwrap().id, "other");
+        // From now on the server's word counts.
+        f.on_library("films", Result::Ok(vec![begun("half", "Movie")]));
+        assert!(!f.pages["films"].items.items()[0].played);
+    }
+
+    #[test]
+    fn a_switch_that_fails_goes_back() {
+        let (mut f, a) = on_a_page();
+        f.handle(Ok, &a);
+        let effects = f.on_marked("half", Flag::Watched, Err("No network".into()));
+        assert_eq!(effects[0], FinEffect::Toast("Not saved. No network".into()));
+        assert!(!page(&f).item.played);
+        assert_eq!(page(&f).item.position, 600.0);
+        assert_eq!(f.pages["films"].items.items()[0].position, 600.0);
+        assert_eq!(continue_ids(&f), ["half", "other"]);
+        // Back to the card it was opened from.
+        f.handle(Back, &a);
+        assert_eq!(f.focused_item().unwrap().id, "half");
+        // The same for a favorite.
+        f.handle(Options, &a);
+        press(&mut f, &a, &[Right, Right, Right, Ok]);
+        assert!(page(&f).item.favorite);
+        f.on_marked("half", Flag::Favorite, Err("No network".into()));
+        assert!(!page(&f).item.favorite);
+        assert_eq!(page(&f).item.position, 600.0);
+    }
+
+    #[test]
+    fn quick_presses_end_on_the_last_one() {
+        let (mut f, a) = on_a_page();
+        assert_eq!(f.handle(Ok, &a), [mark("half", Flag::Watched, true)]);
+        // Two more while the first is on its way: nothing to add.
+        assert!(press(&mut f, &a, &[Ok, Ok]).is_empty());
+        assert!(page(&f).item.played);
+        // And a third one: that is asked for after the first.
+        assert!(f.handle(Ok, &a).is_empty());
+        assert!(!page(&f).item.played);
+        assert_eq!(
+            f.on_marked("half", Flag::Watched, Result::Ok(())),
+            [mark("half", Flag::Watched, false)]
+        );
+        assert!(!page(&f).item.played);
+        // It fails: what the server said yes to counts.
+        let effects = f.on_marked("half", Flag::Watched, Err("No network".into()));
+        assert!(matches!(&effects[0], FinEffect::Toast(_)));
+        assert!(page(&f).item.played);
+        // Pressed back before the first one failed: as it was, all is well.
+        let (mut f, a) = on_a_page();
+        press(&mut f, &a, &[Ok, Ok]);
+        let effects = f.on_marked("half", Flag::Watched, Err("No network".into()));
+        assert_eq!(effects[0], FinEffect::LoadHome);
+        assert_eq!(page(&f).item.position, 600.0);
+        // Watched and favorite do not wait for each other.
+        assert_eq!(
+            press(&mut f, &a, &[Ok, Right, Ok]),
+            [
+                mark("half", Flag::Watched, true),
+                mark("half", Flag::Favorite, true)
+            ]
+        );
+        // One that fails leaves the other alone.
+        f.on_marked("half", Flag::Favorite, Result::Ok(()));
+        f.on_marked("half", Flag::Watched, Err("No network".into()));
+        assert!(page(&f).item.favorite && !page(&f).item.played);
+    }
+
+    #[test]
+    fn another_accounts_switch_is_forgotten() {
+        let (mut f, a) = on_a_page();
+        f.handle(Ok, &a);
+        f.on_login(Result::Ok(()));
+        assert!(
+            f.on_marked("half", Flag::Watched, Err("No network".into()))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_page_fills_in_and_keeps_its_button() {
+        let (mut f, a) = on_a_page();
+        let about = About {
+            genres: vec!["Drama".into()],
+            ..About::default()
+        };
+        // Watched on another device by now.
+        let fresh = Item {
+            played: true,
+            overview: "New".into(),
+            ..item("half", "Movie")
+        };
+        f.on_item(&fresh, &about);
+        assert_eq!(page(&f).about, about);
+        assert_eq!(page(&f).item.overview, "New");
+        assert_eq!(page(&f).focused(), DetailAction::Watched);
+        // An answer for another page changes nothing here.
+        f.on_item(&item("n1", "Movie"), &About::default());
+        assert_eq!(page(&f).about, about);
+        // The first button is still a press or two away, and no further.
+        press(&mut f, &a, &[Left, Left, Left]);
+        assert_eq!(page(&f).focused(), DetailAction::Play);
+    }
+
+    #[test]
+    fn similar_titles_open_and_return() {
+        let (mut f, a) = on_a_page();
+        // Nothing there yet: the buttons keep the focus.
+        f.handle(Down, &a);
+        assert!(!page(&f).in_similar);
+        f.on_similar("other", &movies(&["x"]));
+        assert!(page(&f).similar.is_empty());
+        f.on_similar("half", &[item("a", "Movie"), item("b", "Series")]);
+        press(&mut f, &a, &[Down, Right, Right]);
+        assert_eq!((page(&f).in_similar, page(&f).col), (true, 1));
+        f.handle(Left, &a);
+        assert_eq!(f.handle(Ok, &a), page_loads("a", "a"));
+        assert!(!page(&f).in_similar);
+        // Watched there: its poster here shows it.
+        press(&mut f, &a, &[Right, Ok, Back]);
+        assert!(page(&f).similar[0].played);
+        assert_eq!((page(&f).in_similar, page(&f).col), (true, 0));
+        // A series opens its seasons.
+        press(&mut f, &a, &[Right, Ok]);
+        assert!(matches!(f.screen(), Some(Screen::Series { series, .. }) if series.id == "b"));
+        f.handle(Back, &a);
+        assert_eq!((page(&f).in_similar, page(&f).col), (true, 1));
+        // Up: the button it came from.
+        f.handle(Up, &a);
+        assert_eq!(page(&f).focused(), DetailAction::Watched);
+        // An episode asks for titles like its series.
+        let mut e = item("e", "Episode");
+        e.series_id = "s".into();
+        assert_eq!(f.open_details(e), page_loads("e", "s"));
+    }
+
+    fn episode(id: &str) -> Item {
+        Item {
+            series_id: "s".into(),
+            ..begun(id, "Episode")
+        }
+    }
+
+    #[test]
+    fn a_series_has_a_watched_switch_above_its_seasons() {
+        let (mut f, a) = at_home();
+        f.open_series(item("s", "Series"));
+        let area = |f: &Fin| match f.screen() {
+            Some(Screen::Series { area, seasons, .. }) => series_area(*area, seasons),
+            _ => panic!("no series"),
+        };
+        // It loads: the button shows the focus, but a double OK on the card
+        // that led here does not mark a whole series.
+        assert_eq!(area(&f), SeriesArea::Button);
+        f.on_seasons("s", Err("No network".into()));
+        assert_eq!(area(&f), SeriesArea::Button);
+        assert_eq!(f.handle(Ok, &a), [FinEffect::LoadSeasons("s".into())]);
+        f.on_seasons("s", Result::Ok(vec![item("s1", "Season")]));
+        assert_eq!(area(&f), SeriesArea::Seasons);
+        f.on_episodes("s1", Result::Ok(vec![episode("e1"), episode("e2")]));
+        // Up from the episodes, one press at a time.
+        press(&mut f, &a, &[Down, Down]);
+        assert_eq!(area(&f), SeriesArea::Episodes);
+        for want in [
+            SeriesArea::Episodes,
+            SeriesArea::Seasons,
+            SeriesArea::Button,
+            SeriesArea::Button,
+        ] {
+            f.handle(Up, &a);
+            assert_eq!(area(&f), want);
+        }
+        assert_eq!(f.handle(Ok, &a), [mark("s", Flag::Watched, true)]);
+        let played = |f: &Fin| match f.screen() {
+            Some(Screen::Series {
+                series, episodes, ..
+            }) => (series.played, episodes.items().iter().all(|e| e.played)),
+            _ => panic!("no series"),
+        };
+        assert_eq!(played(&f), (true, true));
+        assert_eq!(
+            f.on_marked("s", Flag::Watched, Result::Ok(())),
+            [
+                FinEffect::LoadHome,
+                FinEffect::LoadItem("s".into()),
+                FinEffect::LoadEpisodes {
+                    series: "s".into(),
+                    season: "s1".into()
+                }
+            ]
+        );
+        // And one that fails.
+        f.handle(Ok, &a);
+        assert_eq!(played(&f), (false, false));
+        f.on_marked("s", Flag::Watched, Err("No network".into()));
+        assert_eq!(played(&f), (true, true));
+        f.handle(Down, &a);
+        assert_eq!(area(&f), SeriesArea::Seasons);
+    }
+
+    #[test]
+    fn ok_does_not_mark_a_series_while_it_loads() {
+        let (mut f, a) = at_home();
+        f.open_series(item("s", "Series"));
+        assert!(press(&mut f, &a, &[Ok, Down]).is_empty());
+        // Without any seasons the switch is what is left.
+        f.on_seasons("s", Result::Ok(vec![]));
+        assert_eq!(f.handle(Ok, &a), [mark("s", Flag::Watched, true)]);
+        assert!(f.handle(Back, &a).is_empty());
+        assert_eq!(f.focused_item().unwrap().id, "n1");
+    }
+
+    #[test]
+    fn only_continue_watching_and_next_up_play_right_away() {
+        let (mut f, a) = at_home();
+        // Without them, "Latest in films" is the second row.
+        f.on_home(Result::Ok(HomeData {
+            next_up: vec![],
+            ..home_data()
+        }));
+        f.handle(Down, &a);
+        assert_eq!(f.handle(Ok, &a), page_loads("m1", "m1"));
     }
 
     #[test]
@@ -2108,7 +2821,7 @@ mod tests {
     #[test]
     fn home_continue_items_merge() {
         let d = HomeData {
-            resume: vec![item("a", "Movie")],
+            resume: vec![begun("a", "Movie")],
             next_up: vec![item("a", "Movie"), item("b", "Episode")],
             ..Default::default()
         };
@@ -2118,14 +2831,14 @@ mod tests {
         // half-watched ones of the same show go; Next up's episode of that
         // show is a duplicate too.
         let ep = |id: &str, series: &str| {
-            let mut e = item(id, "Episode");
+            let mut e = begun(id, "Episode");
             e.series_id = series.into();
             e
         };
         let d = HomeData {
             resume: vec![
                 ep("s1e3", "show1"),
-                item("film", "Movie"),
+                begun("film", "Movie"),
                 ep("s1e2", "show1"),
                 ep("x2", "show2"),
             ],
@@ -2140,12 +2853,7 @@ mod tests {
 
     #[test]
     fn a_refresh_after_watching_keeps_the_focus() {
-        let item = |id: &str| Item {
-            id: id.into(),
-            name: id.into(),
-            kind_raw: "Movie".into(),
-            ..Item::default()
-        };
+        let item = |id: &str| begun(id, "Movie");
         let data = |resume: &[&str], next: &[&str]| HomeData {
             resume: resume.iter().map(|i| item(i)).collect(),
             next_up: next.iter().map(|i| item(i)).collect(),

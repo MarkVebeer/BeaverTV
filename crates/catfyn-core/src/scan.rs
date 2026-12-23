@@ -15,4 +15,11 @@ impl<T> Scan<T> {
             _ => &[],
         }
     }
+
+    pub fn items_mut(&mut self) -> &mut [T] {
+        match self {
+            Scan::Done(v) => v,
+            _ => &mut [],
+        }
+    }
 }
