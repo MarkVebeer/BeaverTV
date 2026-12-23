@@ -126,7 +126,7 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 
 **Speed** changes how fast a video plays. The button shows the speed when it is not the normal one.
 
-**Quality** in Jellyfin starts with the original file. For a smaller one the server converts the video while it plays, so it needs a moment to start, and the server has work to do. **Bandwidth**, the first line, is a limit in Mbps: Left and Right change it, OK or Back takes it. On *Auto*, 1080p gets up to 15 Mbps, 720p up to 6 and 480p up to 3. A file that is already small enough plays as it is. The Jellyfin user has to be allowed to convert videos.
+**Quality** in Jellyfin starts with the original file. For a smaller one the server converts the video while it plays, so a change or a long jump takes a moment, and the server has work to do. How long depends on the server. **Bandwidth**, the first line, is a limit in Mbps: Left and Right change it, OK or Back takes it. On *Auto*, 1080p gets up to 15 Mbps, 720p up to 6 and 480p up to 3. A file that is already small enough plays as it is. The Jellyfin user has to be allowed to convert videos.
 
 **Dim when idle** in the menu turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
 

@@ -6,7 +6,7 @@ Every release has a section here, with **New**, **Changed** and **Fixed** as nee
 
 ### New
 
-- **Jellyfin: quality.** *Quality* on the control bar offers the original, 1080p, 720p and 480p. *Bandwidth* above them sets a limit in Mbps: Left and Right change it, OK or Back takes it. This helps when the connection to the server is slow. The video goes on from the same place, and the choice is kept for the next videos. It starts with the original. The server only has to work when the file is larger than what you picked.
+- **Jellyfin: quality.** *Quality* on the control bar offers the original, 1080p, 720p and 480p. *Bandwidth* above them sets a limit in Mbps: Left and Right change it, OK or Back takes it. This helps when the connection to the server is slow. The video goes on from the same place after a short wait while the server starts to convert it, and the choice is kept for the next videos. It starts with the original. The server only has to work when the file is larger than what you picked.
 
 ### Changed
 
