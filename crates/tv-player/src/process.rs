@@ -2,8 +2,9 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tv_platform::process::Held;
 
 const MPV: &str = "mpv.exe";
 
@@ -18,92 +19,32 @@ pub fn find_mpv() -> Option<PathBuf> {
     beside.into_iter().chain(on_path).find(|p| p.is_file())
 }
 
-pub struct Process {
-    child: Child,
-    _job: Option<job::Job>,
-}
+pub struct Process(Held);
 
 impl Process {
     pub fn start(program: &Path, args: &[String]) -> io::Result<Self> {
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        Ok(Self {
-            _job: job::Job::holding(&child).ok(),
-            child,
-        })
+            .stderr(Stdio::null());
+        Held::start(&mut command).map(Self)
     }
 
     /// Why the process is gone, or `None` while it runs.
     pub fn exit_status(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.try_wait().ok().flatten()
+        self.0.ended().ok().flatten()
     }
 
     /// Lets the next window mpv opens come to the front. Windows refuses that
     /// to a background process, and an mpv that has been idle is one.
     pub fn allow_foreground(&self) {
-        // SAFETY: no pointers involved. A refusal is harmless.
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(self.child.id());
-        }
+        tv_platform::windows::allow_front(self.0.id());
     }
 
     /// Waits for mpv to quit by itself, then ends it.
     pub fn finish(&mut self, grace: Duration) {
-        let deadline = Instant::now() + grace;
-        while self.exit_status().is_none() {
-            if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-mod job {
-    use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::process::Child;
-    use std::ptr::null;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-
-    /// Ends mpv when our process ends for any reason, a crash included. An
-    /// idle mpv has no window, so nobody would notice it staying behind.
-    pub struct Job(#[allow(dead_code)] OwnedHandle);
-
-    impl Job {
-        pub fn holding(child: &Child) -> io::Result<Self> {
-            // SAFETY: the job handle is checked and owned here; `info` matches
-            // the information class and the size given.
-            unsafe {
-                let handle = CreateJobObjectW(null(), null());
-                if handle.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let job = OwnedHandle::from_raw_handle(handle);
-                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                if SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    (&raw const info).cast(),
-                    size_of_val(&info) as u32,
-                ) == 0
-                    || AssignProcessToJobObject(handle, child.as_raw_handle()) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(Self(job))
-            }
-        }
+        self.0.finish(grace);
     }
 }
