@@ -20,7 +20,7 @@ YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a c
 TV kliens is a native Windows app written in Rust. It runs on top of your normal Windows, draws every menu itself, and never needs a mouse.
 
 > [!NOTE]
-> The app is in active development, and "TV kliens" is a working title. There is no installer yet, so you build it from source. Game streaming through Moonlight is built in, but has not been tried with a real stream yet. See [Project status](#project-status).
+> The app is in active development, and "TV kliens" is a working title. There is no installer yet, so you build it from source. See [Project status](#project-status).
 
 ## Features
 
@@ -212,7 +212,7 @@ Some tests need more than the source code, so they only run when asked for:
 | Home screen and controls | Working |
 | YouTube | Working. Linking a phone has not been tried with a real phone yet |
 | Jellyfin | Working |
-| Moonlight | Built in, not yet tried with a real stream |
+| Moonlight | Working |
 | Installer | Not started |
 
 ### Known limitations
