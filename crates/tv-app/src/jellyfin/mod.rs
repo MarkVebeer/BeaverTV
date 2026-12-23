@@ -340,6 +340,7 @@ impl Jellyfin {
             from_start,
             place: None,
             crashes: 0,
+            speed: 1.0,
             settings: self.settings.clone(),
             picked: Box::new(move |track| {
                 let _ = picks.send(Msg::Picked(track));

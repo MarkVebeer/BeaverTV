@@ -38,6 +38,9 @@ pub struct Watch {
     pub place: Option<f64>,
     /// How often mpv has gone away by itself in this visit.
     pub crashes: u32,
+    /// Kept from episode to episode, and through a crash. Every visit starts
+    /// with 1.
+    pub speed: f64,
     pub settings: Settings,
     /// Called when a track is picked, to keep the choice.
     pub picked: Box<dyn Fn(Track) + Send>,
@@ -99,6 +102,7 @@ impl Watch {
             // A graphics driver is what most likely ends mpv.
             let decoder = if self.crashes > 1 { "no" } else { "auto-safe" };
             let _ = client.set_property("hwdec", decoder);
+            let _ = client.set_property("speed", self.speed);
         }
         let mut item = self.item.clone();
         let mut from_start = self.from_start;
@@ -225,6 +229,9 @@ impl Watch {
 
             let state = player.state();
             last = state.position.unwrap_or(last);
+            if let Ok(speed) = client.get_property("speed") {
+                self.speed = speed.as_f64().unwrap_or(self.speed);
+            }
             if last_report.elapsed() >= REPORT_EVERY {
                 reports.send(item, Report::Progress, last, state.paused);
                 last_report = Instant::now();
