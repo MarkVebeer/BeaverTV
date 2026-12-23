@@ -47,7 +47,9 @@ Egy gombnyomás egy lépés. A Back arra a csempére visz vissza, ahol voltál. 
 
 Kijelentkezés: Settings, Accounts, majd tartsd nyomva az OK gombot a fiókodon.
 
-Az első indítás letölti a yt-dlp és a Deno programot ide: `%LOCALAPPDATA%\cattube\data`. A videókhoz mindkettő kell. A yt-dlp naponta frissíti magát.
+Az első indítás letölti a yt-dlp és a Deno programot ide: `%LOCALAPPDATA%\cattube\data`. A videókhoz mindkettő kell. Az app naponta megnézi, van-e újabb yt-dlp.
+
+Telefonról is választhatsz videót: Settings, Link a phone. Írd be a kódot a telefonod YouTube appjában, a Settings, Watch on TV, Link with TV code alatt. Utána a telefonon választott videó a TV-n indul. Az app addig fogad videót, amíg fut.
 
 ## Jellyfin
 
@@ -130,7 +132,6 @@ Másik Moonlight programot a `TV_KLIENS_MOONLIGHT` környezeti változóval adha
 
 - Párosított gépet az app nem tud törölni, mert a Moonlightnak nincs rá parancsa.
 - Stream alatt a kontroller Home gombja nem az appnak szól. Ott a Moonlight saját kombinációja lép ki: Start, Select, L1 és R1 együtt.
-- A YouTube telefonos párosítása (Link with TV code) még nincs bekötve.
 - A képernyő-billentyűzeten nincsenek magyar ékezetes betűk. Igazi billentyűzettel beírhatók.
 - A `catfyn-osd.lua` hangerőpanelje a CatosTV rendszeré, az appban nem jelenik meg.
 - A bejelentkezési tokenek titkosítás nélkül, a felhasználói mappában vannak.

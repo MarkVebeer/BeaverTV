@@ -1099,6 +1099,47 @@ mod live {
     }
 
     #[test]
+    #[ignore = "needs the internet, downloads yt-dlp"]
+    fn yt_dlp_is_unpacked_and_kept() {
+        let first = Instant::now();
+        println!(
+            "{} in {:?}",
+            tools::ensure(&data()).unwrap(),
+            first.elapsed()
+        );
+        assert!(player::yt_dlp_dir(&data()).join("yt-dlp.exe").is_file());
+        let kept = std::fs::read_to_string(data().join("yt-dlp.version")).unwrap();
+        assert!(!kept.is_empty(), "the newest version is not known");
+        let again = Instant::now();
+        println!(
+            "{} in {:?}",
+            tools::update(&data()).unwrap(),
+            again.elapsed()
+        );
+        assert!(
+            again.elapsed() < Duration::from_secs(10),
+            "downloaded twice"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn a_phone_gets_a_code() {
+        let config = data().join("phone");
+        let code = phone::code(&config).unwrap();
+        assert_eq!(code.replace(' ', "").len(), 12);
+        // The kept screen gets a new code.
+        assert!(phone::is_set_up(&config));
+        assert_ne!(phone::code(&config).unwrap(), code);
+        let (tx, asks) = std::sync::mpsc::channel();
+        let _phone = phone::start(config, Box::new(|| None), move |ask| {
+            let _ = tx.send(ask);
+        });
+        // Online and nobody there: nothing is asked for.
+        assert!(asks.recv_timeout(Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
     #[ignore = "needs the internet"]
     fn lists_search_and_pictures() {
         let ctx = ytc::context("en", "HU");

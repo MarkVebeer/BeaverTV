@@ -1,7 +1,7 @@
 //! Playing a video: mpv with yt-dlp finding the streams.
 //!
 //! YouTube changes often, and a yt-dlp from a distribution goes stale
-//! within weeks, so CatTube keeps its own copy (the official single-file
+//! within weeks, so CatTube keeps its own copy (the official
 //! release) up to date in its data folder.
 //! Full quality (above 360p) needs YouTube's
 //! script challenges solved, which yt-dlp does with a JavaScript runtime:
@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The Windows release brings its own Python.
-pub const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+pub const YT_DLP_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip";
+/// Leads to the page of the newest release.
+pub const YT_DLP_LATEST: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
 pub const DENO_URL: &str =
     "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 /// How often CatTube asks yt-dlp to update itself.
@@ -26,8 +29,21 @@ pub fn data_home() -> PathBuf {
     tv_platform::dirs::data_home("cattube")
 }
 
+/// Where yt-dlp is unpacked. The single `yt-dlp.exe` unpacks itself at every
+/// start, which takes longer than most of its work.
+pub fn yt_dlp_dir(data: &Path) -> PathBuf {
+    data.join("yt-dlp")
+}
+
+/// yt-dlp, or the single program of an older version of this app until the
+/// unpacked one is there.
 pub fn yt_dlp_path(data: &Path) -> PathBuf {
-    data.join("yt-dlp.exe")
+    let unpacked = yt_dlp_dir(data).join("yt-dlp.exe");
+    if unpacked.is_file() {
+        unpacked
+    } else {
+        data.join("yt-dlp.exe")
+    }
 }
 
 pub fn own_deno_path(data: &Path) -> PathBuf {
@@ -50,8 +66,27 @@ pub fn download_cmd(url: &str, out: &Path) -> Cmd {
         .timeout(Duration::from_secs(320))
 }
 
-/// Unpack Deno's zip with the `tar.exe` that Windows 10 (1803) and 11 bring;
-/// it reads zip files too.
+/// The version of the newest release: the last part of the address this
+/// prints.
+pub fn latest_cmd() -> Cmd {
+    Cmd::new("curl")
+        .args([
+            "-sSIL",
+            "--fail",
+            "-m",
+            "30",
+            "-o",
+            "NUL",
+            "-w",
+            "%{url_effective}",
+            "--",
+            YT_DLP_LATEST,
+        ])
+        .timeout(Duration::from_secs(40))
+}
+
+/// Unpack a zip with the `tar.exe` that Windows 10 (1803) and 11 bring; it
+/// reads zip files too.
 pub fn unzip_cmd(zip: &Path, dir: &Path) -> Cmd {
     Cmd::new("tar")
         .args([
@@ -59,15 +94,8 @@ pub fn unzip_cmd(zip: &Path, dir: &Path) -> Cmd {
             zip.display().to_string(),
             "-C".to_string(),
             dir.display().to_string(),
-            "deno.exe".to_string(),
         ])
         .timeout(Duration::from_secs(120))
-}
-
-pub fn update_cmd(yt_dlp: &Path) -> Cmd {
-    Cmd::new(yt_dlp.display().to_string())
-        .args(["-U", "--no-colors"])
-        .timeout(Duration::from_secs(180))
 }
 
 /// The JavaScript runtime yt-dlp is given: `deno:/path` (or `node:`).

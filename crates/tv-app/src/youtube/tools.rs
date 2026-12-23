@@ -1,6 +1,6 @@
 //! yt-dlp finds a video's streams and Deno runs YouTube's scripts for it.
 //! Both are downloaded on the first start into the app's own data folder.
-//! YouTube changes often, so yt-dlp updates itself once a day.
+//! YouTube changes often, so a newer yt-dlp is looked for once a day.
 
 use super::http::run;
 use super::now;
@@ -12,18 +12,13 @@ use std::path::Path;
 /// Takes as long as the downloads do: run it on a job thread.
 pub fn ensure(data: &Path) -> Result<String, String> {
     std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    let yt_dlp = player::yt_dlp_path(data);
     let checked = data.join("yt-dlp.checked");
-    if !yt_dlp.is_file() {
-        // Under another name until it is whole.
-        let part = yt_dlp.with_extension("part");
-        run(&player::download_cmd(player::YT_DLP_URL, &part))
-            .map_err(|_| "Could not download yt-dlp".to_string())?;
-        std::fs::rename(&part, &yt_dlp).map_err(|e| e.to_string())?;
-        touch(&checked);
-    } else if stale(&checked) {
-        let _ = run(&player::update_cmd(&yt_dlp));
-        touch(&checked);
+    if !player::yt_dlp_dir(data).is_dir() || stale(&checked) {
+        match update_yt_dlp(data) {
+            // The one that is there goes on working.
+            Err(e) if !player::yt_dlp_path(data).is_file() => return Err(e),
+            _ => touch(&checked),
+        }
     }
     if js_runtime(data).is_none() {
         let zip = data.join("deno.zip");
@@ -34,6 +29,45 @@ pub fn ensure(data: &Path) -> Result<String, String> {
         unpacked.map_err(|_| "Could not unpack Deno".to_string())?;
     }
     Ok(version(data))
+}
+
+/// Get the newest yt-dlp, unless it is here.
+fn update_yt_dlp(data: &Path) -> Result<(), String> {
+    let failed = |_| "Could not download yt-dlp".to_string();
+    let dir = player::yt_dlp_dir(data);
+    let kept = data.join("yt-dlp.version");
+    let page = run(&player::latest_cmd()).unwrap_or_default();
+    let newest = page.trim().split_once("/tag/").map_or("", |(_, tag)| tag);
+    let have = std::fs::read_to_string(&kept).unwrap_or_default();
+    if dir.is_dir() && (newest.is_empty() || newest == have) {
+        return Ok(());
+    }
+    // Under other names until it is whole.
+    let zip = data.join("yt-dlp.zip");
+    let (new, old) = (data.join("yt-dlp.new"), data.join("yt-dlp.old"));
+    let _ = std::fs::remove_dir_all(&new);
+    let _ = std::fs::remove_dir_all(&old);
+    let unpacked = run(&player::download_cmd(player::YT_DLP_URL, &zip))
+        .map_err(failed)
+        .and_then(|_| std::fs::create_dir_all(&new).map_err(|e| e.to_string()))
+        .and_then(|()| run(&player::unzip_cmd(&zip, &new)));
+    let _ = std::fs::remove_file(&zip);
+    unpacked?;
+    if !new.join("yt-dlp.exe").is_file() {
+        return Err("Could not unpack yt-dlp".into());
+    }
+    // This fails while yt-dlp runs. The next check tries again.
+    if dir.is_dir() {
+        std::fs::rename(&dir, &old).map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = std::fs::rename(&new, &dir) {
+        let _ = std::fs::rename(&old, &dir);
+        return Err(e.to_string());
+    }
+    let _ = std::fs::write(&kept, newest);
+    let _ = std::fs::remove_dir_all(&old);
+    let _ = std::fs::remove_file(data.join("yt-dlp.exe"));
+    Ok(())
 }
 
 /// The JavaScript runtime for yt-dlp (`deno:C:\\…`), if there is one yet.
