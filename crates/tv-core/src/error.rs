@@ -1,12 +1,8 @@
-//! Minimal error type for the dependency-free core crate.
-//!
-//! The GUI crate uses `anyhow`; the core crate must not depend on it, so it
-//! carries a small string-based error that converts cleanly into `anyhow`.
+//! The engines' error: a sentence for the user.
 
 use std::fmt;
 
-/// A human-readable error. Messages are shown to TV users in toasts and on
-/// the installer error page, so write them as short plain-language sentences.
+/// Its message is shown on the TV, so write short plain sentences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
@@ -19,7 +15,7 @@ impl Error {
         }
     }
 
-    /// Prefix the message with context, e.g. `"partitioning: sgdisk failed"`.
+    /// Prefix the message with context, e.g. `"sign-in: no answer"`.
     pub fn context(self, context: impl fmt::Display) -> Self {
         Self {
             message: format!("{context}: {}", self.message),

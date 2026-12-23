@@ -1,7 +1,5 @@
-//! A small JSON parser and string writer, enough for mpv's IPC.
-//!
-//! Taken from CatTube 1.0.6 (`cattube-core/src/mpv.rs`), MIT License,
-//! Copyright (c) 2026 coderastic. See `LICENSE-CatTube.txt`.
+//! A small JSON parser and string writer, for mpv's messages and the answers of
+//! the servers. From CatTube (MIT, see `LICENSE-CatTube.txt`).
 
 /// A parsed JSON value.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +45,8 @@ impl Json {
     }
 }
 
-/// YouTube's replies nest some 60 levels deep; still bounded.
+/// YouTube's replies nest some 60 levels deep, Jellyfin's only a few; still
+/// bounded.
 const MAX_JSON_DEPTH: usize = 128;
 
 /// Parse one JSON document (trailing whitespace allowed). Returns `None` on
