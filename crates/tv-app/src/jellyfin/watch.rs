@@ -542,6 +542,12 @@ impl Watch {
                 Some(Event::Exited) => return Err(Exit::Failed("The player stopped".into())),
                 Some(Event::Back) => return Err(Exit::Back),
                 Some(Event::Home) => return Err(Exit::Home),
+                None if stream.conversion.is_some() => {
+                    // It takes the server a moment. The line stays until then.
+                    if let Ok(client) = player.client() {
+                        osd(client, &["catfyn-toast", "The server prepares the video…"]);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1027,3 +1033,7 @@ mod tests {
         assert_eq!(card_event(&["something-else"]), None);
     }
 }
+
+#[cfg(test)]
+#[path = "demo_test.rs"]
+mod demo_test;

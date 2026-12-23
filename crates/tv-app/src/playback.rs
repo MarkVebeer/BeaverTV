@@ -54,20 +54,29 @@ pub fn opened(player: &mut Player) {
 /// Write down what decodes the video: the graphics card, or the processor when
 /// the card cannot.
 fn log_decoder(client: &Client) {
-    // mpv knows after the first pictures.
-    std::thread::sleep(Duration::from_secs(3));
     let text = |name| {
         let value = client.get_property(name).ok()?;
         value.as_str().map(str::to_string)
     };
-    let Some(codec) = text("video-format") else {
+    let number = |name| client.get_property(name).ok()?.as_f64();
+    let mut from = None;
+    // It can take a while when the server has to make the video.
+    for _ in 0..120 {
+        std::thread::sleep(Duration::from_millis(500));
+        let way = text("hwdec-current").filter(|way| way != "no" && !way.is_empty());
+        // mpv says "no" until the first picture, so look if it moves.
+        let now = number("time-pos");
+        let plays = now.is_some_and(|now| now > *from.get_or_insert(now) + 2.0);
+        if way.is_none() && !plays {
+            continue;
+        }
+        let codec = text("video-format").unwrap_or_default();
+        let what = format!("{codec}, {} lines", number("height").unwrap_or(0.0));
+        match way {
+            Some(way) => tv_platform::log!("the graphics card decodes the video ({what}, {way})"),
+            None => tv_platform::log!("the processor decodes the video ({what})"),
+        }
         return;
-    };
-    let height = client.get_property("height").ok().and_then(|h| h.as_f64());
-    let what = format!("{codec}, {} lines", height.unwrap_or(0.0));
-    match text("hwdec-current").as_deref() {
-        None | Some("no" | "") => tv_platform::log!("the processor decodes the video ({what})"),
-        Some(way) => tv_platform::log!("the graphics card decodes the video ({what}, {way})"),
     }
 }
 
