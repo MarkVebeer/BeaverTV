@@ -610,6 +610,16 @@ mod tests {
     }
 
     #[test]
+    fn matching_the_frame_rate_is_off_until_it_is_turned_on() {
+        let mut m = menu();
+        m.index = 6;
+        for on in [true, false] {
+            assert_eq!(m.press(Ok), Some(Task::Save));
+            assert_eq!(m.match_rate, on);
+        }
+    }
+
+    #[test]
     fn looking_alone_never_disturbs_what_the_user_started() {
         let (a, b) = (Update::sample("9.0.0"), Update::sample("9.1.0"));
         let ready = |u: &Update| Updates::Ready(u.clone(), PathBuf::from("setup.exe"));
@@ -641,7 +651,7 @@ mod tests {
     #[test]
     fn an_update_that_runs_is_not_started_twice() {
         let mut m = menu();
-        m.index = 5;
+        m.index = 7;
         m.updates = Updates::Looking;
         assert_eq!(m.press(Ok), None);
         m.updates = Updates::Failed("no".into());
