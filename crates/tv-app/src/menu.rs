@@ -27,17 +27,19 @@ enum Row {
     Autostart,
     OpenAt,
     Dim,
+    MatchRate,
     Update,
 }
 
 /// Exit is last of the ones about power: an accidental OK must not end the app.
-const ROWS: [Row; 7] = [
+const ROWS: [Row; 8] = [
     Row::Sleep,
     Row::ShutDown,
     Row::Exit,
     Row::Autostart,
     Row::OpenAt,
     Row::Dim,
+    Row::MatchRate,
     Row::Update,
 ];
 /// The row that is selected when the menu opens. A second press on it does no
@@ -91,6 +93,8 @@ pub struct Menu {
     /// The section that opens at the start, `None` for the home screen.
     open_at: Option<usize>,
     dim: u32,
+    /// The screen changes its rate for a video.
+    match_rate: bool,
     updates: Updates,
     error: Option<String>,
     jobs: Jobs<Message>,
@@ -99,7 +103,8 @@ pub struct Menu {
 impl Menu {
     pub fn new(ctx: &egui::Context, apps: Vec<&'static str>) -> Self {
         let text = std::fs::read_to_string(settings_path()).unwrap_or_default();
-        refresh::want(value(&text, "match_frame_rate") == Some("on"));
+        let match_rate = value(&text, "match_frame_rate") == Some("on");
+        refresh::want(match_rate);
         Self {
             open: false,
             index: 0,
@@ -107,6 +112,7 @@ impl Menu {
             autostart: false,
             open_at: parse_open_at(&text, &apps),
             dim: parse_dim(&text),
+            match_rate,
             apps,
             updates: Updates::Unknown,
             error: None,
@@ -212,6 +218,10 @@ impl Menu {
             Row::Autostart => Some(Task::Autostart(!self.autostart)),
             Row::OpenAt => self.turn_open_at(true),
             Row::Dim => self.turn_dim(true),
+            Row::MatchRate => {
+                self.match_rate = !self.match_rate;
+                Some(Task::Save)
+            }
             Row::Update => match self.updates {
                 Updates::Looking | Updates::Loading(_) => None,
                 _ => Some(Task::Update),
@@ -245,6 +255,7 @@ impl Menu {
                 Err(e) => self.fail("Windows did not save this", &e),
             },
             Task::Save => {
+                refresh::want(self.match_rate);
                 if let Err(e) = self.save() {
                     self.fail("The setting could not be saved", &e);
                 }
@@ -272,7 +283,9 @@ impl Menu {
     fn save(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(dirs::config_dir(dirs::APP))?;
         let name = self.open_at.map_or("Home", |i| self.apps[i]);
-        let text = format!("open_at = {name}\ndim_minutes = {}\n", self.dim);
+        let rate = if self.match_rate { "on" } else { "off" };
+        let dim = self.dim;
+        let text = format!("open_at = {name}\ndim_minutes = {dim}\nmatch_frame_rate = {rate}\n");
         std::fs::write(settings_path(), text)
     }
 
@@ -416,6 +429,10 @@ impl Menu {
                 };
                 ("Dim when idle", "", value, Some(RowKind::Choice), "moon")
             }
+            Row::MatchRate => {
+                let on = RowKind::Toggle(Some(self.match_rate));
+                ("Match frame rate", "", "", Some(on), "sync")
+            }
             Row::Update => (update.0.as_str(), update.1.as_str(), "", None, "download"),
         };
         let notice = row == Row::Update && self.has_update();
@@ -518,6 +535,7 @@ mod tests {
             apps: vec!["YouTube", "Jellyfin"],
             open_at: None,
             dim: 5,
+            match_rate: false,
             updates: Updates::Unknown,
             error: None,
             jobs: Jobs::new(&egui::Context::default()),
