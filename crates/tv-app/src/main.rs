@@ -42,8 +42,6 @@ use tv_ui::{motion, theme};
 use youtube::YouTube;
 
 const TITLE: &str = "BeaverTV";
-/// Seconds until the home screen goes dark.
-const DIM_AFTER: f64 = 5.0 * 60.0;
 /// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
 const RENDERER: &str = "BEAVERTV_RENDERER";
 
@@ -144,7 +142,7 @@ impl Window {
             return;
         }
         if home {
-            self.idle.look(now, Some(DIM_AFTER));
+            self.idle.look(now, self.shell.menu().dim_after());
         }
         for action in self.mapper.map(&events, now, self.shell.text_mode()) {
             self.shell.handle(ctx, action);

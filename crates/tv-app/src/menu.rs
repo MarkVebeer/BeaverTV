@@ -25,21 +25,25 @@ enum Row {
     ShutDown,
     Autostart,
     OpenAt,
+    Dim,
     Update,
 }
 
 /// Exit is last of the ones about power: an accidental OK must not end the app.
-const ROWS: [Row; 6] = [
+const ROWS: [Row; 7] = [
     Row::Sleep,
     Row::ShutDown,
     Row::Exit,
     Row::Autostart,
     Row::OpenAt,
+    Row::Dim,
     Row::Update,
 ];
 /// The row that is selected when the menu opens. A second press on it does no
 /// harm.
 const FIRST: usize = 3;
+/// Minutes until the home screen goes dark. Zero: never.
+const DIM: [u32; 3] = [0, 5, 15];
 
 /// What a button press asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +52,7 @@ enum Task {
     Sleep,
     ShutDown,
     Autostart(bool),
-    SaveOpenAt,
+    Save,
     Update,
 }
 
@@ -85,6 +89,7 @@ pub struct Menu {
     apps: Vec<&'static str>,
     /// The section that opens at the start, `None` for the home screen.
     open_at: Option<usize>,
+    dim: u32,
     updates: Updates,
     error: Option<String>,
     jobs: Jobs<Message>,
@@ -99,6 +104,7 @@ impl Menu {
             asking: None,
             autostart: false,
             open_at: parse_open_at(&text, &apps),
+            dim: parse_dim(&text),
             apps,
             updates: Updates::Unknown,
             error: None,
@@ -134,6 +140,11 @@ impl Menu {
     /// The section to open when the app starts.
     pub fn open_at(&self) -> Option<usize> {
         self.open_at
+    }
+
+    /// Seconds until the home screen goes dark, if it does.
+    pub fn dim_after(&self) -> Option<f64> {
+        (self.dim > 0).then(|| f64::from(self.dim) * 60.0)
     }
 
     pub fn show(&mut self) {
@@ -179,6 +190,8 @@ impl Menu {
             Action::Back | Action::Home | Action::Options => self.close(),
             Action::Left if row == Row::OpenAt => return self.turn_open_at(false),
             Action::Right if row == Row::OpenAt => return self.turn_open_at(true),
+            Action::Left if row == Row::Dim => return self.turn_dim(false),
+            Action::Right if row == Row::Dim => return self.turn_dim(true),
             Action::Ok => return self.choose(row),
             _ => {}
         }
@@ -196,6 +209,7 @@ impl Menu {
             }
             Row::Autostart => Some(Task::Autostart(!self.autostart)),
             Row::OpenAt => self.turn_open_at(true),
+            Row::Dim => self.turn_dim(true),
             Row::Update => match self.updates {
                 Updates::Looking | Updates::Loading(_) => None,
                 _ => Some(Task::Update),
@@ -209,7 +223,13 @@ impl Menu {
         let now = self.open_at.map_or(0, |i| i + 1);
         let next = (now + if forward { 1 } else { count - 1 }) % count;
         self.open_at = next.checked_sub(1);
-        Some(Task::SaveOpenAt)
+        Some(Task::Save)
+    }
+
+    fn turn_dim(&mut self, forward: bool) -> Option<Task> {
+        let now = DIM.iter().position(|d| *d == self.dim).unwrap_or(0);
+        self.dim = DIM[(now + if forward { 1 } else { DIM.len() - 1 }) % DIM.len()];
+        Some(Task::Save)
     }
 
     fn run(&mut self, ctx: &egui::Context, task: Task) {
@@ -222,7 +242,7 @@ impl Menu {
                 Ok(()) => self.autostart = on,
                 Err(e) => self.fail("Windows did not save this", &e),
             },
-            Task::SaveOpenAt => {
+            Task::Save => {
                 if let Err(e) = self.save() {
                     self.fail("The setting could not be saved", &e);
                 }
@@ -250,7 +270,8 @@ impl Menu {
     fn save(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(dirs::config_dir(dirs::APP))?;
         let name = self.open_at.map_or("Home", |i| self.apps[i]);
-        std::fs::write(settings_path(), format!("open_at = {name}\n"))
+        let text = format!("open_at = {name}\ndim_minutes = {}\n", self.dim);
+        std::fs::write(settings_path(), text)
     }
 
     /// The next step of an update: look, download, or start the installer.
@@ -338,12 +359,12 @@ impl Menu {
     fn draw_rows(&self, c: &Canvas, x: f32) {
         widgets::title(c, x + 4.0, 46.0, "Menu", 27.0);
         widgets::section(c, x + 4.0, 108.0, "Power");
-        widgets::section(c, x + 4.0, 338.0, "Settings");
+        widgets::section(c, x + 4.0, 304.0, "Settings");
         for (i, row) in ROWS.iter().enumerate() {
-            let y = 126.0 + i as f32 * 68.0 + if i < 3 { 0.0 } else { 26.0 };
+            let y = 126.0 + i as f32 * 56.0 + if i < 3 { 0.0 } else { 26.0 };
             let focused = self.open && self.asking.is_none() && i == self.index;
             let t = c.anim(("menu-row", i), if focused { 1.0 } else { 0.0 });
-            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 60.0), *row, t);
+            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 50.0), *row, t);
         }
         let (text, color) = match &self.error {
             Some(error) => (error.clone(), theme::rgb(theme::DANGER)),
@@ -361,14 +382,14 @@ impl Menu {
                 Weight::Medium,
             );
         };
-        line(592.0, &text, 15.0, color);
+        line(620.0, &text, 15.0, color);
         line(
-            616.0,
+            642.0,
             r"Log: %LOCALAPPDATA%\BeaverTV\logs",
             13.0,
             theme::text3(),
         );
-        line(662.0, "Back closes the menu", 13.0, theme::text3());
+        line(668.0, "Back closes the menu", 13.0, theme::text3());
     }
 
     fn draw_row(&self, c: &Canvas, rect: egui::Rect, row: Row, t: f32) {
@@ -384,6 +405,14 @@ impl Menu {
             Row::OpenAt => {
                 let name = self.open_at.map_or("Home", |i| self.apps[i]);
                 ("Open at start", "", name, Some(RowKind::Choice), "home")
+            }
+            Row::Dim => {
+                let value = match self.dim {
+                    0 => "Off",
+                    5 => "5 min",
+                    _ => "15 min",
+                };
+                ("Dim when idle", "", value, Some(RowKind::Choice), "moon")
             }
             Row::Update => (update.0.as_str(), update.1.as_str(), "", None, "download"),
         };
@@ -466,6 +495,13 @@ fn parse_open_at(text: &str, apps: &[&str]) -> Option<usize> {
     apps.iter().position(|a| *a == name)
 }
 
+fn parse_dim(text: &str) -> u32 {
+    value(text, "dim_minutes")
+        .and_then(|v| v.parse().ok())
+        .filter(|d| DIM.contains(d))
+        .unwrap_or(5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +515,7 @@ mod tests {
             autostart: false,
             apps: vec!["YouTube", "Jellyfin"],
             open_at: None,
+            dim: 5,
             updates: Updates::Unknown,
             error: None,
             jobs: Jobs::new(&egui::Context::default()),
@@ -528,13 +565,28 @@ mod tests {
         m.index = 4;
         let mut seen = Vec::new();
         for action in [Right, Ok, Right, Left] {
-            assert_eq!(m.press(action), Some(Task::SaveOpenAt));
+            assert_eq!(m.press(action), Some(Task::Save));
             seen.push(m.open_at);
         }
         assert_eq!(seen, [Some(0), Some(1), None, Some(1)]);
         assert_eq!(parse_open_at("open_at = Jellyfin\n", &m.apps), Some(1));
         assert_eq!(parse_open_at("open_at = Home\n", &m.apps), None);
         assert_eq!(parse_open_at("", &m.apps), None);
+    }
+
+    #[test]
+    fn dimming_goes_around_and_is_read_back() {
+        let mut m = menu();
+        m.index = 5;
+        let mut seen = Vec::new();
+        for action in [Right, Ok, Left] {
+            assert_eq!(m.press(action), Some(Task::Save));
+            seen.push(m.dim_after());
+        }
+        assert_eq!(seen, [Some(900.0), None, Some(900.0)]);
+        // The line is missing in the file of an older version.
+        let read = ["", "dim_minutes = 0", "dim_minutes = 15", "dim_minutes = x"];
+        assert_eq!(read.map(parse_dim), [5, 0, 15, 5]);
     }
 
     #[test]
