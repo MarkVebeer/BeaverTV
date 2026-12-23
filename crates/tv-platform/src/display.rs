@@ -93,9 +93,80 @@ impl Screen {
     }
 }
 
+/// The real number behind a rate of Windows, as mpv reads it.
+pub fn exact(rate: u32) -> f64 {
+    let whole = f64::from(rate);
+    match rate {
+        23 | 29 | 47 | 59 | 71 | 89 | 95 | 119 | 143 | 164 | 239 | 359 | 479 => {
+            (whole + 1.0) / 1.001
+        }
+        _ => whole,
+    }
+}
+
+/// How far the rate is from drawing every picture equally often. `None` when
+/// it is too far: more than between 23.976 and 24.
+fn misfit(rate: u32, fps: f64) -> Option<f64> {
+    let times = exact(rate) / fps;
+    let off = (times / times.round().max(1.0) - 1.0).abs();
+    (off < 0.0015).then_some(off)
+}
+
+/// The rate for a video with so many pictures a second. `None`: none of them
+/// is better than `usual`.
+pub fn pick(fps: f64, usual: u32, rates: &[u32]) -> Option<u32> {
+    if !(10.0..=240.0).contains(&fps) || misfit(usual, fps).is_some() {
+        return None;
+    }
+    rates
+        .iter()
+        .filter_map(|r| Some(((misfit(*r, fps)? * 2000.0).round() as u32, *r)))
+        // The nearest one. Of those that are as near, the fastest, because
+        // the menus move better on it.
+        .min_by_key(|(off, rate)| (*off, std::cmp::Reverse(*rate)))
+        .map(|(_, rate)| rate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_a_rate_that_draws_every_picture_equally_often() {
+        const TV: [u32; 7] = [23, 24, 25, 29, 50, 59, 60];
+        let film = 24.0 / 1.001;
+        assert_eq!(pick(film, 60, &TV), Some(23));
+        assert_eq!(pick(24.0, 60, &TV), Some(24));
+        assert_eq!(pick(25.0, 60, &TV), Some(50));
+        assert_eq!(pick(50.0, 60, &TV), Some(50));
+        assert_eq!(pick(60.0, 50, &TV), Some(60));
+        assert_eq!(pick(film, 60, &[24, 60]), Some(24));
+        assert_eq!(pick(film, 60, &[23, 60, 119, 120]), Some(119));
+    }
+
+    #[test]
+    fn leaves_the_screen_alone_when_it_fits_or_nothing_does() {
+        let film = 24.0 / 1.001;
+        for (fps, usual) in [
+            (30.0, 60),
+            (30.0 / 1.001, 60),
+            (film, 120),
+            (film, 144),
+            (60.0, 60),
+        ] {
+            assert_eq!(
+                pick(fps, usual, &[23, 24, 50, 60]),
+                None,
+                "{fps} on {usual}"
+            );
+        }
+        assert_eq!(pick(film, 60, &[50, 60]), None);
+        // More pictures than the screen can draw.
+        assert_eq!(pick(60.0, 50, &[30, 50]), None);
+        for strange in [0.0, 1.0, 1000.0, f64::NAN] {
+            assert_eq!(pick(strange, 60, &[23, 24, 60]), None);
+        }
+    }
 
     #[test]
     fn the_rate_of_now_is_one_of_the_rates() {
