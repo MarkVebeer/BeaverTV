@@ -194,6 +194,9 @@ impl Watch {
                             track.clone().keep(&mut self.settings);
                             (self.picked)(track);
                         }
+                        if let ["catfyn-subtitle-size", size] = args[..] {
+                            crate::subtitles::keep(size);
+                        }
                         if args.first() == Some(&"catfyn-skip-now") {
                             skip_now = true;
                         }

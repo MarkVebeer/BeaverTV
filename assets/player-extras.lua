@@ -1,5 +1,5 @@
--- What both control bars share: a line about what just happened, and the
--- offer to skip a part of the video. The app puts this file in the place of
+-- What both control bars share: a line about what just happened, the offer to
+-- skip a part of the video, and the size and delay of the subtitles. The app puts this file in the place of
 -- the line `--@include player-extras.lua` (`playback::script`).
 --
 -- Uses from the script around it: W, H, ACCENT, NAME ("cattube" or "catfyn"),
@@ -10,6 +10,7 @@
 --   NAME-skip offer LABEL  a part starts that can be skipped ("Skip intro")
 --   NAME-skip hide         it is over
 --   NAME-skip-now          to the app: the viewer wants to skip it
+--   NAME-subtitle-size N   to the app: keep this size (mpv's sub-scale)
 
 local toast = nil -- { text, timer }
 
@@ -123,4 +124,75 @@ function skip.render(a, lift)
     a:new_event()
     a:append(string.format("{\\an5\\pos(%.1f,%.1f)\\bord0\\shad0\\fs26\\b1\\1c&H1C1210&\\1a%s}OK",
         x + w - 62, y + h / 2, a8(1)))
+end
+
+-- The first rows of the subtitle menu. Left and Right change them, and the
+-- video behind the menu shows it at once. The app keeps the size. The delay
+-- is only for this video.
+local subtitles = {}
+local SUB_SIZES = { { "Small", 0.8 }, { "Normal", 1 }, { "Large", 1.25 }, { "Extra large", 1.5 } }
+
+local function sub_size()
+    local now, best = mp.get_property_number("sub-scale", 1), 1
+    for i, s in ipairs(SUB_SIZES) do
+        if math.abs(s[2] - now) < math.abs(SUB_SIZES[best][2] - now) then best = i end
+    end
+    return best
+end
+
+local function sub_delay()
+    return math.floor(mp.get_property_number("sub-delay", 0) * 10 + 0.5)
+end
+
+local size_row = {
+    text = function() return "Size:  ‹ " .. SUB_SIZES[sub_size()][1] .. " ›" end,
+    -- OK goes around.
+    turn = function(dir)
+        local i = sub_size()
+        i = dir == 0 and i % #SUB_SIZES + 1 or math.max(1, math.min(#SUB_SIZES, i + dir))
+        mp.set_property_number("sub-scale", SUB_SIZES[i][2])
+        mp.commandv("script-message", NAME .. "-subtitle-size", tostring(SUB_SIZES[i][2]))
+    end,
+}
+local delay_row = {
+    text = function()
+        local d = sub_delay()
+        return string.format("Delay:  ‹ %s%.1f s ›", d > 0 and "+" or "", d / 10)
+    end,
+    -- OK takes it back.
+    turn = function(dir)
+        mp.set_property_number("sub-delay", dir == 0 and 0 or (sub_delay() + dir) / 10)
+    end,
+}
+
+-- Put the rows above the tracks, unless "Off" is all there is.
+function subtitles.add_rows(items)
+    if #items < 2 then return end
+    for i, row in ipairs({ size_row, delay_row }) do
+        table.insert(items, i, { label = row.text(), row = row })
+    end
+end
+
+-- A key on the selected item: Left (-1), Right (1) or OK (0). False when it
+-- is not one of the rows.
+function subtitles.turn(item, dir)
+    if not item or not item.row then return false end
+    item.row.turn(dir)
+    item.label = item.row.text()
+    render()
+    return true
+end
+
+function subtitles.new_video()
+    mp.set_property_number("sub-delay", 0)
+end
+
+-- They move up above the controls while those show.
+local sub_margin = nil
+function subtitles.lift(up)
+    if sub_margin == nil then sub_margin = mp.get_property_number("sub-margin-y", 22) end
+    local want = up and 190 or sub_margin
+    if mp.get_property_number("sub-margin-y", want) ~= want then
+        mp.set_property_number("sub-margin-y", want)
+    end
 end

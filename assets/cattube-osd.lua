@@ -456,18 +456,8 @@ local function draw_timeline(a, pos, dur)
     a:append(string.format("{\\an9\\pos(1800,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
 end
 
--- Subtitles move up above the controls while they show.
-local sub_margin = nil
-local function lift_subs()
-    if sub_margin == nil then sub_margin = mp.get_property_number("sub-margin-y", 22) end
-    local want = (shown or peek_timer) and 190 or sub_margin
-    if mp.get_property_number("sub-margin-y", want) ~= want then
-        mp.set_property_number("sub-margin-y", want)
-    end
-end
-
 render = function()
-    lift_subs()
+    subtitles.lift(shown or peek_timer)
     if not shown and not menu then
         local a = assdraw.ass_new()
         if peek_timer then
@@ -647,11 +637,12 @@ local function build_menu(kind)
             }
         end
     end
-    local index = 1
+    if kind == "sub" then subtitles.add_rows(items) end
+    local index = nil
     for i, it in ipairs(items) do
-        if it.selected then index = i end
+        if it.selected or (not index and not it.row) then index = i end
     end
-    return { kind = kind, items = items, index = index }
+    return { kind = kind, items = items, index = index or 1 }
 end
 
 open_menu = function(kind)
@@ -668,6 +659,7 @@ local function menu_pick()
     if menu.kind == "comments" then return end
     local it = menu.items[menu.index]
     if not it then menu = nil; render(); return end
+    if subtitles.turn(it, 0) then return end
     if menu.kind == "speed" then
         mp.set_property("speed", it.id)
     elseif menu.kind == "quality" then
@@ -1387,6 +1379,7 @@ end)
 
 mp.register_script_message("cattube-video", function(id)
     current_video = id or ""
+    subtitles.new_video()
     if related then related_close() end
 end)
 mp.register_event("file-loaded", function()
@@ -1466,7 +1459,7 @@ local function on_left()
     notify()
     if card then card_move(-1); return end
     if related_key("left") then return end
-    if menu then return end
+    if menu then subtitles.turn(menu.items[menu.index], -1); return end
     if shown and on_bar then
         scrub(-1)
     elseif shown then
@@ -1482,7 +1475,7 @@ local function on_right()
     notify()
     if card then card_move(1); return end
     if related_key("right") then return end
-    if menu then return end
+    if menu then subtitles.turn(menu.items[menu.index], 1); return end
     if shown and on_bar then
         scrub(1)
     elseif shown then

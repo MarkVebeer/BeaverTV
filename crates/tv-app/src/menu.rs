@@ -28,14 +28,18 @@ enum Row {
     Update,
 }
 
+/// Exit is last of the ones about power: an accidental OK must not end the app.
 const ROWS: [Row; 6] = [
-    Row::Exit,
     Row::Sleep,
     Row::ShutDown,
+    Row::Exit,
     Row::Autostart,
     Row::OpenAt,
     Row::Update,
 ];
+/// The row that is selected when the menu opens. A second press on it does no
+/// harm.
+const FIRST: usize = 3;
 
 /// What a button press asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +138,7 @@ impl Menu {
 
     pub fn show(&mut self) {
         self.open = true;
-        self.index = 0;
+        self.index = FIRST;
         self.asking = None;
         self.error = None;
         // The installer and Windows can change it too.
@@ -495,8 +499,11 @@ mod tests {
     }
 
     #[test]
-    fn exit_is_the_first_row_and_back_only_closes_the_menu() {
-        assert_eq!(press(&mut menu(), &[Ok]), Some(Task::Exit));
+    fn an_accidental_ok_ends_nothing_and_back_only_closes_the_menu() {
+        let mut m = menu();
+        m.show();
+        assert_eq!(ROWS[m.index], Row::Autostart);
+        assert_eq!(press(&mut m, &[Up, Ok]), Some(Task::Exit));
         for action in [Back, Home, Options] {
             let mut m = menu();
             assert_eq!(press(&mut m, &[action]), None);
@@ -507,7 +514,7 @@ mod tests {
     #[test]
     fn shutting_down_needs_a_second_deliberate_step() {
         let mut m = menu();
-        assert_eq!(press(&mut m, &[Down, Down, Ok, Ok]), None);
+        assert_eq!(press(&mut m, &[Down, Ok, Ok]), None);
         assert_eq!(press(&mut m, &[Ok, Right, Back]), None);
         assert!(m.is_open());
         assert_eq!(press(&mut m, &[Ok, Right, Ok]), Some(Task::ShutDown));

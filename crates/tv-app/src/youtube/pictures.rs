@@ -1,6 +1,7 @@
 //! Thumbnails and channel pictures, kept in the cache folder.
 
 use super::http::download;
+use crate::cache::cached;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -34,7 +35,7 @@ fn blur_into(src: &Path, out: &Path) -> Option<()> {
 pub fn fetch_image(cache: &Path, url: &str) -> Option<String> {
     if let Some(base) = url.strip_suffix("#blur") {
         let path = image_path(cache, url);
-        if path.is_file() {
+        if cached(&path) {
             return Some(path.to_string_lossy().into_owned());
         }
         let src = fetch_image(cache, base)?;
@@ -45,7 +46,7 @@ pub fn fetch_image(cache: &Path, url: &str) -> Option<String> {
         return None;
     }
     let path = image_path(cache, url);
-    if path.is_file() {
+    if cached(&path) {
         return Some(path.to_string_lossy().into_owned());
     }
     let _ = std::fs::create_dir_all(path.parent()?);

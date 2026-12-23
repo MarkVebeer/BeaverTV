@@ -2,6 +2,24 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.6.0
+
+### New
+
+- **Subtitles: size and delay.** Open *Subtitles* on the control bar, in YouTube or Jellyfin. *Size* and *Delay* are above the tracks, and Left and Right change them. The size is kept, the delay is only for the video that plays.
+- **Hungarian accents** on the on-screen keyboard. Hold OK on a letter with a dot, for example *o* for ó, ö and ő.
+
+### Changed
+
+- The app runs only once. Starting it again brings the running one to the front.
+- The menu opens on *Start with Windows*, and *Exit BeaverTV* moved below *Shut down*, so pressing OK by accident no longer closes the app.
+- yt-dlp and Deno are only used when the download has the checksum that its makers published. The app now also looks for a newer Deno, once a week.
+- Pictures from YouTube and Jellyfin no longer fill the disk. At the start, the ones not shown for the longest time are deleted above 500 MB.
+
+### Fixed
+
+- Jellyfin: the control bar covered the subtitles. Now they move above it.
+
 ## 0.5.0
 
 ### New

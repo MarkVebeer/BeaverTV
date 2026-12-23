@@ -625,6 +625,9 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             }
 
             // ---- what the control bar asks for
+            if let Some(size) = messages.want("cattube-subtitle-size") {
+                crate::subtitles::keep(size);
+            }
             if let Some([on, lang, ..]) = messages.last("cattube-subtitle") {
                 let on = on == "yes";
                 s.subs_on = on;

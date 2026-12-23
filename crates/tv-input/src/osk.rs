@@ -8,6 +8,8 @@
 //! * D-pad moves between keys; Up/Down picks the key whose centre is closest
 //!   horizontally, so rows with wide keys still feel natural.
 //! * OK activates the focused key.
+//! * Holding OK on a letter that has accents opens them in a small row
+//!   ([`Osk::accents`]): Left/Right choose, OK types, Back closes.
 //! * Physical keyboard typing works at the same time. After a typed
 //!   character, focus jumps to **Done** so a physical Enter submits instead
 //!   of typing whatever key the remote cursor was resting on.
@@ -39,6 +41,23 @@ pub struct KeyCap {
     pub label: String,
     /// Width in grid units; every row sums to [`ROW_UNITS`].
     pub width: u8,
+}
+
+/// The accented letters of Hungarian behind a key.
+pub fn accents_of(c: char) -> &'static str {
+    match c {
+        'a' => "á",
+        'e' => "é",
+        'i' => "í",
+        'o' => "óöő",
+        'u' => "úüű",
+        'A' => "Á",
+        'E' => "É",
+        'I' => "Í",
+        'O' => "ÓÖŐ",
+        'U' => "ÚÜŰ",
+        _ => "",
+    }
 }
 
 pub const ROW_UNITS: u8 = 10;
@@ -76,6 +95,8 @@ pub struct Osk {
     /// The text field has focus (Up from the top key row): Left/Right
     /// move the caret, Backspace deletes before it.
     in_field: bool,
+    /// The accents of the focused key are open, and this one is selected.
+    accent: Option<usize>,
     pub max_len: usize,
     pub masked: bool,
     /// Label for the Done key ("Connect", "Search", ...).
@@ -91,6 +112,7 @@ impl Osk {
             text: String::new(),
             cursor: 0,
             in_field: false,
+            accent: None,
             max_len: 63, // WPA2 passphrase maximum
             masked,
             done_label: done_label.into(),
@@ -119,6 +141,21 @@ impl Osk {
     /// The text field (not a key) has focus.
     pub fn in_field(&self) -> bool {
         self.in_field
+    }
+
+    /// The open accents of the focused key, and which one is selected.
+    pub fn accents(&self) -> Option<(&'static str, usize)> {
+        let letters = self.accents_here();
+        self.accent
+            .filter(|_| !letters.is_empty())
+            .map(|i| (letters, i))
+    }
+
+    fn accents_here(&self) -> &'static str {
+        match self.focused_key().kind {
+            KeyKind::Char(c) if !self.in_field => accents_of(c),
+            _ => "",
+        }
     }
 
     /// Display text split at the caret: (before, after).
@@ -250,6 +287,28 @@ impl Osk {
     }
 
     pub fn handle(&mut self, action: Action) -> OskEvent {
+        if let Some((letters, i)) = self.accents() {
+            match action {
+                Action::Left => self.accent = Some(i.saturating_sub(1)),
+                Action::Right => self.accent = Some((i + 1).min(letters.chars().count() - 1)),
+                Action::Ok => {
+                    self.accent = None;
+                    let letter = letters.chars().nth(i).map(KeyKind::Char);
+                    return letter.map_or(OskEvent::Moved, |key| self.activate(key));
+                }
+                Action::OkLong => {}
+                Action::Char(_) | Action::Erase | Action::Home => {
+                    self.accent = None;
+                    return self.handle(action);
+                }
+                _ => self.accent = None,
+            }
+            return OskEvent::Moved;
+        }
+        if matches!(action, Action::OkLong | Action::Options) && !self.accents_here().is_empty() {
+            self.accent = Some(0);
+            return OskEvent::Moved;
+        }
         let rows = self.rows();
         if self.in_field {
             let n = self.cursor();
@@ -471,6 +530,37 @@ mod tests {
         let mut k = Osk::new(false, "Done");
         assert_eq!(k.handle(Action::Back), OskEvent::Unhandled);
         assert_eq!(k.handle(Action::Home), OskEvent::Unhandled);
+    }
+
+    #[test]
+    fn holding_ok_offers_the_accents_of_a_letter() {
+        let mut k = Osk::new(false, "Done");
+        // 'q' has none.
+        assert_eq!(k.handle(Action::OkLong), OskEvent::Unhandled);
+        k.set_focus(1, 8);
+        assert_eq!(k.handle(Action::OkLong), OskEvent::Moved);
+        assert_eq!(k.accents(), Some(("óöő", 0)));
+        for _ in 0..5 {
+            k.handle(Action::Right);
+        }
+        assert_eq!(k.handle(Action::Ok), OskEvent::Edited);
+        assert_eq!((k.text(), k.accents()), ("ő", None));
+        assert_eq!(k.focused_key().label, "o");
+        // Back only closes them.
+        k.handle(Action::OkLong);
+        assert_eq!(k.handle(Action::Back), OskEvent::Moved);
+        assert_eq!(k.accents(), None);
+        assert_eq!(k.handle(Action::Back), OskEvent::Unhandled);
+        // A real keyboard goes on typing.
+        k.handle(Action::OkLong);
+        assert_eq!(k.handle(Action::Char('x')), OskEvent::Edited);
+        assert_eq!((k.text(), k.accents()), ("őx", None));
+        // A capital is for one letter here too.
+        k.page = Page::Upper;
+        k.set_focus(1, 6);
+        k.handle(Action::OkLong);
+        k.handle(Action::Ok);
+        assert_eq!((k.text(), k.page()), ("őxÚ", Page::Lower));
     }
 
     #[test]

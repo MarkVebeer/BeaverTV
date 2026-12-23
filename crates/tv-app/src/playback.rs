@@ -210,6 +210,9 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
                 _ if home => Exit::Home,
                 Some(e) => Exit::Failed(format!("The player did not start ({e})")),
                 None => {
+                    if let Ok(client) = player.client() {
+                        crate::subtitles::apply(client);
+                    }
                     set_playing(player.client().ok().cloned());
                     session(&mut player)
                 }

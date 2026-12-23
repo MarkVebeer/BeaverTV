@@ -14,13 +14,65 @@ use crate::process::Cmd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// A program that is downloaded from its releases on GitHub.
+pub struct Tool {
+    releases: &'static str,
+    /// The zip with the program.
+    pub file: &'static str,
+    /// The file next to it with the zip's SHA-256.
+    pub sums: &'static str,
+}
+
 /// The Windows release brings its own Python.
-pub const YT_DLP_URL: &str =
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip";
-/// Leads to the page of the newest release.
-pub const YT_DLP_LATEST: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
-pub const DENO_URL: &str =
-    "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
+pub const YT_DLP: Tool = Tool {
+    releases: "https://github.com/yt-dlp/yt-dlp/releases",
+    file: "yt-dlp_win.zip",
+    sums: "SHA2-256SUMS",
+};
+pub const DENO: Tool = Tool {
+    releases: "https://github.com/denoland/deno/releases",
+    file: "deno-x86_64-pc-windows-msvc.zip",
+    sums: "deno-x86_64-pc-windows-msvc.zip.sha256sum",
+};
+
+impl Tool {
+    /// The address of `file` in the release `tag`. Without a tag it is the
+    /// newest release.
+    pub fn address(&self, tag: &str, file: &str) -> String {
+        let releases = self.releases;
+        if tag.is_empty() {
+            format!("{releases}/latest/download/{file}")
+        } else {
+            format!("{releases}/download/{tag}/{file}")
+        }
+    }
+
+    /// The zip's SHA-256 in the text of `sums`, in lowercase. yt-dlp lists
+    /// all its files there, and Deno has the output of a Windows command.
+    pub fn sum(&self, text: &str) -> Option<String> {
+        let is_sum = |w: &&str| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit());
+        let all: Vec<&str> = text.split_whitespace().filter(is_sum).collect();
+        let listed = text.lines().find_map(|line| {
+            let (sum, name) = line.trim().split_once(char::is_whitespace)?;
+            (name.trim_start_matches([' ', '*']) == self.file).then_some(sum)
+        });
+        let sum = match all[..] {
+            [only] => only,
+            _ => listed.filter(is_sum)?,
+        };
+        Some(sum.to_ascii_lowercase())
+    }
+}
+
+/// The tag in the address that [`latest_cmd`] prints, or nothing.
+pub fn release_tag(address: &str) -> &str {
+    let tag = address.trim().split_once("/tag/").map_or("", |(_, t)| t);
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    if tag.bytes().all(plain) { tag } else { "" }
+}
+
+/// Deno changes less often than yt-dlp, and is large.
+pub const UPDATE_DENO_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How often CatTube asks yt-dlp to update itself.
 pub const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
@@ -68,7 +120,8 @@ pub fn download_cmd(url: &str, out: &Path) -> Cmd {
 
 /// The version of the newest release: the last part of the address this
 /// prints.
-pub fn latest_cmd() -> Cmd {
+pub fn latest_cmd(tool: &Tool) -> Cmd {
+    let page = format!("{}/latest", tool.releases);
     Cmd::new("curl")
         .args([
             "-sSIL",
@@ -80,9 +133,16 @@ pub fn latest_cmd() -> Cmd {
             "-w",
             "%{url_effective}",
             "--",
-            YT_DLP_LATEST,
+            &page,
         ])
         .timeout(Duration::from_secs(40))
+}
+
+/// `curl` printing a short text.
+pub fn text_cmd(url: &str) -> Cmd {
+    Cmd::new("curl")
+        .args(["-sSL", "--fail", "-m", "60", "--", url])
+        .timeout(Duration::from_secs(70))
 }
 
 /// Unpack a zip with the `tar.exe` that Windows 10 (1803) and 11 bring; it
@@ -357,6 +417,34 @@ pub fn load_positions(data: &Path) -> Vec<(String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_checksum_of_its_own_file() {
+        let (a, b) = ("a".repeat(64), "B".repeat(64));
+        let list = format!("{a}  yt-dlp\n{b}  yt-dlp_win.zip\n{a}  yt-dlp_win.zip.old\n");
+        assert_eq!(YT_DLP.sum(&list), Some("b".repeat(64)));
+        assert_eq!(YT_DLP.sum(&format!("{a}  yt-dlp\n{b}  other\n")), None);
+        let deno =
+            format!("\r\nAlgorithm : SHA256\r\nHash      : {b}\r\nPath      : C:\\a.zip\r\n");
+        assert_eq!(DENO.sum(&deno), Some("b".repeat(64)));
+        for bad in ["", "<html>", "abc  yt-dlp_win.zip"] {
+            assert_eq!(YT_DLP.sum(bad), None);
+        }
+    }
+
+    #[test]
+    fn the_zip_and_its_checksum_come_from_one_release() {
+        let tag = release_tag("https://github.com/denoland/deno/releases/tag/v2.1.0\n");
+        assert_eq!(
+            DENO.address(tag, "x"),
+            "https://github.com/denoland/deno/releases/download/v2.1.0/x"
+        );
+        assert_eq!(release_tag("https://github.com/x/tag/../../evil"), "");
+        assert_eq!(
+            DENO.address("", "x"),
+            "https://github.com/denoland/deno/releases/latest/download/x"
+        );
+    }
 
     #[test]
     fn eof_distinguishes_truncated_streams_from_the_last_frame() {

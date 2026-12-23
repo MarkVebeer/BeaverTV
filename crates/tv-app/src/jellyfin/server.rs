@@ -266,7 +266,7 @@ pub fn fetch_image(cache: &Path, url: &str) -> Option<String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = jf::image_cache_path(cache, url);
-    if !path.is_file() {
+    if !crate::cache::cached(&path) {
         std::fs::create_dir_all(path.parent()?).ok()?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));

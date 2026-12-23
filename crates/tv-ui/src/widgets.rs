@@ -10,7 +10,7 @@ use crate::canvas::Canvas;
 use crate::icons;
 use crate::theme::{self, Weight};
 use egui::{Align2, Color32, Rect};
-use tv_input::osk::{KeyKind, Osk, ROW_UNITS};
+use tv_input::osk::{KeyKind, Osk, ROW_UNITS, accents_of};
 
 /// How a list row behaves (and what it shows on its right).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -718,6 +718,7 @@ pub fn keys(c: &Canvas, osk: &Osk, x: f32, y: f32, w: f32, focused: bool, id: &s
     let gap = 7.0;
     let unit = (w - gap * (ROW_UNITS as f32 - 1.0)) / ROW_UNITS as f32;
     let key_h = 44.0;
+    let mut held = None;
     let mut ky = y;
     for (ri, row) in rows.iter().enumerate() {
         let mut kx = x;
@@ -745,6 +746,13 @@ pub fn keys(c: &Canvas, osk: &Osk, x: f32, y: f32, w: f32, focused: bool, id: &s
                 theme::text2()
             };
             let (cx, cy) = c.to_design(rect.center());
+            if is_focus {
+                held = Some((cx, ky));
+            }
+            // Holding OK here gives more letters.
+            if matches!(key.kind, KeyKind::Char(l) if !accents_of(l).is_empty()) {
+                c.circle(cx + kw / 2.0 - 15.0, cy - 9.0, 2.0, ink);
+            }
             if key.kind == KeyKind::Erase {
                 c.closed(
                     &[
@@ -776,6 +784,36 @@ pub fn keys(c: &Canvas, osk: &Osk, x: f32, y: f32, w: f32, focused: bool, id: &s
             kx += kw + gap;
         }
         ky += key_h + gap;
+    }
+    if let (Some((letters, chosen)), Some((cx, ky))) = (osk.accents(), held) {
+        accents(c, letters, chosen, cx, ky - 66.0, (x, x + w));
+    }
+}
+
+/// The accented letters over the key that is held, centred on `cx` and inside
+/// of `edges`.
+fn accents(c: &Canvas, letters: &str, chosen: usize, cx: f32, y: f32, edges: (f32, f32)) {
+    let (cell, pad) = (56.0, 8.0);
+    let w = cell * letters.chars().count() as f32 + 2.0 * pad;
+    let x = (cx - w / 2.0).min(edges.1 - w).max(edges.0);
+    c.sheet(c.r(x, y, w, 60.0), 30.0);
+    for (i, letter) in letters.chars().enumerate() {
+        let left = x + pad + cell * i as f32;
+        let t = if i == chosen { 1.0 } else { 0.0 };
+        focus_pill(c, c.r(left + 3.0, y + 8.0, cell - 6.0, 44.0), 22.0, t);
+        c.text(
+            left + cell / 2.0,
+            y + 30.0,
+            Align2::CENTER_CENTER,
+            &letter.to_string(),
+            20.0,
+            if i == chosen {
+                theme::text()
+            } else {
+                theme::text2()
+            },
+            Weight::Semibold,
+        );
     }
 }
 

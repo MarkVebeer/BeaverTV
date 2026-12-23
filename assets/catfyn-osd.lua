@@ -16,7 +16,8 @@
 --   The bar hides itself 4 s after the last key while playing; it stays
 --   while paused.
 --   Subtitles / Audio open a list drawn here: Up/Down move, OK
---   picks ("Off" first for subtitles), Back closes. External subtitle
+--   picks ("Off" first for subtitles), Back closes. Above the subtitles,
+--   Left/Right change their size and delay. External subtitle
 --   files get their server names from --script-opts=catfyn_osd-subs=a;b.
 --   Next episode: Catfyn's player loop decides everything (when
 --   the credits start, the countdown, "Are you still watching?") and tells
@@ -254,6 +255,7 @@ local function draw_timeline(a, pos, dur)
 end
 
 render = function()
+    subtitles.lift(shown)
     if not shown and not menu then
         local a = assdraw.ass_new()
         if peek_timer then
@@ -364,11 +366,12 @@ local function build_menu(kind)
             }
         end
     end
-    local index = 1
+    if kind == "sub" then subtitles.add_rows(items) end
+    local index = nil
     for i, it in ipairs(items) do
-        if it.selected then index = i end
+        if it.selected or (not index and not it.row) then index = i end
     end
-    return { kind = kind, items = items, index = index }
+    return { kind = kind, items = items, index = index or 1 }
 end
 
 open_menu = function(kind)
@@ -384,6 +387,7 @@ end
 local function menu_pick()
     local it = menu.items[menu.index]
     if not it then menu = nil; render(); return end
+    if subtitles.turn(it, 0) then return end
     if menu.kind == "sub" then
         mp.set_property("sid", it.id)
         if it.id ~= "no" then mp.set_property("sub-visibility", "yes") end
@@ -689,7 +693,7 @@ end
 local function on_left()
     notify()
     if card then card_move(-1); return end
-    if menu then return end
+    if menu then subtitles.turn(menu.items[menu.index], -1); return end
     if shown and on_bar then
         scrub(-1)
     elseif shown then
@@ -704,7 +708,7 @@ end
 local function on_right()
     notify()
     if card then card_move(1); return end
-    if menu then return end
+    if menu then subtitles.turn(menu.items[menu.index], 1); return end
     if shown and on_bar then
         scrub(1)
     elseif shown then
@@ -792,6 +796,7 @@ end)
 
 -- mpv stays open between videos, so each one starts with a clean screen.
 mp.register_event("start-file", function()
+    subtitles.new_video()
     card_hide()
     hide()
 end)

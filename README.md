@@ -32,6 +32,8 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Works with keyboard-style remotes, air mice and game controllers.
 - Videos play inside the app window, with a control bar made for a remote.
 - The picture is always 16:9, centered on wider screens.
+- Subtitles in four sizes, and a delay for the ones that come too early or too late.
+- Hungarian accents on the on-screen keyboard: hold OK on a letter with a dot.
 
 **Menu**
 
@@ -40,7 +42,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Start with Windows, and choose what opens first.
 - The app looks for a new version by itself. A yellow dot beside **Menu** says that there is one. Nothing is downloaded until you choose it.
 
-<img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Exit BeaverTV selected" width="620">
+<img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Start with Windows selected" width="620">
 
 **YouTube**
 
@@ -113,6 +115,10 @@ cargo run --release -p tv-app
 
 While a video plays, OK shows the controls and a second OK pauses. Left and Right jump 10 seconds.
 
+**Subtitles** on the control bar has **Size** and **Delay** above the tracks. Left and Right change them. OK sets the delay back to zero. The size is kept for all videos, the delay is only for this one.
+
+The app runs only once. Starting it again brings the running one to the front.
+
 ## Setting up each section
 
 <details>
@@ -130,7 +136,7 @@ To sign out, go to **Settings › Accounts** and hold OK on your account.
 
 **SponsorBlock.** Under **Settings**, choose the categories and **How to skip**: *Auto skip* jumps over them, *Manual skip* shows a button at the bottom right, and OK skips.
 
-**First start.** The app downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which it needs to play videos. It looks for a newer yt-dlp once a day.
+**First start.** The app downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which it needs to play videos. It looks for a newer yt-dlp once a day, and for a newer Deno once a week. A download is only used when it has the checksum that its makers published.
 
 </details>
 
@@ -167,7 +173,8 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%APPDATA%\cattube` | YouTube accounts and settings |
 | `%LOCALAPPDATA%\cattube\data` | yt-dlp, Deno, and which videos you watched and where you stopped |
 | `%APPDATA%\catfyn` | Jellyfin accounts and settings |
-| `%APPDATA%\BeaverTV` | What opens at the start, and Moonlight picture settings |
+| `%APPDATA%\BeaverTV` | What opens at the start, the size of the subtitles, and Moonlight picture settings |
+| `%LOCALAPPDATA%\cattube\cache`, `%LOCALAPPDATA%\catfyn\cache` | Pictures from YouTube and Jellyfin, at most about 500 MB after a start |
 | `%LOCALAPPDATA%\BeaverTV\logs` | The log |
 
 Sign-ins are encrypted by Windows (DPAPI). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
@@ -252,7 +259,8 @@ Some tests need more than the source code, so they only run when asked for:
 - A paired PC can't be removed in the app, because Moonlight has no command for it.
 - During a stream, the controller's Home button goes to Moonlight and not to the app.
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
-- The on-screen keyboard has no accented letters. A real keyboard can type them.
+- The on-screen keyboard has the accents of Hungarian only. A real keyboard can type others.
+- The size of subtitles that are pictures (PGS, from Blu-rays) does not change.
 - Skipping intros depends on the markers of the Jellyfin server. The app does not look for intros itself.
 - The app asks GitHub for a new version at the start and every 10 minutes. The request says nothing about you or your PC. It cannot be turned off.
 - On PCs with Modern Standby, **Sleep** turns the screens off, and Windows does the rest.

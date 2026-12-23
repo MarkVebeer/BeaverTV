@@ -6,6 +6,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod browse;
+mod cache;
 mod home;
 mod jellyfin;
 mod keys;
@@ -16,6 +17,7 @@ mod playback;
 mod section;
 mod shell;
 mod skip;
+mod subtitles;
 mod update;
 mod youtube;
 
@@ -24,12 +26,14 @@ use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use jellyfin::Jellyfin;
 use moonlight::Moonlight;
 use shell::{App, Shell};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use tv_input::{InputEvent, InputMapper, RawKey, Source};
 use tv_platform::{
     pointer,
     remote_keys::{self, RemoteKey},
+    single::{self, Single},
 };
 use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
@@ -76,7 +80,7 @@ struct Window {
 }
 
 impl Window {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, single: Arc<Single>) -> Self {
         theme::setup(&cc.egui_ctx);
         let (tx, outside) = channel();
         let mut own = 0;
@@ -87,6 +91,11 @@ impl Window {
             own = window.hwnd.get();
             pointer::hide(own);
             playback::set_window(own);
+            let ctx = cc.egui_ctx.clone();
+            single.watch(move || {
+                tv_platform::windows::bring_to_front(own);
+                ctx.request_repaint();
+            });
             let ctx = cc.egui_ctx.clone();
             remote_keys::watch(own, move |key| {
                 let source = Source::Key(match key {
@@ -102,6 +111,7 @@ impl Window {
         }
         let mut shell = Shell::new(&cc.egui_ctx, apps(&cc.egui_ctx, own));
         shell.start(&cc.egui_ctx);
+        cache::trim_later();
         Self {
             shell,
             mapper: InputMapper::new(),
@@ -174,6 +184,10 @@ fn main() -> eframe::Result {
     if let Some(code) = youtube::links::answer() {
         std::process::exit(code);
     }
+    let Some(single) = single::claim(TITLE) else {
+        tv_platform::log!("the app runs already");
+        return Ok(());
+    };
     tv_platform::log!("version {} starts", env!("CARGO_PKG_VERSION"));
     let chosen = std::env::var(RENDERER).ok();
     let renderer = match chosen.as_deref() {
@@ -188,12 +202,19 @@ fn main() -> eframe::Result {
         renderer,
         ..Default::default()
     };
-    let result = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(Window::new(cc)))));
+    let held = single.clone();
+    let result = eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(Window::new(cc, held)))),
+    );
     if let Err(e) = &result
         && chosen.is_none()
     {
         // The event loop cannot start twice in one process.
         tv_platform::log!("wgpu failed ({e}), trying OpenGL");
+        // The new one must not take this one for the running app.
+        drop(single);
         if let Ok(exe) = std::env::current_exe()
             && std::process::Command::new(exe)
                 .env(RENDERER, "glow")
