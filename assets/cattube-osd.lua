@@ -1582,7 +1582,7 @@ mp.add_forced_key_binding("ESC", "cattube-back", on_back)
 mp.add_forced_key_binding("BS", "cattube-back-bs", on_back)
 mp.add_forced_key_binding("GO_BACK", "cattube-back-remote", on_back)
 mp.add_forced_key_binding("MENU", "cattube-menu", on_menu)
--- Media keys keep working through the input conf; the bar follows pause.
+-- Media keys keep working (tv-player); the bar follows pause.
 mp.observe_property("pause", "native", function(_, paused)
     if not related then
         if paused then show() elseif shown then arm_hide() end

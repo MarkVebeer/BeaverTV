@@ -784,7 +784,7 @@ mp.add_forced_key_binding("BS", "catfyn-back-bs", on_back)
 mp.add_forced_key_binding("MENU", "catfyn-menu", on_menu)
 -- mpv's default double-click binding takes the video out of full screen.
 mp.add_forced_key_binding("MBTN_LEFT_DBL", "catfyn-no-fullscreen", function() end)
--- Media keys keep working through the input conf; the bar follows pause.
+-- Media keys keep working (tv-player); the bar follows pause.
 mp.observe_property("pause", "native", function(_, paused)
     if paused then show() elseif shown then arm_hide() end
     render()
