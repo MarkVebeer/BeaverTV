@@ -3,7 +3,7 @@
 //! `catfyn_core::jellyfin`; this file runs `curl` and collects the results.
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
-use catfyn_core::fin::HomeData;
+use catfyn_core::fin::{HomeData, Row};
 use catfyn_core::jellyfin::{self as jf, About, Account, Flag, Item, Quick, Report, Server};
 use catfyn_core::process::{Cmd, Runner, SystemRunner};
 use std::path::Path;
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// Rows on the home page hold this many titles.
 const ROW_ITEMS: usize = 16;
+/// Search results of one kind.
+const FOUND: usize = 30;
 /// "Latest in …" rows, one per library.
 const LATEST_ROWS: usize = 5;
 /// How often to ask whether the Quick Connect code is approved.
@@ -158,6 +160,8 @@ pub fn home(device: &str, a: &Account) -> Result<HomeData, String> {
         let next_up = s.spawn(row(jf::next_up_url(a, ROW_ITEMS)));
         let latest: Vec<_> = libraries
             .iter()
+            // New collections hold films that are in their own library's row.
+            .filter(|l| !l.holds_collections())
             .take(LATEST_ROWS)
             .map(|l| {
                 let list = s.spawn(row(jf::latest_url(a, &l.id, ROW_ITEMS)));
@@ -176,8 +180,48 @@ pub fn home(device: &str, a: &Account) -> Result<HomeData, String> {
     })
 }
 
-pub fn library(device: &str, a: &Account, lib: &str) -> Result<Vec<Item>, String> {
-    items(device, a, &jf::library_url(a, lib))
+pub fn library(device: &str, a: &Account, lib: &Item) -> Result<Vec<Item>, String> {
+    let url = if lib.holds_collections() {
+        jf::collections_url(a)
+    } else {
+        jf::library_url(a, &lib.id)
+    };
+    items(device, a, &url)
+}
+
+/// What is in a collection.
+pub fn collection(device: &str, a: &Account, id: &str) -> Result<Vec<Item>, String> {
+    items(device, a, &jf::collection_url(a, id))
+}
+
+/// Titles with `text` in their name, a row for each kind that has some.
+pub fn search(device: &str, a: &Account, text: &str) -> Result<Vec<Row>, String> {
+    const KINDS: [(&str, &str); 4] = [
+        ("Films", "Movie,Video,MusicVideo"),
+        ("Series", "Series"),
+        ("Collections", "BoxSet"),
+        ("Episodes", "Episode"),
+    ];
+    std::thread::scope(|s| {
+        let rows = KINDS.map(|(title, types)| {
+            let url = jf::search_url(a, text, types, FOUND);
+            (title, s.spawn(move || items(device, a, &url)))
+        });
+        let mut found = Vec::new();
+        for (title, answer) in rows {
+            let items = answer
+                .join()
+                .unwrap_or_else(|_| Err("The search did not work".into()))?;
+            if !items.is_empty() {
+                found.push(Row {
+                    title: title.into(),
+                    items,
+                    libraries: false,
+                });
+            }
+        }
+        Ok(found)
+    })
 }
 
 pub fn seasons(device: &str, a: &Account, series: &str) -> Result<Vec<Item>, String> {

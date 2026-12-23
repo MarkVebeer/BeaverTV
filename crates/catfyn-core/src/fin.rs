@@ -12,13 +12,15 @@
 //! Address   on-screen keyboard for a server address
 //! QuickConnect  a code to approve on another device · "Use a password"
 //! SignIn    user name, then password (on-screen keyboard)
-//! Browse    the tab bar (Home, each library, the account button) above the
-//!           open tab's page. Home: Continue watching · Next up · Libraries ·
-//!           Latest in <library>… A library: a poster grid. Up from the first
-//!           row and Back go to the bar; Back there closes Catfyn
+//! Browse    the tab bar (Home, each library, Search, the account button)
+//!           above the open tab's page. Home: Continue watching · Next up ·
+//!           Libraries · Latest in <library>… A library: a poster grid.
+//!           Search: an on-screen keyboard above rows of results. Up from the
+//!           first row and Back go to the bar; Back there closes Catfyn
 //! Series    watched switch · seasons row · episode list
 //! Details   buttons (Resume / Play from start, watched, favorite, Go to
-//!           series) · cast · More like this
+//!           series) · cast · More like this. A collection: Play (the next
+//!           film of it), watched, favorite · its titles
 //! Settings  accounts (OK = options: use, incognito, sign out), Add
 //!           account, next-episode autoplay and countdown
 //! ```
@@ -27,7 +29,7 @@ use crate::input::Action;
 #[cfg(test)]
 use crate::jellyfin::Account;
 use crate::jellyfin::{About, Accounts, Backend, Flag, Item, Kind, Server};
-use crate::osk::{Osk, OskEvent};
+use crate::osk::{Edge, Osk, OskEvent};
 use crate::plex::PlexServer;
 use crate::scan::Scan;
 use std::collections::HashMap;
@@ -86,6 +88,14 @@ pub enum FinEffect {
     LoadSimilar {
         id: String,
         of: String,
+    },
+    /// Load the titles of a collection.
+    LoadCollection(String),
+    /// Look for titles by name. While `typing` it can wait for the next
+    /// letter. Answered with [`Fin::on_search`].
+    Search {
+        text: String,
+        typing: bool,
     },
     /// Tell the server that an item is watched or a favorite, or not.
     /// Answered with [`Fin::on_marked`].
@@ -303,12 +313,13 @@ pub enum Screen {
 }
 
 /// What can have focus in the bar at the top. The page on screen is always
-/// [`Tab::Home`] or a [`Tab::Library`].
+/// [`Tab::Home`], a [`Tab::Library`] or [`Tab::Search`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Tab {
     Home,
     /// A library, by id.
     Library(String),
+    Search,
     /// Jellyfin | Plex, when both have an account.
     Switch,
     Account,
@@ -319,6 +330,137 @@ pub enum Tab {
 pub struct LibraryPage {
     pub items: Scan<Item>,
     pub index: usize,
+}
+
+/// The search page. It stays while other tabs are open.
+#[derive(Debug, Clone)]
+pub struct Search {
+    pub osk: Box<Osk>,
+    /// What the server was asked for. Empty: nothing to look for yet.
+    pub asked: String,
+    /// One row for each kind of title. Older results stay until the next ones
+    /// are here.
+    pub results: Scan<Row>,
+    /// What the results are for.
+    shown: String,
+    /// The results have focus, not the keyboard.
+    pub in_results: bool,
+    pub row: usize,
+    pub cols: Vec<usize>,
+}
+
+/// Typing fewer letters than this finds too much.
+const SEARCH_FROM: usize = 2;
+
+impl Search {
+    fn new() -> Self {
+        Self {
+            osk: Box::new(Osk::new(false, "Search")),
+            asked: String::new(),
+            results: Scan::Idle,
+            shown: String::new(),
+            in_results: false,
+            row: 0,
+            cols: Vec::new(),
+        }
+    }
+
+    /// Column with focus in a row of results.
+    pub fn col(&self, row: usize) -> usize {
+        self.cols.get(row).copied().unwrap_or(0)
+    }
+
+    pub fn focused_item(&self) -> Option<&Item> {
+        let row = self.results.items().get(self.row)?;
+        row.items
+            .get(self.col(self.row))
+            .filter(|_| self.in_results)
+    }
+
+    fn are_shown(&self, text: &str) -> bool {
+        self.shown == text && matches!(self.results, Scan::Done(_))
+    }
+
+    /// Look for what is typed, unless its results are here already.
+    fn ask(&mut self, typing: bool) -> Vec<FinEffect> {
+        let text = self.osk.text().trim().to_string();
+        if text.is_empty() || (typing && text.chars().count() < SEARCH_FROM) {
+            self.asked.clear();
+            self.results = Scan::Idle;
+            return vec![];
+        }
+        if typing && self.asked == text {
+            return vec![];
+        }
+        if self.are_shown(&text) && !self.results.items().is_empty() {
+            self.in_results = true;
+            return vec![];
+        }
+        self.asked = text.clone();
+        if !matches!(self.results, Scan::Done(_)) {
+            self.results = Scan::Busy;
+        }
+        vec![FinEffect::Search { text, typing }]
+    }
+
+    /// Move the focus in the results. False when the action is not a move.
+    fn step(&mut self, action: Action) -> bool {
+        let rows = self.results.items();
+        let last = rows
+            .get(self.row)
+            .map_or(0, |r| r.items.len().saturating_sub(1));
+        let col = self.col(self.row);
+        let col = match action {
+            Action::Up if self.row == 0 => {
+                self.in_results = false;
+                return true;
+            }
+            Action::Up => {
+                self.row -= 1;
+                return true;
+            }
+            Action::Down => {
+                self.row = (self.row + 1).min(rows.len().saturating_sub(1));
+                return true;
+            }
+            Action::Left => col.saturating_sub(1),
+            Action::Right => (col + 1).min(last),
+            _ => return false,
+        };
+        self.cols.resize(rows.len(), 0);
+        self.cols[self.row] = col;
+        true
+    }
+
+    /// New results. The same ones again keep the focus on its poster.
+    fn show(&mut self, new: Vec<Row>) {
+        self.in_results &= !new.is_empty();
+        if !self.are_shown(&self.asked) {
+            self.shown = self.asked.clone();
+            self.row = 0;
+            self.cols.clear();
+            self.results = Scan::Done(new);
+            return;
+        }
+        let old = self.results.items();
+        let title = old.get(self.row).map(|r| &r.title);
+        let row = new.iter().position(|r| Some(&r.title) == title);
+        let cols = new
+            .iter()
+            .map(|r| {
+                let Some(i) = old.iter().position(|o| o.title == r.title) else {
+                    return 0;
+                };
+                let id = old[i].items.get(self.col(i)).map(|x| &x.id);
+                let same = r.items.iter().position(|x| Some(&x.id) == id);
+                same.unwrap_or(self.col(i))
+                    .min(r.items.len().saturating_sub(1))
+            })
+            .collect();
+        self.row = row.unwrap_or(0);
+        self.cols = cols;
+        self.results = Scan::Done(new);
+    }
 }
 
 /// The part of a series page with focus.
@@ -347,22 +489,58 @@ pub struct Details {
     pub item: Item,
     pub button: DetailAction,
     pub about: About,
-    /// "More like this".
-    pub similar: Vec<Item>,
+    /// The posters at the bottom: "More like this", or what is in a
+    /// collection.
+    pub titles: Scan<Item>,
     /// That row has the focus, not the buttons.
-    pub in_similar: bool,
+    pub in_titles: bool,
     pub col: usize,
 }
 
 impl Details {
     /// The button with focus. Another one may have gone with new data.
     pub fn focused(&self) -> DetailAction {
-        let actions = detail_actions(&self.item);
+        let actions = self.actions();
         if actions.contains(&self.button) {
             self.button
         } else {
             actions[0]
         }
+    }
+
+    pub fn is_collection(&self) -> bool {
+        self.item.kind() == Kind::Collection
+    }
+
+    /// The buttons. A collection can play as soon as its films are here. The
+    /// button is there before, so that the focus does not start on a switch.
+    pub fn actions(&self) -> Vec<DetailAction> {
+        let mut v = detail_actions(&self.item);
+        if self.is_collection() {
+            match &self.titles {
+                Scan::Failed(_) => v.insert(0, DetailAction::Retry),
+                Scan::Done(_) if self.next().is_none() => {}
+                _ => v.insert(0, DetailAction::Play),
+            }
+        }
+        v
+    }
+
+    pub fn label(&self, action: DetailAction) -> &'static str {
+        match self.next() {
+            Some(film) if action == DetailAction::Play => action.label(film),
+            _ => action.label(&self.item),
+        }
+    }
+
+    /// What Play starts in a collection: the first film not watched yet, or
+    /// the first one when all of them are.
+    fn next(&self) -> Option<&Item> {
+        let films = || {
+            let titles = self.titles.items().iter();
+            titles.filter(|i| self.is_collection() && i.playable())
+        };
+        films().find(|i| !i.played).or_else(|| films().next())
     }
 }
 
@@ -376,6 +554,8 @@ pub enum DetailAction {
     Favorite,
     Series,
     Episodes,
+    /// A collection's titles did not load.
+    Retry,
 }
 
 impl DetailAction {
@@ -390,6 +570,7 @@ impl DetailAction {
             Self::Favorite => "Favorite",
             Self::Series => "Go to series",
             Self::Episodes => "Episodes",
+            Self::Retry => "Try again",
         }
     }
 }
@@ -471,6 +652,7 @@ pub struct Fin {
     pub tab: Tab,
     /// The libraries opened so far, by id.
     pub pages: HashMap<String, LibraryPage>,
+    pub search: Search,
     /// Home's focus: row, and the column in each row.
     pub row: usize,
     pub cols: Vec<usize>,
@@ -496,6 +678,7 @@ impl Fin {
             home: Scan::Idle,
             tab: Tab::Home,
             pages: HashMap::new(),
+            search: Search::new(),
             row: 0,
             cols: Vec::new(),
             header: true,
@@ -524,6 +707,7 @@ impl Fin {
         self.home = Scan::Busy;
         self.tab = Tab::Home;
         self.pages.clear();
+        self.search = Search::new();
         self.row = 0;
         self.cols.clear();
         self.header = true;
@@ -534,10 +718,13 @@ impl Fin {
 
     /// An on-screen keyboard has focus (typed characters go to it).
     pub fn text_mode(&self) -> bool {
-        matches!(
-            self.screen(),
-            Some(Screen::Address { .. } | Screen::SignIn { .. })
-        )
+        match self.screen() {
+            Some(Screen::Address { .. } | Screen::SignIn { .. }) => true,
+            Some(Screen::Browse) => {
+                self.tab == Tab::Search && !self.header && !self.search.in_results
+            }
+            _ => false,
+        }
     }
 
     pub fn rows(&self) -> Vec<Row> {
@@ -571,6 +758,7 @@ impl Fin {
         let libraries = self.header_libraries();
         std::iter::once(Tab::Home)
             .chain(libraries.into_iter().map(|l| Tab::Library(l.id)))
+            .chain(std::iter::once(Tab::Search))
             .chain(header_switch(accounts).then_some(Tab::Switch))
             .chain(std::iter::once(Tab::Account))
             .collect()
@@ -580,6 +768,8 @@ impl Fin {
     fn has_content(&self) -> bool {
         match self.tab {
             Tab::Library(_) => self.library().is_some_and(|p| !p.items.items().is_empty()),
+            // The keyboard is always there.
+            Tab::Search => true,
             _ => !self.rows().is_empty(),
         }
     }
@@ -620,12 +810,23 @@ impl Fin {
                 }
                 vec![FinEffect::LoadLibrary(id.clone())]
             }
+            Tab::Search => self.search_again(),
             _ if matches!(self.home, Scan::Failed(_) | Scan::Idle) => {
                 self.home = Scan::Busy;
                 vec![FinEffect::LoadHome]
             }
             _ => vec![],
         }
+    }
+
+    /// The open results, as the server has them now.
+    fn search_again(&self) -> Vec<FinEffect> {
+        let text = self.search.asked.clone();
+        let effect = (!text.is_empty()).then_some(FinEffect::Search {
+            text,
+            typing: false,
+        });
+        effect.into_iter().collect()
     }
 
     /// The card with focus on Home.
@@ -674,18 +875,23 @@ impl Fin {
             Kind::Episode | Kind::Season if !item.series_id.is_empty() => item.series_id.clone(),
             _ => id.clone(),
         };
-        self.stack.push(Screen::Details(Box::new(Details {
-            button: detail_actions(&item)[0],
+        let mut page = Details {
+            button: DetailAction::Play,
             item,
             about: About::default(),
-            similar: Vec::new(),
-            in_similar: false,
+            titles: Scan::Idle,
+            in_titles: false,
             col: 0,
-        })));
-        vec![
-            FinEffect::LoadItem(id.clone()),
-            FinEffect::LoadSimilar { id, of },
-        ]
+        };
+        let titles = if page.is_collection() {
+            page.titles = Scan::Busy;
+            FinEffect::LoadCollection(id.clone())
+        } else {
+            FinEffect::LoadSimilar { id: id.clone(), of }
+        };
+        page.button = page.actions()[0];
+        self.stack.push(Screen::Details(Box::new(page)));
+        vec![FinEffect::LoadItem(id), titles]
     }
 
     pub fn open_series(&mut self, series: Item) -> Vec<FinEffect> {
@@ -999,18 +1205,18 @@ impl Fin {
                 }
                 vec![]
             }
-            Screen::Details(page) if page.in_similar => {
+            Screen::Details(page) if page.in_titles => {
                 match action {
                     Action::Back => return self.back(),
-                    Action::Up => page.in_similar = false,
+                    Action::Up => page.in_titles = false,
                     Action::Left => page.col = page.col.saturating_sub(1),
-                    Action::Right => page.col = (page.col + 1).min(page.similar.len() - 1),
+                    Action::Right => page.col = (page.col + 1).min(page.titles.items().len() - 1),
                     Action::Ok => {
-                        let item = page.similar[page.col].clone();
+                        let item = page.titles.items()[page.col].clone();
                         return self.open_item(item);
                     }
                     Action::OkLong | Action::Options => {
-                        let item = page.similar[page.col].clone();
+                        let item = page.titles.items()[page.col].clone();
                         return self.open_details(item);
                     }
                     _ => {}
@@ -1018,7 +1224,7 @@ impl Fin {
                 vec![]
             }
             Screen::Details(page) => {
-                let acts = detail_actions(&page.item);
+                let acts = page.actions();
                 let focused = page.focused();
                 let at = acts.iter().position(|a| *a == focused).unwrap_or(0);
                 match action {
@@ -1026,7 +1232,22 @@ impl Fin {
                     Action::Back | Action::Options => return self.back(),
                     Action::Left => page.button = acts[at.saturating_sub(1)],
                     Action::Right => page.button = acts[(at + 1).min(acts.len() - 1)],
-                    Action::Down => page.in_similar = !page.similar.is_empty(),
+                    Action::Down => page.in_titles = !page.titles.items().is_empty(),
+                    Action::Ok | Action::OkLong if focused == DetailAction::Retry => {
+                        page.titles = Scan::Busy;
+                        page.button = DetailAction::Play;
+                        return vec![FinEffect::LoadCollection(page.item.id.clone())];
+                    }
+                    Action::Ok | Action::OkLong
+                        if page.is_collection() && focused == DetailAction::Play =>
+                    {
+                        let play = |film: &Item| FinEffect::Play {
+                            item: Box::new(film.clone()),
+                            from_start: false,
+                        };
+                        // Nothing while the films are on their way.
+                        return page.next().map(play).into_iter().collect();
+                    }
                     Action::Ok | Action::OkLong => {
                         let item = page.item.clone();
                         return match focused {
@@ -1052,6 +1273,7 @@ impl Fin {
                                 self.open_series(series)
                             }
                             DetailAction::Episodes => self.open_series(item),
+                            DetailAction::Retry => vec![],
                         };
                     }
                     _ => {}
@@ -1144,6 +1366,9 @@ impl Fin {
     fn handle_browse(&mut self, action: Action, accounts: &Accounts) -> Vec<FinEffect> {
         if self.header {
             return self.handle_header(action, accounts);
+        }
+        if self.tab == Tab::Search {
+            return self.handle_search(action);
         }
         if action == Action::Back {
             self.focus_header();
@@ -1242,6 +1467,33 @@ impl Fin {
         vec![]
     }
 
+    /// The keyboard, and the results below it.
+    fn handle_search(&mut self, action: Action) -> Vec<FinEffect> {
+        let search = &mut self.search;
+        if search.in_results {
+            let item = search.focused_item().cloned();
+            match (action, item) {
+                (Action::Back, _) => search.in_results = false,
+                (Action::Ok, Some(item)) => return self.open_item(item),
+                (Action::OkLong | Action::Options, Some(item)) => return self.open_details(item),
+                _ => {
+                    search.step(action);
+                }
+            }
+            return vec![];
+        }
+        let before = search.osk.text().to_string();
+        match search.osk.handle(action) {
+            OskEvent::Submitted => return search.ask(false),
+            OskEvent::Edge(Edge::Down) => search.in_results = !search.results.items().is_empty(),
+            OskEvent::Edge(Edge::Up) => self.focus_header(),
+            OskEvent::Unhandled if action == Action::Back => self.focus_header(),
+            _ if search.osk.text() != before => return search.ask(true),
+            _ => {}
+        }
+        vec![]
+    }
+
     // --------------------------------------------------------- switches
 
     /// Every item that was loaded, wherever it shows.
@@ -1259,6 +1511,9 @@ impl Fin {
         for page in self.pages.values_mut() {
             page.items.items_mut().iter_mut().for_each(&mut visit);
         }
+        for row in self.search.results.items_mut() {
+            row.items.iter_mut().for_each(&mut visit);
+        }
         for screen in &mut self.stack {
             match screen {
                 Screen::Series {
@@ -1273,17 +1528,30 @@ impl Fin {
                 }
                 Screen::Details(page) => {
                     visit(&mut page.item);
-                    page.similar.iter_mut().for_each(&mut visit);
+                    page.titles.items_mut().iter_mut().for_each(&mut visit);
                 }
                 _ => {}
             }
         }
     }
 
+    /// Marking a collection marks what is in it, as far as its page is open.
+    fn members(&self, id: &str, flag: Flag) -> Vec<String> {
+        let pages = self.stack.iter().filter_map(|s| match s {
+            Screen::Details(p) if flag == Flag::Watched && p.is_collection() => Some(p),
+            _ => None,
+        });
+        pages
+            .filter(|p| p.item.id == id)
+            .flat_map(|p| p.titles.items().iter().map(|i| i.id.clone()))
+            .collect()
+    }
+
     /// Show a switch on everything it concerns.
     fn show(&mut self, id: &str, flag: Flag, on: bool) {
+        let members = self.members(id, flag);
         self.each_item(|item| {
-            if concerns(item, id, flag) {
+            if concerns(item, id, flag) || members.contains(&item.id) {
                 item.set(flag, on);
             }
         });
@@ -1308,8 +1576,9 @@ impl Fin {
             return vec![];
         }
         let mut before = HashMap::new();
+        let members = self.members(&id, flag);
         self.each_item(|item| {
-            if concerns(item, &id, flag) {
+            if concerns(item, &id, flag) || members.contains(&item.id) {
                 before.insert(item.id.clone(), item.clone());
             }
         });
@@ -1613,6 +1882,9 @@ impl Fin {
         if let Tab::Library(id) = &self.tab {
             v.push(FinEffect::LoadLibrary(id.clone()));
         }
+        if self.tab == Tab::Search {
+            v.extend(self.search_again());
+        }
         for s in &self.stack {
             match s {
                 Screen::Series {
@@ -1632,7 +1904,13 @@ impl Fin {
                             }),
                     );
                 }
-                Screen::Details(page) => v.push(FinEffect::LoadItem(page.item.id.clone())),
+                Screen::Details(page) => {
+                    let id = &page.item.id;
+                    v.push(FinEffect::LoadItem(id.clone()));
+                    if page.is_collection() {
+                        v.push(FinEffect::LoadCollection(id.clone()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -1669,9 +1947,41 @@ impl Fin {
         for s in &mut self.stack {
             if let Screen::Details(page) = s
                 && page.item.id == id
-                && page.similar.is_empty()
+                && matches!(page.titles, Scan::Idle)
             {
-                page.similar = list.to_vec();
+                page.titles = Scan::Done(list.to_vec());
+            }
+        }
+        self.show_changes();
+    }
+
+    /// The titles of a collection. Like [`Fin::on_library`].
+    pub fn on_collection(&mut self, id: &str, result: Result<Vec<Item>, String>) {
+        for s in &mut self.stack {
+            if let Screen::Details(page) = s
+                && page.item.id == id
+            {
+                reload_list(&mut page.titles, &mut page.col, result.clone());
+                page.in_titles &= !page.titles.items().is_empty();
+            }
+        }
+        self.show_changes();
+    }
+
+    /// What was found for `text`. Too late when something else was typed
+    /// since.
+    pub fn on_search(&mut self, text: &str, result: Result<Vec<Row>, String>) {
+        let search = &mut self.search;
+        if search.asked != text {
+            return;
+        }
+        match result {
+            Ok(rows) => search.show(rows),
+            Err(_) if search.are_shown(text) => {}
+            // The older results are for another text.
+            Err(e) => {
+                search.in_results = false;
+                search.results = Scan::Failed(e);
             }
         }
         self.show_changes();
@@ -1973,7 +2283,13 @@ mod tests {
         press(&mut f, &a, &[Down, Right, Up, Right, Up]);
         assert!(f.header);
         assert_eq!(f.header_tab, Tab::Home);
-        for want in [lib("films"), lib("shows"), Tab::Account, Tab::Account] {
+        for want in [
+            lib("films"),
+            lib("shows"),
+            Tab::Search,
+            Tab::Account,
+            Tab::Account,
+        ] {
             f.handle(Right, &a);
             assert_eq!(f.header_tab, want);
         }
@@ -2051,7 +2367,7 @@ mod tests {
         f.handle(Back, &a);
         assert_eq!((f.library().unwrap().index, f.header), (2, false));
         // The settings return to their button.
-        press(&mut f, &a, &[Up, Right, Right, Ok]);
+        press(&mut f, &a, &[Up, Right, Right, Right, Ok]);
         assert!(matches!(f.screen(), Some(Screen::Settings { .. })));
         f.handle(Back, &a);
         assert_eq!((f.header, &f.header_tab), (true, &Tab::Account));
@@ -2106,7 +2422,7 @@ mod tests {
         let (mut f, _) = Fin::open(&a);
         assert_eq!((f.header, &f.header_tab), (true, &Tab::Home));
         // To the account button before the libraries are known.
-        f.handle(Right, &a);
+        press(&mut f, &a, &[Right, Right]);
         assert_eq!(f.header_tab, Tab::Account);
         f.on_home(Result::Ok(home_data()));
         assert_eq!((f.header, &f.header_tab), (true, &Tab::Account));
@@ -2119,7 +2435,7 @@ mod tests {
             user_id: "u2".into(),
             ..a.list[0].clone()
         });
-        press(&mut f, &a, &[Up, Right, Right, Ok]);
+        press(&mut f, &a, &[Up, Right, Right, Right, Ok]);
         assert_eq!(
             press(&mut f, &a, &[Down, Ok, Ok]),
             [FinEffect::SwitchAccount(1), FinEffect::LoadHome]
@@ -2347,11 +2663,11 @@ mod tests {
         assert!(header_switch(&a));
         let (mut f, _) = Fin::open(&a);
         f.on_home(Result::Ok(HomeData::default()));
-        // No rows: the bar has focus. After Home and the (no) libraries comes
-        // the switch, then the account button.
+        // No rows: the bar has focus. After Home, the (no) libraries and Search
+        // comes the switch, then the account button.
         assert_eq!((f.header, &f.header_tab), (true, &Tab::Home));
         assert_eq!(
-            press(&mut f, &a, &[Right, Ok]),
+            press(&mut f, &a, &[Right, Right, Ok]),
             vec![FinEffect::SwitchAccount(1), FinEffect::LoadHome]
         );
         f.handle(Right, &a);
@@ -2637,24 +2953,24 @@ mod tests {
         let (mut f, a) = on_a_page();
         // Nothing there yet: the buttons keep the focus.
         f.handle(Down, &a);
-        assert!(!page(&f).in_similar);
+        assert!(!page(&f).in_titles);
         f.on_similar("other", &movies(&["x"]));
-        assert!(page(&f).similar.is_empty());
+        assert!(page(&f).titles.items().is_empty());
         f.on_similar("half", &[item("a", "Movie"), item("b", "Series")]);
         press(&mut f, &a, &[Down, Right, Right]);
-        assert_eq!((page(&f).in_similar, page(&f).col), (true, 1));
+        assert_eq!((page(&f).in_titles, page(&f).col), (true, 1));
         f.handle(Left, &a);
         assert_eq!(f.handle(Ok, &a), page_loads("a", "a"));
-        assert!(!page(&f).in_similar);
+        assert!(!page(&f).in_titles);
         // Watched there: its poster here shows it.
         press(&mut f, &a, &[Right, Ok, Back]);
-        assert!(page(&f).similar[0].played);
-        assert_eq!((page(&f).in_similar, page(&f).col), (true, 0));
+        assert!(page(&f).titles.items()[0].played);
+        assert_eq!((page(&f).in_titles, page(&f).col), (true, 0));
         // A series opens its seasons.
         press(&mut f, &a, &[Right, Ok]);
         assert!(matches!(f.screen(), Some(Screen::Series { series, .. }) if series.id == "b"));
         f.handle(Back, &a);
-        assert_eq!((page(&f).in_similar, page(&f).col), (true, 1));
+        assert_eq!((page(&f).in_titles, page(&f).col), (true, 1));
         // Up: the button it came from.
         f.handle(Up, &a);
         assert_eq!(page(&f).focused(), DetailAction::Watched);
@@ -2764,7 +3080,7 @@ mod tests {
         let (mut f, _) = Fin::open(&a);
         f.on_home(Result::Ok(HomeData::default()));
         assert!(f.header, "an empty Home leaves the focus in the bar");
-        press(&mut f, &a, &[Right, Ok]);
+        press(&mut f, &a, &[Right, Right, Ok]);
         assert!(matches!(
             f.screen(),
             Some(Screen::Settings { index: 1, .. })
@@ -2786,7 +3102,7 @@ mod tests {
         assert!(matches!(f.screen(), Some(Screen::Browse)));
         // After the accounts (the screen opens on the active one, 1):
         // Add account, then playback settings.
-        press(&mut f, &a, &[Right, Ok]);
+        press(&mut f, &a, &[Right, Right, Ok]);
         f.handle(Down, &a);
         assert_eq!(f.handle(Down, &a), vec![]);
         assert_eq!(f.handle(Ok, &a), vec![FinEffect::ToggleAutoplay]);
@@ -2815,7 +3131,7 @@ mod tests {
         // The app tries by itself as well: nothing moves.
         f.handle(Right, &a);
         f.on_home(Err("Can't reach the server".into()));
-        assert_eq!((f.header, &f.header_tab), (true, &Tab::Account));
+        assert_eq!((f.header, &f.header_tab), (true, &Tab::Search));
     }
 
     #[test]
@@ -2878,5 +3194,221 @@ mod tests {
         assert_eq!(f.focused_item().unwrap().id, "y");
         f.on_home(Result::Ok(data(&[], &["x", "y"])));
         assert_eq!(f.focused_item().unwrap().id, "y");
+    }
+
+    /// A collection opened from the films: c1 and c3 watched, a series last.
+    fn on_a_collection() -> (Fin, Accounts) {
+        let (mut f, a) = in_films();
+        let mut films = movies(&["f0"]);
+        films.push(item("box", "BoxSet"));
+        f.on_library("films", Result::Ok(films));
+        assert_eq!(
+            press(&mut f, &a, &[Right, Ok]),
+            [
+                FinEffect::LoadItem("box".into()),
+                FinEffect::LoadCollection("box".into())
+            ]
+        );
+        (f, a)
+    }
+
+    fn in_the_box() -> Vec<Item> {
+        let mut list = movies(&["c1", "c2", "c3"]);
+        list[0].played = true;
+        list[2].played = true;
+        list.push(item("s", "Series"));
+        list
+    }
+
+    fn plays(effects: &[FinEffect]) -> &str {
+        match effects {
+            [
+                FinEffect::Play {
+                    item,
+                    from_start: false,
+                },
+            ] => &item.id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_collection_plays_its_next_film() {
+        let (mut f, a) = on_a_collection();
+        // Before its films are here: no switch under a second press.
+        assert_eq!(page(&f).focused(), DetailAction::Play);
+        assert!(f.handle(Ok, &a).is_empty());
+        f.on_collection("box", Result::Ok(in_the_box()));
+        assert_eq!(plays(&f.handle(Ok, &a)), "c2");
+        // The label is about that film.
+        let mut list = in_the_box();
+        list[1].position = 600.0;
+        f.on_collection("box", Result::Ok(list.clone()));
+        assert_eq!(page(&f).label(DetailAction::Play), "Resume");
+        // All watched: from the first one.
+        list.iter_mut().for_each(|i| i.set(Flag::Watched, true));
+        f.on_collection("box", Result::Ok(list));
+        assert_eq!(plays(&f.handle(Ok, &a)), "c1");
+        // Only series: nothing to play.
+        f.on_collection("box", Result::Ok(vec![item("s", "Series")]));
+        assert_eq!(page(&f).actions()[0], DetailAction::Watched);
+    }
+
+    #[test]
+    fn a_collections_titles_open_and_return() {
+        let (mut f, a) = on_a_collection();
+        f.on_collection("box", Result::Ok(in_the_box()));
+        assert_eq!(
+            press(&mut f, &a, &[Down, Right, Ok]),
+            page_loads("c2", "c2")
+        );
+        f.handle(Back, &a);
+        assert_eq!((page(&f).in_titles, page(&f).col), (true, 1));
+        // Watching reloads it, and the focus stays on its poster.
+        assert!(
+            f.after_watching()
+                .contains(&FinEffect::LoadCollection("box".into()))
+        );
+        f.on_collection("box", Result::Ok(in_the_box()[1..].to_vec()));
+        assert_eq!((page(&f).in_titles, page(&f).col), (true, 0));
+        press(&mut f, &a, &[Right, Right, Ok]);
+        assert!(matches!(f.screen(), Some(Screen::Series { series, .. }) if series.id == "s"));
+        press(&mut f, &a, &[Back, Back]);
+        assert_eq!((f.library().unwrap().index, f.header), (1, false));
+    }
+
+    #[test]
+    fn a_collection_that_does_not_load_can_be_tried_again() {
+        let (mut f, a) = on_a_collection();
+        f.on_collection("box", Err("Can't reach the server".into()));
+        assert_eq!(page(&f).focused(), DetailAction::Retry);
+        assert_eq!(f.handle(Ok, &a), [FinEffect::LoadCollection("box".into())]);
+        assert_eq!(page(&f).focused(), DetailAction::Play);
+    }
+
+    #[test]
+    fn marking_a_collection_marks_its_films() {
+        let (mut f, a) = on_a_collection();
+        f.on_collection("box", Result::Ok(in_the_box()));
+        let played = |f: &Fin| {
+            let titles = page(f).titles.items().iter();
+            titles.map(|i| i.played).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            press(&mut f, &a, &[Right, Ok]),
+            [mark("box", Flag::Watched, true)]
+        );
+        assert!(page(&f).item.played);
+        assert_eq!(played(&f), [true; 4]);
+        f.on_marked("box", Flag::Watched, Err("No connection".into()));
+        assert!(!page(&f).item.played);
+        assert_eq!(played(&f), [true, false, true, false]);
+        // A favorite collection says nothing about its films.
+        press(&mut f, &a, &[Right, Ok]);
+        assert!(page(&f).item.favorite && !page(&f).titles.items()[0].favorite);
+    }
+
+    fn found(rows: &[(&str, &[&str])]) -> Vec<Row> {
+        rows.iter()
+            .map(|(title, ids)| Row {
+                title: (*title).into(),
+                items: movies(ids),
+                libraries: false,
+            })
+            .collect()
+    }
+
+    fn search(text: &str, typing: bool) -> FinEffect {
+        FinEffect::Search {
+            text: text.into(),
+            typing,
+        }
+    }
+
+    /// The search page with "ab" typed, from `at_home`.
+    fn in_search() -> (Fin, Accounts) {
+        let (mut f, a) = at_home();
+        assert!(press(&mut f, &a, &[Up, Right, Right, Right, Ok]).is_empty());
+        assert!(f.tab == Tab::Search && f.text_mode());
+        assert_eq!(type_text(&mut f, &a, "ab"), [search("ab", true)]);
+        (f, a)
+    }
+
+    /// Down until the keyboard is left.
+    fn to_results(f: &mut Fin, a: &Accounts) {
+        for _ in 0..8 {
+            if !f.search.in_results {
+                f.handle(Down, a);
+            }
+        }
+    }
+
+    #[test]
+    fn search_shows_only_the_answer_to_what_is_typed() {
+        let (mut f, a) = in_search();
+        assert!(matches!(f.search.results, Scan::Busy));
+        assert_eq!(type_text(&mut f, &a, "c"), [search("abc", true)]);
+        f.on_search("ab", Result::Ok(found(&[("Films", &["old"])])));
+        assert!(f.search.results.items().is_empty(), "an answer too late");
+        f.on_search("abc", Result::Ok(found(&[("Films", &["x", "y"])])));
+        assert_eq!(f.search.results.items().len(), 1);
+        // Too short to look for.
+        assert!(press(&mut f, &a, &[Erase, Erase]).len() == 1);
+        assert!(matches!(f.search.results, Scan::Idle));
+        assert!(
+            f.after_watching()
+                .iter()
+                .all(|e| !matches!(e, FinEffect::Search { .. }))
+        );
+    }
+
+    #[test]
+    fn search_results_open_and_return() {
+        let (mut f, a) = in_search();
+        // Nothing to go to yet: the keyboard keeps the focus.
+        to_results(&mut f, &a);
+        assert!(!f.search.in_results && !f.header);
+        let rows = found(&[("Films", &["x", "y"]), ("Episodes", &["e"])]);
+        f.on_search("ab", Result::Ok(rows.clone()));
+        to_results(&mut f, &a);
+        assert!(f.search.in_results && !f.text_mode());
+        assert_eq!(press(&mut f, &a, &[Right, Right, Ok]), page_loads("y", "y"));
+        f.handle(Back, &a);
+        assert_eq!(f.search.focused_item().unwrap().id, "y");
+        // The same results again, or an error, change nothing.
+        assert!(f.after_watching().contains(&search("ab", false)));
+        f.on_search("ab", Result::Ok(rows));
+        f.on_search("ab", Err("No connection".into()));
+        assert_eq!(f.search.focused_item().unwrap().id, "y");
+        press(&mut f, &a, &[Down, Down]);
+        assert_eq!(f.search.focused_item().unwrap().id, "e");
+        press(&mut f, &a, &[Up]);
+        assert_eq!(f.search.focused_item().unwrap().id, "y");
+        // Back: the keyboard, the bar, out. The text stays.
+        press(&mut f, &a, &[Back]);
+        assert!(!f.search.in_results && !f.header);
+        press(&mut f, &a, &[Back]);
+        assert_eq!((f.header, &f.header_tab), (true, &Tab::Search));
+        press(&mut f, &a, &[Left, Ok, Up, Right, Ok]);
+        assert_eq!(f.search.osk.text(), "ab");
+        press(&mut f, &a, &[Back]);
+        assert_eq!(f.handle(Back, &a), [FinEffect::Close]);
+    }
+
+    #[test]
+    fn new_results_start_at_the_first_one() {
+        let (mut f, a) = in_search();
+        f.on_search("ab", Result::Ok(found(&[("Films", &["x", "y"])])));
+        to_results(&mut f, &a);
+        press(&mut f, &a, &[Right, Back]);
+        type_text(&mut f, &a, "c");
+        f.on_search("abc", Result::Ok(found(&[("Films", &["w", "y"])])));
+        to_results(&mut f, &a);
+        assert_eq!(f.search.focused_item().unwrap().id, "w");
+        // A failed search says so.
+        press(&mut f, &a, &[Back]);
+        type_text(&mut f, &a, "d");
+        f.on_search("abcd", Err("No connection".into()));
+        assert!(matches!(f.search.results, Scan::Failed(_)));
     }
 }

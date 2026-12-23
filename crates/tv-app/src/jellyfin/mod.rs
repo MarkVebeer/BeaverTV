@@ -15,7 +15,7 @@ mod watch;
 
 use crate::playback::{self, Exit, Playback};
 use crate::section::{Flow, Section};
-use catfyn_core::fin::{Fin, FinEffect, HomeData, Screen};
+use catfyn_core::fin::{Fin, FinEffect, HomeData, Row, Screen, Tab};
 use catfyn_core::jellyfin::{self as jf, About, Account, Accounts, Flag, Item, Server};
 use catfyn_core::scan::Scan;
 use eframe::egui;
@@ -38,6 +38,8 @@ const DISCOVERY: Duration = Duration::from_millis(2500);
 /// Pictures loading at the same time.
 const DOWNLOADS: usize = 6;
 const TOAST: Duration = Duration::from_secs(3);
+/// How long to wait for the next letter before looking for what is typed.
+const TYPING: Duration = Duration::from_millis(400);
 /// How often to try again while the server cannot be reached.
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 
@@ -56,6 +58,8 @@ enum Msg {
     Item(Option<Box<(Item, About)>>),
     /// Titles like the item with this id.
     Similar(String, Vec<Item>),
+    Collection(String, Result<Vec<Item>, String>),
+    Search(String, Result<Vec<Row>, String>),
     /// The answer to a switch, and the account it was for.
     Marked(Account, String, Flag, Result<(), String>),
     Picture(String, Option<String>),
@@ -89,6 +93,8 @@ pub struct Jellyfin {
     /// The last request for each thing. The answer to an older one is out of
     /// date.
     requests: HashMap<String, u64>,
+    /// What was typed last in the search, and when to look for it.
+    typed: Option<(String, Instant)>,
     /// Set to true to end the running wait for a Quick Connect approval.
     quick_stop: Arc<AtomicBool>,
     toast: Option<(String, Instant)>,
@@ -115,6 +121,7 @@ impl Jellyfin {
             wanted: RefCell::new(Vec::new()),
             loading: HashSet::new(),
             requests: HashMap::new(),
+            typed: None,
             quick_stop: Arc::default(),
             toast: None,
             asked: Instant::now(),
@@ -169,10 +176,14 @@ impl Jellyfin {
                 self.asked = Instant::now();
                 self.load("home".into(), move |a| Msg::Home(server::home(&device, a)));
             }
-            FinEffect::LoadLibrary(lib) => self.load(format!("library {lib}"), move |a| {
-                let list = server::library(&device, a, &lib);
-                Msg::Library(lib, list)
-            }),
+            FinEffect::LoadLibrary(id) => {
+                let libraries = self.fin.header_libraries();
+                if let Some(lib) = libraries.into_iter().find(|l| l.id == id) {
+                    self.load(format!("library {id}"), move |a| {
+                        Msg::Library(id, server::library(&device, a, &lib))
+                    });
+                }
+            }
             FinEffect::LoadSeasons(series) => self.load(format!("seasons {series}"), move |a| {
                 let list = server::seasons(&device, a, &series);
                 Msg::Seasons(series, list)
@@ -192,6 +203,22 @@ impl Jellyfin {
                 self.load(format!("similar {id}"), move |a| {
                     let list = server::similar(&device, a, &of);
                     Msg::Similar(id, list)
+                });
+            }
+            FinEffect::LoadCollection(id) => {
+                self.load(format!("collection {id}"), move |a| {
+                    let list = server::collection(&device, a, &id);
+                    Msg::Collection(id, list)
+                });
+            }
+            FinEffect::Search { text, typing: true } => {
+                self.typed = Some((text, Instant::now() + TYPING));
+            }
+            FinEffect::Search { text, .. } => {
+                self.typed = None;
+                self.load("search".into(), move |a| {
+                    let found = server::search(&device, a, &text);
+                    Msg::Search(text, found)
                 });
             }
             FinEffect::Mark { id, flag, on } => {
@@ -360,6 +387,8 @@ impl Jellyfin {
                     self.fin.on_item(&answer.0, &answer.1);
                 }
             }
+            Msg::Collection(id, result) => self.fin.on_collection(&id, result),
+            Msg::Search(text, result) => self.fin.on_search(&text, result),
             Msg::Similar(id, list) => self.fin.on_similar(&id, &list),
             Msg::Marked(account, id, flag, result) => {
                 if self.in_use(&account) {
@@ -402,8 +431,15 @@ impl Jellyfin {
     /// Something on screen turns while it waits.
     fn waiting(&self) -> bool {
         let library = self.fin.library().map(|page| &page.items);
-        matches!(self.fin.home, Scan::Busy)
+        let searching =
+            self.fin.tab == Tab::Search && matches!(self.fin.search.results, Scan::Busy);
+        searching
+            || matches!(self.fin.home, Scan::Busy)
             || matches!(library, Some(Scan::Busy))
+            || matches!(
+                self.fin.screen(),
+                Some(Screen::Details(page)) if matches!(page.titles, Scan::Busy)
+            )
             || matches!(
                 self.fin.screen(),
                 Some(
@@ -474,6 +510,18 @@ impl Section for Jellyfin {
                 self.effect(FinEffect::LoadHome);
             }
             ctx.request_repaint_after(left.max(Duration::from_secs(1)));
+        }
+        if let Some((text, at)) = self.typed.take() {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.effect(FinEffect::Search {
+                    text,
+                    typing: false,
+                });
+            } else {
+                self.typed = Some((text, at));
+                ctx.request_repaint_after(left);
+            }
         }
         let Some(exit) = self.playback.finished() else {
             return Flow::Stay;

@@ -2,6 +2,18 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.5.0
+
+### New
+
+- **Jellyfin: collections.** A collection has its own page with everything in it, the oldest first. *Play* starts the first film you have not watched yet. *Mark as watched* and *Favorite* work for the whole collection.
+- **Jellyfin: Collections** is a tab of its own when the server has that library.
+- **Jellyfin: Search.** Find films, series, collections and episodes by name. It looks while you type, and accents are not needed.
+
+### Fixed
+
+- Jellyfin: when the server groups films into collections, they showed up among the films, but could only be marked as watched. Now they open.
+
 ## 0.4.0
 
 ### New

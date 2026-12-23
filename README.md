@@ -62,6 +62,8 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Finds servers on your network, and signs in with Quick Connect or a password.
 - Continue watching, Next up, and a tab for each of your libraries.
 - A page for every film, episode and series, with cast and similar titles.
+- Collections: open one to see its films in order, and Play goes on with the next one you have not watched.
+- Search for films, series, collections and episodes, also without accents.
 - Mark things as watched or unwatched, and add them to your favorites.
 - Direct play through mpv, with no transcoding on the server.
 - Your position is synced with the server, so you can continue on another device.

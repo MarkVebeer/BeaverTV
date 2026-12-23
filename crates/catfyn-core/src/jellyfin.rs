@@ -628,6 +628,8 @@ pub fn latest_url(a: &Account, library: &str, limit: usize) -> String {
     )
 }
 
+/// Everything in a library. In place of films the server sends the collection
+/// they are in, when its own settings say so.
 pub fn library_url(a: &Account, library: &str) -> String {
     format!(
         "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series,Video,MusicVideo&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}&Limit=600",
@@ -637,10 +639,30 @@ pub fn library_url(a: &Account, library: &str) -> String {
     )
 }
 
-/// Movies and shows whose name matches `term`.
-pub fn search_url(a: &Account, term: &str, limit: u32) -> String {
+/// Every collection. The library of the collections has no other items, and
+/// the server finds them only when nothing else is asked for.
+pub fn collections_url(a: &Account) -> String {
     format!(
-        "{}/Users/{}/Items?searchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields={ITEM_FIELDS}&Limit={limit}",
+        "{}/Users/{}/Items?Recursive=true&IncludeItemTypes=BoxSet&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}&Limit=600",
+        a.server, a.user_id
+    )
+}
+
+/// What is in a collection, the oldest first.
+pub fn collection_url(a: &Account, collection: &str) -> String {
+    format!(
+        "{}/Users/{}/Items?ParentId={}&SortBy=PremiereDate,ProductionYear,SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}",
+        a.server,
+        a.user_id,
+        q(collection)
+    )
+}
+
+/// Items of these types whose name matches `term`. The server does not mind
+/// missing accents. Films show up themselves, not the collection they are in.
+pub fn search_url(a: &Account, term: &str, types: &str, limit: usize) -> String {
+    format!(
+        "{}/Users/{}/Items?searchTerm={}&Recursive=true&IncludeItemTypes={types}&CollapseBoxSetItems=false&Fields={ITEM_FIELDS}&Limit={limit}",
         a.server,
         a.user_id,
         q(term)
@@ -1081,6 +1103,8 @@ pub enum Kind {
     Series,
     Season,
     Episode,
+    /// Films that belong together ("BoxSet").
+    Collection,
     /// A library (Views).
     Library,
     Other,
@@ -1133,6 +1157,7 @@ impl Item {
             "Series" => Kind::Series,
             "Season" => Kind::Season,
             "Episode" => Kind::Episode,
+            "BoxSet" => Kind::Collection,
             "CollectionFolder" | "UserView" => Kind::Library,
             _ => Kind::Other,
         }
@@ -1168,6 +1193,11 @@ impl Item {
             }
             Flag::Favorite => self.favorite = from.favorite,
         }
+    }
+
+    /// The library of the collections.
+    pub fn holds_collections(&self) -> bool {
+        self.kind() == Kind::Library && self.collection == "boxsets"
     }
 
     pub fn playable(&self) -> bool {
@@ -1213,6 +1243,9 @@ impl Item {
     /// "1 h 45 min" / "45 min".
     pub fn runtime_label(&self) -> Option<String> {
         let mins = (self.runtime? / 60.0).round() as u32;
+        if mins == 0 {
+            return None;
+        }
         Some(if mins >= 60 {
             format!("{} h {} min", mins / 60, mins % 60)
         } else {
@@ -1342,7 +1375,7 @@ pub fn video_libraries(views: Vec<Item>) -> Vec<Item> {
         .filter(|v| {
             matches!(
                 v.collection.as_str(),
-                "movies" | "tvshows" | "homevideos" | "musicvideos" | ""
+                "movies" | "tvshows" | "homevideos" | "musicvideos" | "boxsets" | ""
             )
         })
         .collect()
@@ -1476,6 +1509,29 @@ mod tests {
             incognito: false,
             ..Account::default()
         }
+    }
+
+    #[test]
+    fn collections_and_search_urls() {
+        let a = acct();
+        let base = "http://10.0.0.5:8096/Users/u1/Items?";
+        // Only alone does the server find collections.
+        let url = collections_url(&a);
+        assert!(url.starts_with(base) && url.contains("&IncludeItemTypes=BoxSet&"));
+        let url = collection_url(&a, "b1");
+        assert!(url.contains("ParentId=b1&SortBy=PremiereDate,"));
+        let url = search_url(&a, "űr & én", "Movie", 5);
+        assert!(url.contains("searchTerm=%C5%B1r%20%26%20%C3%A9n&"), "{url}");
+        assert!(url.contains("&CollapseBoxSetItems=false&"));
+
+        let views = parse_items(
+            r#"{"Items":[{"Id":"l1","Type":"CollectionFolder","CollectionType":"boxsets"},{"Id":"l2","Type":"CollectionFolder","CollectionType":"music"},{"Id":"b","Type":"BoxSet"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(views[2].kind(), Kind::Collection);
+        let shown = video_libraries(views[..2].to_vec());
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].holds_collections());
     }
 
     #[test]

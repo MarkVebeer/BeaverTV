@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use tv_ui::canvas::Canvas;
 use tv_ui::icons;
 use tv_ui::images::Images;
+use tv_ui::motion;
 use tv_ui::theme::{self, Weight};
 use tv_ui::widgets::{self, ButtonStyle, ListRow, RowKind};
 
@@ -191,7 +192,7 @@ fn card_state(c: &C, it: &Item, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
-/// Brand, the pill tab bar (Home · each library; the accent pill slides
+/// Brand, the pill tab bar (Home · each library · Search; the accent pill slides
 /// with focus) and the account button (Abyss-style).
 fn header(c: &C, f: &Fin, accounts: &Accounts) {
     let libs = f.header_libraries();
@@ -212,6 +213,7 @@ fn header(c: &C, f: &Fin, accounts: &Accounts) {
     );
     let labels: Vec<&str> = std::iter::once("Home")
         .chain(libs.iter().map(|l| l.name.as_str()))
+        .chain(std::iter::once("Search"))
         .collect();
     // The right side first (the account button), so the tabs can keep clear of it: they sit in the
     // middle of the screen when there is room, else move left.
@@ -309,7 +311,9 @@ fn hero_text(c: &C, it: &Item, x: f32, y: f32, w: f32, now_k: f32) {
     // What OK does: an accent chip, with the progress line beside it.
     let action = match (it.progress(), it.kind()) {
         (Some(_), _) => "Resume",
-        (None, Kind::Series | Kind::Library | Kind::Season | Kind::Other) => "Open",
+        (None, Kind::Series | Kind::Collection | Kind::Library | Kind::Season | Kind::Other) => {
+            "Open"
+        }
         _ => "Play",
     };
     let aw = c.text_width(action, 14.0, Weight::Semibold) + 50.0;
@@ -381,6 +385,9 @@ fn fact_pills(c: &C, it: &Item, x: f32, y: f32, w: f32, k: f32) {
 pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &FinPics, now: f64) {
     let server = accounts.active().map(|a| a.server.as_str()).unwrap_or("");
     match f.screen() {
+        Some(Screen::Browse) | None if f.tab == Tab::Search => {
+            draw_search(c, f, accounts, pics, server, now);
+        }
         Some(Screen::Browse) | None => match f.library() {
             Some(page) => draw_library(c, f, page, accounts, pics, server, now),
             None => draw_browse(c, f, accounts, pics, server, now),
@@ -434,7 +441,7 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             *index,
             now,
         ),
-        Some(Screen::Details(page)) => draw_details(c, pics, server, page),
+        Some(Screen::Details(page)) => draw_details(c, pics, server, page, now),
         Some(Screen::Settings { index, menu }) => {
             draw_settings(c, accounts, settings, *index, *menu)
         }
@@ -500,33 +507,67 @@ fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
         let k = 1.0 - (1.0 - c.appear(("fin-hero", &it.id), 0.3)).powi(3);
         hero_text(c, it, 64.0, 104.0, 640.0, k);
     }
-    // Rows: the focused row's top sits at y = 352; others scroll.
-    let row_h = |r: &fin::Row| {
-        if r.libraries || r.continues() {
-            208.0
-        } else {
-            282.0
-        }
+    // The focused row's top sits at y = 352; others scroll.
+    let focus = (!f.header).then_some(f.row);
+    let col = |row: usize| f.cols.get(row).copied().unwrap_or(0);
+    let list = c.clipped(0.0, 342.0, 1280.0, 378.0);
+    draw_rows(
+        &list,
+        pics,
+        server,
+        "home",
+        &rows,
+        (f.row, focus),
+        col,
+        352.0,
+    );
+}
+
+/// Rows of cards from `top` down, scrolled to the row `at`. `focus`: the row
+/// with the selected card. Search results have their names below, since
+/// nothing else on the page says them.
+#[allow(clippy::too_many_arguments)]
+fn draw_rows(
+    list: &C,
+    pics: &FinPics,
+    server: &str,
+    id: &str,
+    rows: &[fin::Row],
+    (at, focus): (usize, Option<usize>),
+    col: impl Fn(usize) -> usize,
+    top: f32,
+) {
+    let names = id == "search";
+    // Episodes have a still, not a poster.
+    let is_wide = |r: &fin::Row| {
+        let stills = r.items.first().is_some_and(|i| i.kind() == Kind::Episode);
+        r.libraries || r.continues() || (names && stills)
+    };
+    let row_h = |r: &fin::Row| match (is_wide(r), names) {
+        (true, false) => 208.0,
+        (true, true) => 222.0,
+        (_, false) => 282.0,
+        (_, true) => 312.0,
     };
     let mut offsets = Vec::with_capacity(rows.len());
     let mut acc = 0.0;
-    for r in &rows {
+    for r in rows {
         offsets.push(acc);
         acc += row_h(r);
     }
-    let target = offsets.get(f.row).copied().unwrap_or(0.0);
-    let scroll = c.anim("fin-rows", target);
-    let list = c.clipped(0.0, 342.0, 1280.0, 378.0);
+    let target = offsets.get(at).copied().unwrap_or(0.0);
+    let scroll = list.anim(("fin-rows", id), target);
     for (ri, r) in rows.iter().enumerate() {
-        let y = 352.0 + offsets[ri] - scroll;
-        if y > 720.0 || y + row_h(r) < 300.0 {
+        let y = top + offsets[ri] - scroll;
+        if y > 720.0 || y + row_h(r) < top - 52.0 {
             continue;
         }
-        let row_focus = !f.header && f.row == ri;
-        // Rows fade up one after another when Browse opens (Abyss).
-        let rise = 1.0 - (1.0 - list.appear(("fin-row-in", ri), 0.35 + 0.1 * ri as f32)).powi(3);
+        let row_focus = focus == Some(ri);
+        // Rows fade up one after another when the page opens (Abyss).
+        let rise =
+            1.0 - (1.0 - list.appear(("fin-row-in", id, ri), 0.35 + 0.1 * ri as f32)).powi(3);
         let y = y + 24.0 * (1.0 - rise);
-        let tr = list.anim(("fin-row-t", ri), if row_focus { 1.0 } else { 0.0 });
+        let tr = list.anim(("fin-row-t", id, ri), if row_focus { 1.0 } else { 0.0 });
         // Clear of the ring around a selected card.
         list.text(
             64.0,
@@ -542,28 +583,28 @@ fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
             ),
             Weight::Semibold,
         );
-        let wide = r.libraries || r.continues();
+        let wide = is_wide(r);
         let (w, h, gap) = if wide {
             (240.0, 135.0, 22.0)
         } else {
             (150.0, 225.0, 20.0)
         };
-        let col = f.cols.get(ri).copied().unwrap_or(0);
+        let col = col(ri);
         let visible = ((1216.0 - 64.0) / (w + gap)) as usize;
         let first = col.saturating_sub(visible.saturating_sub(1));
-        let sx = list.anim(("fin-row-x", ri), first as f32 * (w + gap));
+        let sx = list.anim(("fin-row-x", id, ri), first as f32 * (w + gap));
         for (ci, it) in r.items.iter().enumerate() {
             let x = 64.0 + ci as f32 * (w + gap) - sx;
             if x > 1280.0 || x + w < 0.0 {
                 continue;
             }
-            let t = focus_t(&list, ("fin-card", ri, ci), row_focus && col == ci);
-            let url = if r.libraries || wide {
+            let t = focus_t(list, ("fin-card", id, ri, ci), row_focus && col == ci);
+            let url = if wide {
                 wide_url(server, it)
             } else {
                 poster_url(server, it)
             };
-            card(&list, pics, &url, x, y + ROW_GAP, w, h, t, &it.name);
+            card(list, pics, &url, x, y + ROW_GAP, w, h, t, &it.name);
             if r.libraries {
                 list.text(
                     x + 16.0,
@@ -575,9 +616,112 @@ fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
                     Weight::Semibold,
                 );
             } else {
-                card_state(&list, it, x, y + ROW_GAP, w, h);
+                card_state(list, it, x, y + ROW_GAP, w, h);
             }
-            if y + ROW_GAP > 330.0 && y + ROW_GAP + h < 720.0 {}
+            if names {
+                card_name(list, it, x + w / 2.0, y + ROW_GAP + h, w, t);
+            }
+        }
+    }
+}
+
+/// The name under a card `w` wide: (x, y) is the middle of its lower edge.
+fn card_name(c: &C, it: &Item, x: f32, y: f32, w: f32, t: f32) {
+    let name = match it.episode_label() {
+        Some(number) => format!("{} · {number}", it.title()),
+        None => it.name.clone(),
+    };
+    c.text(
+        x,
+        y + 12.0,
+        Align2::CENTER_TOP,
+        &c.fit(&name, w + 8.0, 14.0, Weight::Medium),
+        14.0,
+        widgets::mix(theme::text2(), theme::text(), t),
+        Weight::Medium,
+    );
+}
+
+/// The keyboard with the first results below it, or the results alone while
+/// they have the focus. Like YouTube's search.
+fn draw_search(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str, now: f64) {
+    let search = &f.search;
+    let focused = search.focused_item().filter(|_| !f.header);
+    backdrop(c, pics, server, focused);
+    header(c, f, accounts);
+    let enter = c.entrance("fin-search", search.in_results, motion::PAGE);
+    let c = &c.translated(0.0, 14.0 * (1.0 - enter)).opacity(enter);
+    let rows = search.results.items();
+    let col = |row: usize| search.col(row);
+    if search.in_results {
+        // What was searched. Up from the first row goes back to it.
+        let field = c.r(380.0, 92.0, 520.0, 46.0);
+        c.fill(field, 23.0, theme::rgba(theme::WHITE, 16));
+        c.outline(field, 23.0, 1.0, theme::rgba(theme::WHITE, 22));
+        let text = c.fit(search.osk.text(), 440.0, 18.0, Weight::Medium);
+        let x = 640.0 - (c.text_width(&text, 18.0, Weight::Medium) + 26.0) / 2.0;
+        icons::draw(c, "search", x + 8.0, 115.0, 15.0, theme::text3());
+        c.text(
+            x + 26.0,
+            115.0,
+            Align2::LEFT_CENTER,
+            &text,
+            18.0,
+            theme::text(),
+            Weight::Medium,
+        );
+        let focus = (!f.header).then_some(search.row);
+        let list = c.clipped(0.0, 154.0, 1280.0, 566.0);
+        draw_rows(
+            &list,
+            pics,
+            server,
+            "search",
+            rows,
+            (search.row, focus),
+            col,
+            172.0,
+        );
+        return;
+    }
+    let on_keys = !f.header;
+    widgets::keyboard(
+        c,
+        &search.osk,
+        320.0,
+        104.0,
+        640.0,
+        "Search Jellyfin",
+        on_keys,
+        "fin-search-osk",
+    );
+    let note = |text: &str| {
+        c.text(
+            640.0,
+            530.0,
+            Align2::CENTER_CENTER,
+            text,
+            18.0,
+            theme::text2(),
+            Weight::Medium,
+        );
+    };
+    match &search.results {
+        Scan::Idle => {}
+        Scan::Busy => widgets::spinner(c, 640.0, 540.0, 18.0, now),
+        Scan::Failed(e) => note(e),
+        Scan::Done(_) if rows.is_empty() => note("Nothing found"),
+        Scan::Done(_) => {
+            draw_rows(c, pics, server, "search", rows, (0, None), col, 486.0);
+            c.text(
+                1216.0,
+                480.0,
+                Align2::RIGHT_TOP,
+                "Down for results",
+                14.0,
+                theme::text3(),
+                Weight::Regular,
+            );
         }
     }
 }
@@ -1040,13 +1184,13 @@ fn page_button(c: &C, rect: Rect, label: &str, focused: bool, t: f32) {
 
 /// Where the overview ends at the latest, and the buttons start.
 const BUTTONS_Y: f32 = 330.0;
-/// Posters of "More like this".
+/// Posters in the rows that have names.
 const POSTER: (f32, f32) = (150.0, 225.0);
 
 /// A title's page: what it is and the buttons at once, then who made it and
-/// more like it when the server has answered. The page scrolls up for the
+/// more like it (or what is in the collection) when the server has answered. The page scrolls up for the
 /// posters at the bottom.
-fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details) {
+fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details, now: f64) {
     let item = &page.item;
     backdrop(c, pics, server, Some(item));
     let k = 1.0 - (1.0 - c.appear(("fin-details-in", &item.id), 0.4)).powi(3);
@@ -1054,16 +1198,16 @@ fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details) {
     let about_y = BUTTONS_Y + 74.0;
     let lines = about_lines(&page.about);
     let cast_y = about_y + 28.0 * lines.len() as f32 + 10.0;
-    let similar_y = if page.about.cast.is_empty() {
+    let titles_y = if page.about.cast.is_empty() {
         cast_y
     } else {
         cast_y + 148.0
     };
-    let posters_y = similar_y + 48.0;
+    let posters_y = titles_y + 48.0;
     let low = posters_y + POSTER.1 + 44.0 - 720.0;
     let scroll = c.anim(
         ("fin-details-scroll", &item.id),
-        if page.in_similar { low.max(0.0) } else { 0.0 },
+        if page.in_titles { low.max(0.0) } else { 0.0 },
     );
     brand(c, k * (1.0 - scroll / 40.0).clamp(0.0, 1.0));
     let c = &c.translated(0.0, -scroll);
@@ -1073,10 +1217,10 @@ fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details) {
     draw_details_text(&c.opacity(fade), item, text_w, k);
 
     let mut x = 64.0;
-    for action in fin::detail_actions(item) {
-        let label = action.label(item);
+    for action in page.actions() {
+        let label = page.label(action);
         let w = button_width(c, label);
-        let focused = !page.in_similar && action == page.focused();
+        let focused = !page.in_titles && action == page.focused();
         let t = focus_t(c, ("fin-act", action as u8), focused);
         let rect = c.r(x, BUTTONS_Y + 16.0 * (1.0 - k), w, 54.0);
         page_button(c, rect, label, focused, t);
@@ -1115,12 +1259,36 @@ fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details) {
         row_title(c, cast_y, "Cast", 0.0);
         draw_cast(c, pics, server, &page.about.cast, cast_y + 32.0);
     }
-    if !page.similar.is_empty() {
-        let c = &c.opacity(c.appear(("fin-similar", &item.id), 0.4));
-        let t = focus_t(c, "fin-similar-t", page.in_similar);
-        row_title(c, similar_y, "More like this", t);
-        draw_similar(c, pics, server, page, posters_y);
+    let collection = page.is_collection();
+    let title = match collection {
+        true => "In this collection",
+        false => "More like this",
+    };
+    match &page.titles {
+        Scan::Done(list) if !list.is_empty() => {
+            let c = &c.opacity(c.appear(("fin-titles", &item.id), 0.4));
+            let t = focus_t(c, "fin-titles-t", page.in_titles);
+            row_title(c, titles_y, title, t);
+            draw_titles(c, pics, server, page, posters_y);
+        }
+        Scan::Busy => widgets::spinner(c, 640.0, posters_y + 60.0, 20.0, now),
+        Scan::Done(_) if collection => note(c, titles_y, "Nothing in this collection yet"),
+        Scan::Failed(e) => note(c, titles_y, e),
+        _ => {}
     }
+}
+
+/// A line where a row of posters would start.
+fn note(c: &C, y: f32, text: &str) {
+    c.text(
+        64.0,
+        y,
+        Align2::LEFT_TOP,
+        text,
+        17.0,
+        theme::text2(),
+        Weight::Medium,
+    );
 }
 
 /// The poster at the right (an episode's still), and the room it leaves for
@@ -1258,31 +1426,23 @@ fn draw_cast(c: &C, pics: &FinPics, server: &str, cast: &[Person], y: f32) {
     }
 }
 
-/// The posters of "More like this", with their names.
-fn draw_similar(c: &C, pics: &FinPics, server: &str, page: &Details, y: f32) {
+/// The posters at the bottom of a page, with their names.
+fn draw_titles(c: &C, pics: &FinPics, server: &str, page: &Details, y: f32) {
     let (w, h) = POSTER;
     let step = w + 20.0;
     let visible = (1152.0 / step) as usize;
     let first = page.col.saturating_sub(visible.saturating_sub(1));
-    let sx = c.anim(("fin-similar-x", &page.item.id), first as f32 * step);
-    for (i, it) in page.similar.iter().enumerate() {
+    let sx = c.anim(("fin-titles-x", &page.item.id), first as f32 * step);
+    for (i, it) in page.titles.items().iter().enumerate() {
         let x = 64.0 + i as f32 * step - sx;
         if x > 1280.0 || x + w < 0.0 {
             continue;
         }
-        let focused = page.in_similar && i == page.col;
-        let t = focus_t(c, ("fin-similar", &page.item.id, i), focused);
+        let focused = page.in_titles && i == page.col;
+        let t = focus_t(c, ("fin-title", &page.item.id, i), focused);
         card(c, pics, &poster_url(server, it), x, y, w, h, t, &it.name);
         card_state(c, it, x, y, w, h);
-        c.text(
-            x + w / 2.0,
-            y + h + 12.0,
-            Align2::CENTER_TOP,
-            &c.fit(&it.name, w + 8.0, 14.0, Weight::Medium),
-            14.0,
-            widgets::mix(theme::text2(), theme::text(), t),
-            Weight::Medium,
-        );
+        card_name(c, it, x + w / 2.0, y + h, w, t);
     }
 }
 
