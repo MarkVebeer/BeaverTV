@@ -2,6 +2,18 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.9.0
+
+### New
+
+- **Jellyfin: quality.** *Quality* on the control bar offers the original, 1080p, 720p and 480p. *Bandwidth* above them sets a limit in Mbps: Left and Right change it, OK or Back takes it. This helps when the connection to the server is slow. The video goes on from the same place, and the choice is kept for the next videos. It starts with the original. The server only has to work when the file is larger than what you picked.
+
+### Changed
+
+- **Jellyfin: the audio and subtitle language is kept more reliably**, from episode to episode and film to film. The app now knows all the codes that files use for a language, such as *ger* and *deu*. When a video does not have your language, it plays as your server account says. Before, its subtitles could stay off.
+- **Moonlight always decodes on the graphics card**, whatever is set in Moonlight itself. The processor only does it when the card cannot.
+- The log says for every video whether the graphics card or the processor decodes it, and which graphics card draws the app.
+
 ## 0.8.0
 
 ### New

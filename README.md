@@ -31,6 +31,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Back returns to the exact tile you came from. Home always leads to the home screen.
 - Works with keyboard-style remotes, air mice and game controllers.
 - Videos play inside the app window, with a control bar made for a remote.
+- The graphics card decodes the videos and draws the app. The processor takes over when the card cannot.
 - The picture is always 16:9, centered on wider screens.
 - Subtitles in four sizes, and a delay for the ones that come too early or too late.
 - Films can move evenly: the screen changes its refresh rate to fit the video, when you turn it on.
@@ -70,12 +71,13 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Collections: open one to see its films in order, and Play goes on with the next one you have not watched.
 - Search for films, series, collections and episodes, also without accents.
 - Mark things as watched or unwatched, and add them to your favorites.
-- Direct play through mpv, with no transcoding on the server.
+- Direct play through mpv, with no transcoding on the server, unless you pick a smaller quality.
+- Quality: the original, 1080p, 720p or 480p, and a limit for the bandwidth. The choice is kept.
 - Your position is synced with the server, so you can continue on another device.
 - Skips intros, recaps and commercials with one press, or by itself.
 - Offers the next episode when the credits start.
 - Speed from 0.25× to 3×, also kept for the next episode.
-- Remembers the subtitle and audio language you picked.
+- Remembers the subtitle and audio language you picked, or that you turned the subtitles off, for every film and episode.
 - Surround sound: Dolby and DTS can go to your amplifier as they are, when you turn it on.
 
 **Moonlight**
@@ -123,6 +125,8 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 **Subtitles** on the control bar has **Size** and **Delay** above the tracks. Left and Right change them. OK sets the delay back to zero. The size is kept for all videos, the delay is only for this one.
 
 **Speed** changes how fast a video plays. The button shows the speed when it is not the normal one.
+
+**Quality** in Jellyfin starts with the original file. For a smaller one the server converts the video while it plays, so it needs a moment to start, and the server has work to do. **Bandwidth**, the first line, is a limit in Mbps: Left and Right change it, OK or Back takes it. On *Auto*, 1080p gets up to 15 Mbps, 720p up to 6 and 480p up to 3. A file that is already small enough plays as it is. The Jellyfin user has to be allowed to convert videos.
 
 **Dim when idle** in the menu turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
 
@@ -203,6 +207,7 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 | Videos don't start at all | With the installer: open it again, it puts mpv back. From source: run `mpv --version` in a new terminal. It should print 0.39 or newer. |
 | The amplifier shows PCM or Stereo with **Audio passthrough** on | Check the two Windows settings under [Controls](#controls). The log says for every Jellyfin video whether the amplifier got the sound as it is. |
 | No sound, or noise, with **Audio passthrough** on | The amplifier does not know this kind of sound, although Windows says it does. Turn it off. |
+| A 4K video stutters | The log says for every video whether the graphics card or the processor decodes it. A newer graphics driver may help. In Jellyfin, a smaller **Quality** does too. |
 | Moonlight is installed but not found | Set `BEAVERTV_MOONLIGHT` to the full path of `Moonlight.exe`. |
 
 ## Architecture
@@ -256,6 +261,7 @@ Some tests need more than the source code, so they only run when asked for:
 | `cargo test -p tv-player -- --ignored` | mpv and a desktop |
 | `cargo test -p tv-app stress -- --ignored` | mpv. Quality changes, broken streams and a crash, with a stand-in for YouTube |
 | `cargo test -p tv-app live -- --ignored` | Internet and mpv. Uses the real YouTube without signing in, and opens a small video window |
+| `cargo test -p tv-app jellyfin_demo -- --ignored` | Internet and mpv. Changes the quality on Jellyfin's public demo server |
 | `cargo test -p tv-app with_account -- --ignored --nocapture` | A YouTube account signed in to the app. Puts one video into its watch history |
 | `cargo test -p tv-platform rate -- --ignored` | A screen with more than one refresh rate. It is black for a moment |
 | `cargo test -p tv-app stream_test::home -- --ignored` | A desktop. Opens windows and presses the Home button, with a stand-in for Moonlight |
@@ -278,6 +284,7 @@ Some tests need more than the source code, so they only run when asked for:
 - The on-screen keyboard has the accents of Hungarian only. A real keyboard can type others.
 - The size of subtitles that are pictures (PGS, from Blu-rays) does not change.
 - **Match frame rate** needs a screen that lists other refresh rates in Windows, in the same resolution. It does not work for games in Moonlight.
+- In a smaller **Quality**, picture subtitles from DVDs are not offered, and DTS and TrueHD reach an amplifier as Dolby Digital.
 - Skipping intros depends on the markers of the Jellyfin server. The app does not look for intros itself.
 - The app asks GitHub for a new version at the start and every 10 minutes. The request says nothing about you or your PC. It cannot be turned off.
 - On PCs with Modern Standby, **Sleep** turns the screens off, and Windows does the rest.
