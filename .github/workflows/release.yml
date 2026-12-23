@@ -49,6 +49,8 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --yes --no-progress }
       - run: installer\build.ps1
+      - name: Try the installer
+        run: installer\test.ps1
       - name: Get the source of mpv
         run: python installer/mpv-sources.py target/installer/mpv-0.42.0-source.tar
       - if: env.PUBLISH != 'true'

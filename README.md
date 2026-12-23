@@ -6,6 +6,7 @@
 
 YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a controller.
 
+[![Build](https://github.com/MarkVebeer/beavertv/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MarkVebeer/beavertv/actions/workflows/build.yml)
 ![Platform: Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 ![Rust 1.95 or newer](https://img.shields.io/badge/rust-1.95%2B-B7410E?logo=rust)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22C55E)](LICENSE)
@@ -235,12 +236,13 @@ flowchart TD
 ## Development
 
 ```powershell
-.\check.ps1
+cargo build --workspace
+cargo test --workspace
 ```
 
-`check.ps1` builds everything and runs the tests on your own PC, the player tests with the mpv of the installer. Run it before a push: GitHub tests nothing, it only builds releases.
+GitHub Actions builds and tests every push to `main` on Windows, and runs the player tests with the mpv of the installer. `check.ps1` does the same on your own PC.
 
-**Releases.** Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, write what changed and what was fixed into [`CHANGELOG.md`](CHANGELOG.md), and push. Without that text there is no release. Then open **Actions › Release › Run workflow** on GitHub and tick **Publish it as a release**, or push a tag with the same version (`v0.2.0`). GitHub builds the installer and publishes it. `installer\build.ps1` builds it on your own PC. It needs Python and [NSIS](https://nsis.sourceforge.io). `installer\test.ps1` installs and removes the result, so it only runs on a PC that never had the app, such as a virtual machine.
+**Releases.** Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, write what changed and what was fixed into [`CHANGELOG.md`](CHANGELOG.md), and push. Without that text there is no release. Then open **Actions › Release › Run workflow** on GitHub and tick **Publish it as a release**, or push a tag with the same version (`v0.2.0`). GitHub builds the installer, tries it and publishes it. `installer\build.ps1` builds it on your own PC. It needs Python and [NSIS](https://nsis.sourceforge.io).
 
 Some tests need more than the source code, so they only run when asked for:
 

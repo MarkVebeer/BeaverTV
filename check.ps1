@@ -1,5 +1,4 @@
-# Builds and tests everything on this computer. GitHub only makes releases, so
-# run this before a push:
+# Builds and tests on this computer what GitHub does after every push:
 #   .\check.ps1
 # It opens a small video window for a moment, and does not touch an installed
 # BeaverTV or its settings. The first run downloads the mpv of the installer.
