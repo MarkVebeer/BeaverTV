@@ -89,6 +89,17 @@ struct Window {
 impl Window {
     fn new(cc: &eframe::CreationContext<'_>, single: Arc<Single>) -> Self {
         theme::setup(&cc.egui_ctx);
+        if let Some(gpu) = &cc.wgpu_render_state {
+            let card = gpu.adapter.get_info();
+            tv_platform::log!(
+                "{} draws the app ({:?}, {:?})",
+                card.name,
+                card.backend,
+                card.device_type
+            );
+        } else {
+            tv_platform::log!("OpenGL draws the app");
+        }
         let (tx, outside) = channel();
         let mut own = 0;
         pad::listen(cc.egui_ctx.clone(), tx.clone());

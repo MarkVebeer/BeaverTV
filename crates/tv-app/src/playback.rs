@@ -45,6 +45,30 @@ pub fn opened(player: &mut Player) {
     if let Some(window) = APP.get() {
         crate::refresh::fit(player, *window);
     }
+    if let Ok(client) = player.client() {
+        let client = client.clone();
+        std::thread::spawn(move || log_decoder(&client));
+    }
+}
+
+/// Write down what decodes the video: the graphics card, or the processor when
+/// the card cannot.
+fn log_decoder(client: &Client) {
+    // mpv knows after the first pictures.
+    std::thread::sleep(Duration::from_secs(3));
+    let text = |name| {
+        let value = client.get_property(name).ok()?;
+        value.as_str().map(str::to_string)
+    };
+    let Some(codec) = text("video-format") else {
+        return;
+    };
+    let height = client.get_property("height").ok().and_then(|h| h.as_f64());
+    let what = format!("{codec}, {} lines", height.unwrap_or(0.0));
+    match text("hwdec-current").as_deref() {
+        None | Some("no" | "") => tv_platform::log!("the processor decodes the video ({what})"),
+        Some(way) => tv_platform::log!("the graphics card decodes the video ({what}, {way})"),
+    }
 }
 
 /// Press a media button in the video that plays. False when none does.
