@@ -2,6 +2,22 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.7.0
+
+### New
+
+- **Jellyfin: speed.** *Speed* on the control bar, from 0.25× to 3×, as in YouTube. It is kept for the next episode, and goes back to normal when you leave the video.
+- **The home screen goes dark** after 5 minutes without a button, with a small clock that moves every minute. The next button only wakes it. *Dim when idle* in the menu changes it to 15 minutes or off. It never happens during a video or a game.
+- **Match frame rate** in the menu, off at first. The screen changes its refresh rate to fit the video, for example 24 Hz for a film, and goes back after it. The screen can be black for a moment when it changes. For YouTube and Jellyfin.
+
+### Changed
+
+- Videos move more evenly, because the pictures now follow the screen.
+
+### Fixed
+
+- Subtitles only moved above the control bar from the next line on. Now the line on the screen moves too.
+
 ## 0.6.0
 
 ### New
