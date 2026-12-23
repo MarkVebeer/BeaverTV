@@ -1,8 +1,8 @@
 -- What both control bars share: a line about what just happened, the offer to
--- skip a part of the video, and the size and delay of the subtitles. The app puts this file in the place of
+-- skip a part of the video, the size and delay of the subtitles, and the speed. The app puts this file in the place of
 -- the line `--@include player-extras.lua` (`playback::script`).
 --
--- Uses from the script around it: W, H, ACCENT, NAME ("cattube" or "catfyn"),
+-- Uses from the script around it: open_menu, W, H, ACCENT, NAME ("cattube" or "catfyn"),
 -- rect, fit, text_width, clean, show_button, render, and bare (nothing but the
 -- video shows).
 --
@@ -196,3 +196,25 @@ function subtitles.lift(up)
         mp.set_property_number("sub-margin-y", want)
     end
 end
+
+-- The button for the speed, and what its menu offers. The button says when it
+-- is not the normal one ("Speed 1.5×").
+local speeds = {}
+speeds.button = { label = "Speed", group = "track", act = function() open_menu("speed") end }
+
+function speeds.items()
+    local now, items = mp.get_property_number("speed", 1), {}
+    for _, sp in ipairs({ 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3 }) do
+        items[#items + 1] = {
+            label = sp == 1 and "Normal" or (tostring(sp) .. "×"),
+            id = tostring(sp),
+            selected = math.abs(sp - now) < 0.001,
+        }
+    end
+    return items
+end
+
+mp.observe_property("speed", "number", function(_, sp)
+    local normal = not sp or math.abs(sp - 1) < 0.001
+    speeds.button.label = normal and "Speed" or string.format("Speed %g×", sp)
+end)

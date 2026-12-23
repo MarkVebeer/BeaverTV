@@ -210,8 +210,6 @@ end
 -- Three groups: episodes on the left, playback in the middle, tracks on
 -- the right. The episode buttons show only when there is one
 -- (`cattube-episodes PREV NEXT`, each "yes" or "no").
--- Its label carries the speed when it is not normal ("Speed 1.5×").
-local speed_button = { label = "Speed", group = "track", act = function() open_menu("speed") end }
 -- Shown for a live video with a chat (`cattube-chat-available yes`).
 local chat_button = { label = "Chat", group = "track", hidden = true, act = function() toggle_chat() end }
 local pause_button = { label = "Pause", group = "play", act = function() mp.commandv("cycle", "pause") end }
@@ -221,7 +219,6 @@ local buttons = {
     { label = "−10 s",            group = "play", act = function() seek(-10) end },
     pause_button,
     { label = "+10 s",            group = "play", act = function() seek(10) end },
-    speed_button,
     { label = "Quality",          group = "track", act = function() open_menu("quality") end },
     { label = "Comments",         group = "track", act = function() open_comments() end },
     chat_button,
@@ -323,6 +320,7 @@ local NAME = "cattube"
 local peek_timer = nil -- after a jump with the controls hidden, the bar alone shows
 local function bare() return not (shown or menu or card or related) end
 --@include player-extras.lua
+table.insert(buttons, 6, speeds.button)
 table.insert(buttons, 6, skip.button)
 
 -- Everything drawn goes through here, so the Up next card is drawn
@@ -577,9 +575,8 @@ local function track_label(t, external_n)
     return label
 end
 
--- Speeds and the highest qualities offered; a quality change reloads the
--- video where it is (CatTube does that).
-local SPEEDS = { 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3 }
+-- The highest qualities offered; a change reloads the video where it is
+-- (CatTube does that).
 local QUALITIES = { { "Best", 0 }, { "4K", 2160 }, { "1440p", 1440 }, { "1080p", 1080 }, { "720p", 720 }, { "480p", 480 } }
 
 -- What YouTube would call the picture playing: by its width for wide
@@ -600,10 +597,7 @@ local function build_menu(kind)
     local items = {}
     local title = nil
     if kind == "speed" then
-        local cur = mp.get_property_number("speed", 1)
-        for _, sp in ipairs(SPEEDS) do
-            items[#items + 1] = { label = (sp == 1 and "Normal" or (tostring(sp) .. "×")), id = tostring(sp), selected = math.abs(sp - cur) < 0.001 }
-        end
+        items = speeds.items()
     elseif kind == "quality" then
         -- The cap in use, from the format CatTube asked yt-dlp for.
         local cap = tonumber((mp.get_property("ytdl-format", "")):match("height<=(%d+)")) or 0
@@ -1581,14 +1575,6 @@ mp.observe_property("pause", "native", function(_, paused)
         if paused then show() elseif shown then arm_hide() end
     end
     render()
-end)
-
-mp.observe_property("speed", "number", function(_, sp)
-    if sp and math.abs(sp - 1) > 0.001 then
-        speed_button.label = string.format("Speed %g×", sp)
-    else
-        speed_button.label = "Speed"
-    end
 end)
 
 -- Loading: from the moment the player opens (and for each next video)
