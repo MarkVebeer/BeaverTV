@@ -2,6 +2,7 @@
 # crates/tv-app/Cargo.toml. There are two ways:
 # - push a tag with that version, like v0.2.0
 # - Actions > Release > Run workflow, with "Publish" ticked. This makes the tag.
+# CHANGELOG.md must say what changed in that version.
 # Without the tick it only builds the installer and keeps it for a week.
 name: Release
 
@@ -37,6 +38,9 @@ jobs:
               $there = gh release list --limit 1000 --json tagName --jq '.[].tagName'
               if ($LASTEXITCODE) { throw 'Could not list the releases' }
               if ($there -contains "v$version") { throw "v$version is out already. Set a new version in Cargo.toml" }
+              # Written straight to the file, so PowerShell keeps the text as it is.
+              cmd /c "python installer\notes.py $version > $env:RUNNER_TEMP\notes.md"
+              if ($LASTEXITCODE) { throw "Add what changed in $version to CHANGELOG.md" }
           }
           "TAG=v$version" >> $env:GITHUB_ENV
       - run: rustup toolchain install stable --profile minimal
@@ -59,5 +63,5 @@ jobs:
       - if: env.PUBLISH == 'true'
         run: |
           $files = Get-Item target\installer\*-setup.exe, target\installer\*-source.tar
-          gh release create $env:TAG $files --target $env:GITHUB_SHA --title "TV kliens $env:TAG" --generate-notes --notes-file installer\release-notes.md
+          gh release create $env:TAG $files --target $env:GITHUB_SHA --title "TV kliens $env:TAG" --notes-file $env:RUNNER_TEMP\notes.md
           exit $LASTEXITCODE

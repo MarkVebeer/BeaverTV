@@ -211,7 +211,7 @@ cargo test --workspace
 
 GitHub Actions builds and tests every push to `main` on Windows, and runs the player tests with the mpv of the installer.
 
-**Releases.** Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, and push. Then open **Actions › Release › Run workflow** on GitHub and tick **Publish it as a release**, or push a tag with the same version (`v0.2.0`). GitHub builds the installer, tries it and publishes it. `installer\build.ps1` builds it on your own PC. It needs Python and [NSIS](https://nsis.sourceforge.io).
+**Releases.** Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, write what changed and what was fixed into [`CHANGELOG.md`](CHANGELOG.md), and push. Without that text there is no release. Then open **Actions › Release › Run workflow** on GitHub and tick **Publish it as a release**, or push a tag with the same version (`v0.2.0`). GitHub builds the installer, tries it and publishes it. `installer\build.ps1` builds it on your own PC. It needs Python and [NSIS](https://nsis.sourceforge.io).
 
 Some tests need more than the source code, so they only run when asked for:
 
