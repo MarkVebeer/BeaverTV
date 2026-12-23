@@ -7,6 +7,7 @@
 //! ([`crate::skip`]).
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
+use super::relay::Relay;
 use super::server::{self, Stream, Wish};
 use super::settings::{Settings, Subtitles, language, quality_words};
 use crate::passthrough;
@@ -61,6 +62,8 @@ pub struct Converting {
     sound: Option<(String, i64)>,
     /// It was paused when it was opened again.
     paused: bool,
+    /// Where mpv gets a video that starts in the middle.
+    relay: Option<Relay>,
 }
 
 /// What was picked in the player: a subtitle or audio track, or the quality.
@@ -183,6 +186,7 @@ impl Watch {
         reports.send(item, Report::Start, last, false, &session);
         osd(&client, &["catfyn-episodes", "no", "no"]);
         self.tell_quality(&client, &stream);
+        let _ = client.send(&["script-message".into(), "tv-hold".into(), "no".into()]);
         if std::mem::take(&mut self.converting.paused) {
             let _ = player.set_paused(true);
         }
@@ -233,6 +237,13 @@ impl Watch {
                         if self.other_video(&args, &stream) {
                             self.place = Some(last);
                             self.converting.paused = player.state().paused;
+                            // The last picture stays until the new video is
+                            // there, and the server is free for that one.
+                            let hold = ["script-message".into(), "tv-hold".into(), "yes".into()];
+                            let _ = client.send(&hold);
+                            let _ = player.set_paused(true);
+                            osd(&client, &["catfyn-loading", "yes"]);
+                            reports.converted(&session);
                             return After::Play {
                                 item: item.clone().into(),
                                 from_start: false,
@@ -481,7 +492,13 @@ impl Watch {
                 server::stream(&device, &account, &wanted, &how)
             })?;
             stream.refused |= wish.quality != self.settings.quality;
-            match self.load(player, prefs, &mut stream, from_start) {
+            let session = stream.conversion.as_ref().map(|c| c.session.clone());
+            self.converting.session = session.unwrap_or_default();
+            let opened = match self.relay(player, &mut stream, from_start) {
+                Ok(()) => self.load(player, prefs, &mut stream, from_start),
+                Err(exit) => Err(exit),
+            };
+            match opened {
                 Err(Exit::Failed(why)) if stream.conversion.is_some() => {
                     tv_platform::log!("the converted video did not open: {why}");
                     let name = std::mem::take(&mut self.converting.session);
@@ -492,6 +509,35 @@ impl Watch {
                 result => return result.map(|()| stream),
             }
         }
+    }
+
+    /// A converted video that starts in the middle goes through a [`Relay`].
+    /// Returns when the server has the first piece.
+    fn relay(
+        &mut self,
+        player: &Player,
+        stream: &mut Stream,
+        from_start: bool,
+    ) -> Result<(), Exit> {
+        if stream.conversion.is_none() {
+            return Ok(());
+        }
+        let headers = jf::headers(&self.device, Some(&self.account.token));
+        let (url, start) = (stream.url.clone(), self.start(stream, from_start));
+        let relay = wait_for(player, move || Relay::start(&url, &headers, start))?;
+        self.converting.relay = relay.map_err(Exit::Failed)?;
+        if let Some(relay) = &self.converting.relay {
+            stream.url.clone_from(&relay.url);
+        }
+        Ok(())
+    }
+
+    fn start(&self, stream: &Stream, from_start: bool) -> f64 {
+        self.place.unwrap_or(if from_start {
+            0.0
+        } else {
+            stream.item.position
+        })
     }
 
     fn load(
@@ -507,13 +553,7 @@ impl Watch {
         // A converted video has its subtitles beside it.
         let inside = source.filter(|_| stream.conversion.is_none());
         let subs = subtitles(&stream.subs, self.settings.subtitles.as_ref(), inside);
-        let session = stream.conversion.as_ref().map(|c| c.session.clone());
-        self.converting.session = session.unwrap_or_default();
-        let start = self.place.unwrap_or(if from_start {
-            0.0
-        } else {
-            stream.item.position
-        });
+        let start = self.start(stream, from_start);
         let mut mpv_options = options(&self.device, &self.account.token, &prefs);
         let codecs = passthrough::codecs(self.speed);
         mpv_options.push((passthrough::OPTION.into(), codecs.into()));
@@ -542,12 +582,7 @@ impl Watch {
                 Some(Event::Exited) => return Err(Exit::Failed("The player stopped".into())),
                 Some(Event::Back) => return Err(Exit::Back),
                 Some(Event::Home) => return Err(Exit::Home),
-                None if stream.conversion.is_some() => {
-                    // It takes the server a moment. The line stays until then.
-                    if let Ok(client) = player.client() {
-                        osd(client, &["catfyn-toast", "The server prepares the video…"]);
-                    }
-                }
+
                 _ => {}
             }
         }

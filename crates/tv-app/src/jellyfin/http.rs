@@ -14,6 +14,8 @@ use ureq::{Agent, Body, Error, Timeout};
 const TIMEOUT: Duration = Duration::from_secs(25);
 /// A server that is on answers much sooner. One that is off may never.
 const CONNECT: Duration = Duration::from_secs(10);
+/// Starting to convert a film can take a server this long.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// How long an unused connection is kept. Servers close theirs later.
 const KEEP: Duration = Duration::from_secs(50);
 /// No list or picture comes near this many bytes.
@@ -61,6 +63,20 @@ fn send(url: &str, ask: Ask, headers: &Headers) -> Result<Response<Body>, Error>
         Ask::Post(body) => with_headers!(agent().post(url)).send(body),
         Ask::Delete => with_headers!(agent().delete(url)).call(),
     }
+}
+
+/// A part of a video that the server may still have to make.
+pub fn patient(url: &str, headers: &Headers) -> Result<Vec<u8>, String> {
+    let request = headers
+        .iter()
+        .fold(agent().get(url), |r, (k, v)| r.header(*k, v));
+    let request = request.config().timeout_global(Some(PATIENCE)).build();
+    let mut reply = request.call().map_err(|e| describe(&e))?;
+    if reply.status().as_u16() >= 400 {
+        return Err(format!("error: {}", reply.status().as_u16()));
+    }
+    let body = reply.body_mut().with_config().limit(MAX_REPLY);
+    body.read_to_vec().map_err(|e| describe(&e))
 }
 
 fn was_closed(e: &io::Error) -> bool {

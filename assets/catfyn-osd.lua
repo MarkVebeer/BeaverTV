@@ -174,7 +174,10 @@ end
 local quality = { height = "original", mbps = "auto" }
 local sounds = {} -- of a video that the server converts
 
-local render, render_menu, render_card -- below
+local render, render_menu, render_card, render_loading -- below
+
+-- The app opens the video again (`catfyn-loading yes`), until it plays.
+local loading = nil -- the timer that turns the dots
 
 local function clean(t)
     t = (t or ""):gsub("[{}\\]", "")
@@ -211,6 +214,11 @@ local function set_osd(text)
         skip.render(c, peek_timer and 120 or 0)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
+    if loading then
+        local c = assdraw.ass_new()
+        render_loading(c)
+        text = (text ~= "" and (text .. "\n") or "") .. c.text
+    end
     if toast then
         local c = assdraw.ass_new()
         render_toast(c, shown and 700 or 948)
@@ -219,6 +227,40 @@ local function set_osd(text)
     -- The bold of the app is Inter SemiBold, a font of its own to mpv.
     text = text:gsub("\\b1", "\\fnInter SemiBold"):gsub("\\b0", "\\fnInter")
     mp.set_osd_ass(W, H, text)
+end
+
+local function load_done()
+    if not loading then return end
+    loading:kill()
+    loading = nil
+    render()
+end
+mp.register_script_message("catfyn-loading", function(on)
+    load_done()
+    if on == "yes" then
+        loading = mp.add_periodic_timer(0.1, function() render() end)
+        render()
+    end
+end)
+mp.register_event("playback-restart", load_done)
+
+-- Eight dots in a circle, and the light goes around.
+render_loading = function(a)
+    local now = math.floor(mp.get_time() * 10)
+    a:new_event()
+    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H101018&\\1a&H50&}")
+    a:draw_start()
+    rect(a, W / 2 - 90, H / 2 - 90, 180, 180, 40)
+    a:draw_stop()
+    for i = 0, 7 do
+        local angle = i * math.pi / 4
+        local x, y = W / 2 + 46 * math.cos(angle), H / 2 + 46 * math.sin(angle)
+        a:new_event()
+        a:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&H%02X&}", (now - i) % 8 * 30))
+        a:draw_start()
+        rect(a, x - 9, y - 9, 18, 18, 9)
+        a:draw_stop()
+    end
 end
 
 local function draw_shade(a)

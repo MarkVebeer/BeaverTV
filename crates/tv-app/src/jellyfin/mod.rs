@@ -9,6 +9,7 @@
 //! ([`FinEffect`]) and hands the answers back ([`Msg`]).
 
 mod http;
+mod relay;
 mod server;
 mod settings;
 mod view;
