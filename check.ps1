@@ -26,8 +26,11 @@ try {
     $env:TV_PLAYER_MPV = $before
 }
 
-# The probe is its own workspace, so the steps above leave it out.
-Step 'Moonlight probe' { cargo build --locked --manifest-path probak/moonlight-home/Cargo.toml }
+# The same Clippy and cargo audit as on GitHub. cargo audit goes into target,
+# and only the first run has to build it.
+Step 'Clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
+Step 'Get cargo audit' { cargo install cargo-audit --version 0.23.0 --locked --root target\tools }
+Step 'Known security holes' { & target\tools\bin\cargo-audit.exe audit }
 
 ''
 if ($failed) {

@@ -227,13 +227,12 @@ flowchart TD
 | [`crates/tv-ui`](crates/tv-ui) | The shared look: canvas, widgets, icons, animations |
 | [`crates/tv-input`](crates/tv-input) | Turns keys and buttons into actions, and the on-screen keyboard |
 | [`crates/tv-player`](crates/tv-player) | Controls an mpv process that keeps running between videos |
-| [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window, the refresh rate, sleep and shutdown |
+| [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window, the refresh rate, sleep and shutdown. `cargo run -p tv-platform --example keys` shows which code a remote's button sends |
 | [`crates/cattube-core`](crates/cattube-core) | YouTube engine, from CatTube |
 | [`crates/catfyn-core`](crates/catfyn-core) | Jellyfin engine, from Catfyn |
 | [`crates/tv-core`](crates/tv-core) | What the two engines share |
 | [`assets`](assets) | Control bars for mpv |
 | [`installer`](installer) | The installer and what goes into it |
-| [`probak/moonlight-home`](probak/moonlight-home) | Standalone experiment with Moonlight and the Home button (in Hungarian) |
 
 - YouTube and Jellyfin each have their own mpv process. It waits between videos, so the next one doesn't have to start a program.
 - mpv and Moonlight are separate programs. Their code is not in this repository.
