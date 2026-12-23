@@ -8,6 +8,7 @@
 mod browse;
 mod cache;
 mod home;
+mod idle;
 mod jellyfin;
 mod keys;
 mod menu;
@@ -23,6 +24,7 @@ mod youtube;
 
 use eframe::egui;
 use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+use idle::Idle;
 use jellyfin::Jellyfin;
 use moonlight::Moonlight;
 use shell::{App, Shell};
@@ -40,6 +42,8 @@ use tv_ui::{motion, theme};
 use youtube::YouTube;
 
 const TITLE: &str = "BeaverTV";
+/// Seconds until the home screen goes dark.
+const DIM_AFTER: f64 = 5.0 * 60.0;
 /// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
 const RENDERER: &str = "BEAVERTV_RENDERER";
 
@@ -77,6 +81,9 @@ struct Window {
     mapper: InputMapper,
     /// Controllers and the buttons that the window library does not report.
     outside: Receiver<InputEvent>,
+    idle: Idle,
+    /// The dark hid the whole home screen in the last frame.
+    hidden: bool,
 }
 
 impl Window {
@@ -116,6 +123,8 @@ impl Window {
             shell,
             mapper: InputMapper::new(),
             outside,
+            idle: Idle::default(),
+            hidden: false,
         }
     }
 
@@ -126,7 +135,16 @@ impl Window {
         if !active {
             // Another program is in front, for example a game in Moonlight.
             self.mapper.reset();
+            self.idle.touch(now);
             return;
+        }
+        let home = !self.shell.is_open();
+        if (!home || !events.is_empty()) && self.idle.touch(now) && home {
+            self.mapper.reset();
+            return;
+        }
+        if home {
+            self.idle.look(now, Some(DIM_AFTER));
         }
         for action in self.mapper.map(&events, now, self.shell.text_mode()) {
             self.shell.handle(ctx, action);
@@ -146,16 +164,20 @@ impl Window {
         theme::set_accent(tint);
         // The drifting light belongs to the home screen. Sections draw their
         // own pictures behind their content.
-        c.background_at(Some(tint), !open, now);
+        c.background_at(Some(tint), !open && !self.hidden, now);
         let place = (open, self.shell.focus() * usize::from(open));
         let enter = c.entrance("place", place, motion::PAGE);
         let content = c.translated(0.0, 14.0 * (1.0 - enter)).opacity(enter);
         match self.shell.open_section() {
             Some(section) => section.draw(&content, now),
+            None if self.hidden => {}
             None => home::draw(&content, &self.shell),
         }
         // Over the whole page, also while it glides away.
-        self.shell.menu().draw(&c);
+        if !self.hidden {
+            self.shell.menu().draw(&c);
+        }
+        self.hidden = self.idle.draw(&c);
     }
 }
 
