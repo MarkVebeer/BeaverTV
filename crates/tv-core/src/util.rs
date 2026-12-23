@@ -1,12 +1,18 @@
 //! Small helpers: random ids, URL encoding, grid movement.
 
-use crate::input::Action;
 use std::io;
+use tv_input::Action;
 
 pub fn random_hex(n: usize) -> io::Result<String> {
     let mut buf = vec![0u8; n];
     tv_platform::system::fill_random(&mut buf)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Write a file only its owner can read (it holds a sign-in or a pairing),
+/// in one step: a reader never sees half a file.
+pub fn write_private(path: &std::path::Path, text: &str) -> io::Result<()> {
+    tv_platform::fs::write_private(path, &path.with_extension("tmp"), text)
 }
 
 /// Percent-encode everything but unreserved characters (RFC 3986).

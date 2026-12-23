@@ -6,6 +6,7 @@ license = "MIT"
 description = "Catfyn's logic: Jellyfin API, screens, player control"
 
 [dependencies]
+tv-core = { path = "../tv-core" }
 tv-input = { path = "../tv-input" }
 tv-platform = { path = "../tv-platform" }
 

@@ -73,7 +73,8 @@ impl Json {
     }
 }
 
-/// YouTube's replies nest some 60 levels deep; still bounded.
+/// YouTube's replies nest some 60 levels deep, Jellyfin's only a few; still
+/// bounded.
 const MAX_JSON_DEPTH: usize = 128;
 
 /// Parse one JSON document (trailing whitespace allowed). Returns `None` on

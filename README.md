@@ -230,6 +230,7 @@ flowchart TD
 | [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window, the refresh rate, sleep and shutdown |
 | [`crates/cattube-core`](crates/cattube-core) | YouTube engine, from CatTube |
 | [`crates/catfyn-core`](crates/catfyn-core) | Jellyfin engine, from Catfyn |
+| [`crates/tv-core`](crates/tv-core) | What the two engines share |
 | [`assets`](assets) | Control bars for mpv |
 | [`installer`](installer) | The installer and what goes into it |
 | [`probak/moonlight-home`](probak/moonlight-home) | Standalone experiment with Moonlight and the Home button (in Hungarian) |

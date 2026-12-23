@@ -249,6 +249,7 @@ dependencies = [
 name = "catfyn-core"
 version = "1.0.5"
 dependencies = [
+ "tv-core",
  "tv-input",
  "tv-platform",
 ]
@@ -257,6 +258,7 @@ dependencies = [
 name = "cattube-core"
 version = "1.0.6"
 dependencies = [
+ "tv-core",
  "tv-input",
  "tv-platform",
 ]
@@ -2611,6 +2613,14 @@ dependencies = [
  "tv-ui",
  "ureq",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tv-core"
+version = "0.1.0"
+dependencies = [
+ "tv-input",
+ "tv-platform",
 ]
 
 [[package]]

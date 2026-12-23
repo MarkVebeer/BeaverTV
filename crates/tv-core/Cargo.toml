@@ -1,0 +1,11 @@
+[package]
+name = "tv-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "What the two engines share: errors, JSON, addresses and loading states"
+
+[dependencies]
+tv-input = { path = "../tv-input" }
+tv-platform = { path = "../tv-platform" }

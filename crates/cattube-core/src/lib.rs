@@ -5,19 +5,15 @@
 pub mod account;
 pub mod community;
 pub mod env;
-pub mod error;
 pub mod lounge;
-pub mod mpv;
-pub mod net;
 pub mod player;
 pub mod process;
-pub mod scan;
 pub mod subs;
 pub mod sync;
 pub mod tube;
-pub mod util;
 pub mod watched;
 pub mod youtube;
 
-pub use error::{Error, Result};
+pub use tv_core::error::{Error, Result};
+pub use tv_core::{error, mpv, scan, util};
 pub use tv_input::{self as input, osk};
