@@ -8,14 +8,15 @@
 --   controls shown:   Left / Right    move over the buttons: Previous /
 --                                     Next episode on the left (when there
 --                                     is one), −10 s / Pause / +10 s in the
---                                     middle, Subtitles / Audio / Stop right
+--                                     middle, Speed / Subtitles / Audio /
+--                                     Stop right
 --                     OK              press the button (Pause first)
 --                     Up              focus the seek bar: Left / Right scrub
 --                                     (10 s, 60 s when held), Down returns
 --                     Back            hide the controls
 --   The bar hides itself 4 s after the last key while playing; it stays
 --   while paused.
---   Subtitles / Audio open a list drawn here: Up/Down move, OK
+--   Speed / Subtitles / Audio open a list drawn here: Up/Down move, OK
 --   picks ("Off" first for subtitles), Back closes. Above the subtitles,
 --   Left/Right change their size and delay. External subtitle
 --   files get their server names from --script-opts=catfyn_osd-subs=a;b.
@@ -185,6 +186,7 @@ local NAME = "catfyn"
 local peek_timer = nil -- after a jump with the controls hidden, the bar alone shows
 local function bare() return not (shown or menu or card) end
 --@include player-extras.lua
+table.insert(buttons, 6, speeds.button)
 table.insert(buttons, 6, skip.button)
 
 -- Everything drawn goes through here, so the Next episode card is drawn
@@ -308,6 +310,8 @@ render = function()
         group_w[b.group] = group_w[b.group] + widths[i] + (group_w[b.group] > 0 and gap or 0)
     end
     local start = { ep = 120, play = (W - group_w.play) / 2, track = W - 120 - group_w.track }
+    -- A long skip button would run into the tracks.
+    start.play = math.min(start.play, start.track - gap - group_w.play)
     local by = 992
     for i, b in ipairs(shown_buttons) do
         local x = start[b.group]
@@ -348,7 +352,7 @@ local function track_label(t, external_n)
 end
 
 local function build_menu(kind)
-    local items = {}
+    local items = kind == "speed" and speeds.items() or {}
     local tracks = mp.get_property_native("track-list", {})
     local current = mp.get_property(kind == "sub" and "sid" or "aid", "no")
     if kind == "sub" then
@@ -388,7 +392,9 @@ local function menu_pick()
     local it = menu.items[menu.index]
     if not it then menu = nil; render(); return end
     if subtitles.turn(it, 0) then return end
-    if menu.kind == "sub" then
+    if menu.kind == "speed" then
+        mp.set_property("speed", it.id)
+    elseif menu.kind == "sub" then
         mp.set_property("sid", it.id)
         if it.id ~= "no" then mp.set_property("sub-visibility", "yes") end
         mp.commandv("script-message", "catfyn-track", "sub", it.id == "no" and "no" or "yes", it.lang or "")
@@ -418,7 +424,7 @@ render_menu = function(a)
     a:draw_stop()
     a:new_event()
     a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs34\\b1\\1c&HFFFFFF&\\1a&H00&}%s",
-        px + 32, py + 28, menu.kind == "sub" and "Subtitles" or "Audio"))
+        px + 32, py + 28, ({ sub = "Subtitles", audio = "Audio", speed = "Speed" })[menu.kind]))
     for row = 0, shown_n - 1 do
         local i = first + row
         local it = menu.items[i]
