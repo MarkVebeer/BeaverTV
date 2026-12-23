@@ -9,12 +9,14 @@ mod browse;
 mod home;
 mod jellyfin;
 mod keys;
+mod menu;
 mod moonlight;
 mod pad;
 mod playback;
 mod section;
 mod shell;
 mod skip;
+mod update;
 mod youtube;
 
 use eframe::egui;
@@ -98,8 +100,10 @@ impl Window {
                 true
             });
         }
+        let mut shell = Shell::new(&cc.egui_ctx, apps(&cc.egui_ctx, own));
+        shell.start(&cc.egui_ctx);
         Self {
-            shell: Shell::new(apps(&cc.egui_ctx, own)),
+            shell,
             mapper: InputMapper::new(),
             outside,
         }
@@ -140,6 +144,8 @@ impl Window {
             Some(section) => section.draw(&content, now),
             None => home::draw(&content, &self.shell),
         }
+        // Over the whole page, also while it glides away.
+        self.shell.menu().draw(&c);
     }
 }
 

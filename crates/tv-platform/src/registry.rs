@@ -1,8 +1,10 @@
-//! Reading the current user's part of the registry.
+//! The current user's part of the registry.
 
+use std::io;
 use std::ptr::null_mut;
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD,
+    RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 
 fn wide(text: &str) -> Vec<u16> {
@@ -58,6 +60,63 @@ pub fn number(key: &str, name: &str) -> Option<u32> {
         )
     };
     (error == 0).then(|| u32::try_from(value).ok()).flatten()
+}
+
+/// The start of a binary value, at most 64 bytes long.
+pub fn binary(key: &str, name: &str) -> Option<Vec<u8>> {
+    let (key, name) = (wide(key), wide(name));
+    let mut data = [0u8; 64];
+    let mut bytes = data.len() as u32;
+    // SAFETY: both names end with a zero, and `bytes` is the size of `data`.
+    let error = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    (error == 0).then(|| data[..bytes as usize].to_vec())
+}
+
+/// Write a text value. A missing key is made.
+pub fn set_text(key: &str, name: &str, text: &str) -> io::Result<()> {
+    let (key, name, text) = (wide(key), wide(name), wide(text));
+    let bytes = u32::try_from(text.len() * 2).map_err(io::Error::other)?;
+    // SAFETY: both names end with a zero, and `bytes` is the size of `text`
+    // with its zero.
+    done(unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            text.as_ptr().cast(),
+            bytes,
+        )
+    })
+}
+
+/// Delete a value. One that is not there is fine.
+pub fn remove(key: &str, name: &str) -> io::Result<()> {
+    let (key, name) = (wide(key), wide(name));
+    // SAFETY: both names end with a zero.
+    let result =
+        done(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) });
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn done(error: u32) -> io::Result<()> {
+    match error {
+        0 => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e as i32)),
+    }
 }
 
 #[cfg(test)]

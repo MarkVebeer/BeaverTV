@@ -1,4 +1,4 @@
-//! Random bytes and the machine's name.
+//! Random bytes, checksums and the machine's name.
 
 use std::io;
 
@@ -39,6 +39,29 @@ pub fn hostname() -> Option<String> {
     name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
 }
 
+/// The SHA-256 of `data`, as lowercase hexadecimal.
+pub fn sha256(data: &[u8]) -> io::Result<String> {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let len = u32::try_from(data.len()).map_err(io::Error::other)?;
+    let mut sum = [0u8; 32];
+    // SAFETY: both pointers come with their lengths, and there is no key.
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            data.as_ptr(),
+            len,
+            sum.as_mut_ptr(),
+            sum.len() as u32,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!("BCryptHash failed ({status:#x})")));
+    }
+    Ok(sum.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,5 +78,13 @@ mod tests {
     #[test]
     fn machine_has_a_name() {
         assert!(hostname().is_some());
+    }
+
+    #[test]
+    fn sha256_of_a_known_text() {
+        assert_eq!(
+            super::sha256(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

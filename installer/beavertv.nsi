@@ -16,6 +16,10 @@ ManifestDPIAware true
 !define NAME "BeaverTV"
 !define EXE "BeaverTV.exe"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+; The app's name up to version 0.2.0. Setup replaces it.
+!define OLD_NAME "TV kliens"
+!define OLD_EXE "tv-kliens.exe"
+!define OLD_UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD_NAME}"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 
 Name "${NAME}"
@@ -47,18 +51,20 @@ VIAddVersionKey LegalCopyright "MIT license, see the licenses folder"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Var OldDir ; Where the old app is, or empty
+
 ; A program that runs cannot be written to.
-!macro WAIT_FOR_CLOSE
-  ${If} ${FileExists} "$INSTDIR\${EXE}"
+!macro WAIT_FOR_CLOSE PROGRAM APP HOW
+  ${If} ${FileExists} "${PROGRAM}"
     ${Do}
       ClearErrors
-      FileOpen $0 "$INSTDIR\${EXE}" a
+      FileOpen $0 "${PROGRAM}" a
       ${IfNot} ${Errors}
         FileClose $0
         ${ExitDo}
       ${EndIf}
       ; Without a window there is nobody to ask.
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${NAME} is running. Close it with Alt+F4, then choose Retry." /SD IDCANCEL IDRETRY +3
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APP} is running. ${HOW}, then choose Retry." /SD IDCANCEL IDRETRY +3
         SetErrorLevel 2
         Quit
     ${Loop}
@@ -66,10 +72,14 @@ VIAddVersionKey LegalCopyright "MIT license, see the licenses folder"
     Sleep 500
   ${EndIf}
 !macroend
+!define CLOSE "Press the menu button on its home screen and choose Exit ${NAME}"
 
 Section "${NAME}" MAIN
   SectionIn RO
-  !insertmacro WAIT_FOR_CLOSE
+  !insertmacro WAIT_FOR_CLOSE "$INSTDIR\${EXE}" "${NAME}" "${CLOSE}"
+  ${If} $OldDir != ""
+    !insertmacro WAIT_FOR_CLOSE "$OldDir\${OLD_EXE}" "${OLD_NAME}" "Close it with Alt+F4"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   File "${FILES}\${EXE}"
   File "${FILES}\beavertv.ico"
@@ -96,6 +106,37 @@ Section "${NAME}" MAIN
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" "$0"
 SectionEnd
 
+; Only now, with the new app in place. Sign-ins and settings stay, and the new
+; app takes them over at its first start.
+Section "-old app"
+  ${If} $OldDir != ""
+    DetailPrint "Removing ${OLD_NAME}"
+    ${If} $OldDir == $INSTDIR
+      ; The old uninstaller would take the new mpv along.
+      Delete "$OldDir\${OLD_EXE}"
+      Delete "$OldDir\tv-kliens.ico"
+      Delete "$DESKTOP\${OLD_NAME}.lnk"
+      Delete "$SMPROGRAMS\${OLD_NAME}.lnk"
+      DeleteRegKey HKCU "${OLD_UNINSTALL}"
+    ${Else}
+      ; With _?= it runs in place, so ExecWait really waits. It then cannot
+      ; delete itself.
+      ClearErrors
+      ExecWait '"$OldDir\uninstall.exe" /S _?=$OldDir' $0
+      ${If} ${Errors}
+      ${OrIf} $0 != 0
+        DetailPrint "${OLD_NAME} could not be removed. Uninstall it in Windows' settings."
+      ${Else}
+        Delete "$OldDir\uninstall.exe"
+        RMDir "$OldDir"
+      ${EndIf}
+    ${EndIf}
+    ; Never start both with Windows. .onInit has read the choice.
+    DeleteRegValue HKCU "${RUN}" "${OLD_NAME}"
+    ClearErrors
+  ${EndIf}
+SectionEnd
+
 Section "Desktop shortcut" DESKTOP
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\beavertv.ico"
 SectionEnd
@@ -114,6 +155,16 @@ Section "-unticked"
   ${EndIf}
 SectionEnd
 
+!macro KEEP_CHOICES APP
+  ${IfNot} ${FileExists} "$DESKTOP\${APP}.lnk"
+    !insertmacro UnselectSection ${DESKTOP}
+  ${EndIf}
+  ReadRegStr $0 HKCU "${RUN}" "${APP}"
+  ${If} $0 != ""
+    !insertmacro SelectSection ${AUTOSTART}
+  ${EndIf}
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
@@ -121,22 +172,22 @@ Function .onInit
     SetErrorLevel 2
     Quit
   ${EndIf}
-  ; An update starts with what was chosen before.
+  ReadRegStr $OldDir HKCU "${OLD_UNINSTALL}" "InstallLocation"
+  ${IfNot} ${FileExists} "$OldDir\uninstall.exe"
+    StrCpy $OldDir ""
+  ${EndIf}
+  ; An update starts with what was chosen before, also under the old name.
   ReadRegStr $0 HKCU "${UNINSTALL}" "InstallLocation"
   ${If} $0 != ""
-    ${IfNot} ${FileExists} "$DESKTOP\${NAME}.lnk"
-      !insertmacro UnselectSection ${DESKTOP}
-    ${EndIf}
-    ReadRegStr $0 HKCU "${RUN}" "${NAME}"
-    ${If} $0 != ""
-      !insertmacro SelectSection ${AUTOSTART}
-    ${EndIf}
+    !insertmacro KEEP_CHOICES "${NAME}"
+  ${ElseIf} $OldDir != ""
+    !insertmacro KEEP_CHOICES "${OLD_NAME}"
   ${EndIf}
 FunctionEnd
 
 ; Only what was installed. Sign-ins and settings stay.
 Section "Uninstall"
-  !insertmacro WAIT_FOR_CLOSE
+  !insertmacro WAIT_FOR_CLOSE "$INSTDIR\${EXE}" "${NAME}" "${CLOSE}"
   DeleteRegValue HKCU "${RUN}" "${NAME}"
   Delete "$DESKTOP\${NAME}.lnk"
   Delete "$SMPROGRAMS\${NAME}.lnk"

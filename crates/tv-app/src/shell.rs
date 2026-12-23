@@ -1,5 +1,6 @@
 //! The home screen's state and the way between it and the sections.
 
+use crate::menu::Menu;
 use crate::section::{Flow, Section};
 use eframe::egui;
 use tv_input::Action;
@@ -20,17 +21,46 @@ pub struct Shell {
     /// The selected home tile. It is also the section that is open.
     focus: usize,
     open: bool,
+    /// The "Menu" button at the top of the home screen is selected.
+    on_menu: bool,
+    menu: Menu,
 }
 
 impl Shell {
     /// There must be at least one app.
-    pub fn new(apps: Vec<App>) -> Self {
+    pub fn new(ctx: &egui::Context, apps: Vec<App>) -> Self {
         assert!(!apps.is_empty(), "the home screen needs a tile");
+        let names = apps.iter().map(|a| a.name).collect();
         Self {
             apps,
             focus: 0,
             open: false,
+            on_menu: false,
+            menu: Menu::new(ctx, names),
         }
+    }
+
+    /// Open the section that the user wants to see first.
+    pub fn start(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.menu.open_at() {
+            self.show(ctx, i);
+        }
+    }
+
+    fn show(&mut self, ctx: &egui::Context, i: usize) {
+        self.menu.close();
+        self.on_menu = false;
+        self.focus = i;
+        self.open = true;
+        self.apps[i].section.open(ctx);
+    }
+
+    pub fn menu(&self) -> &Menu {
+        &self.menu
+    }
+
+    pub fn on_menu(&self) -> bool {
+        self.on_menu
     }
 
     pub fn apps(&self) -> &[App] {
@@ -70,19 +100,31 @@ impl Shell {
             }
             return;
         }
+        if self.menu.is_open() {
+            self.menu.handle(ctx, action);
+            return;
+        }
+        if self.on_menu {
+            match action {
+                Action::Ok | Action::Options => self.menu.show(),
+                Action::Down | Action::Back | Action::Home => self.on_menu = false,
+                _ => {}
+            }
+            return;
+        }
         match action {
+            Action::Options => self.menu.show(),
+            Action::Up => self.on_menu = true,
             Action::Left => self.focus = self.focus.saturating_sub(1),
             Action::Right => self.focus = (self.focus + 1).min(self.apps.len() - 1),
-            Action::Ok | Action::OkLong => {
-                self.open = true;
-                self.apps[self.focus].section.open(ctx);
-            }
+            Action::Ok | Action::OkLong => self.show(ctx, self.focus),
             _ => {}
         }
     }
 
     /// Let every section take its finished jobs, also the hidden ones.
     pub fn update(&mut self, ctx: &egui::Context) {
+        self.menu.update(ctx);
         for i in 0..self.apps.len() {
             match self.apps[i].section.update(ctx) {
                 Flow::Stay => {}
@@ -91,11 +133,7 @@ impl Shell {
                 Flow::Show if i != self.focus && self.playing() => {
                     self.apps[i].section.refuse();
                 }
-                Flow::Show => {
-                    self.focus = i;
-                    self.open = true;
-                    self.apps[i].section.open(ctx);
-                }
+                Flow::Show => self.show(ctx, i),
             }
         }
     }
@@ -127,6 +165,7 @@ mod tests {
 
     fn shell() -> Shell {
         Shell::new(
+            &egui::Context::default(),
             ["a", "b", "c"]
                 .map(|name| App {
                     name,
@@ -150,9 +189,27 @@ mod tests {
     fn home_moves_one_tile_per_step_and_stops_at_the_edges() {
         let mut s = shell();
         let places =
-            [Left, Right, Right, Right, Left, Up, Down, Back, Home].map(|a| run(&mut s, &[a]).0);
-        assert_eq!(places, [0, 1, 2, 2, 1, 1, 1, 1, 1]);
+            [Left, Right, Right, Right, Left, Down, Back, Home].map(|a| run(&mut s, &[a]).0);
+        assert_eq!(places, [0, 1, 2, 2, 1, 1, 1, 1]);
         assert!(!s.is_open());
+    }
+
+    #[test]
+    fn the_menu_opens_from_both_places_and_keeps_the_tile() {
+        let mut s = shell();
+        run(&mut s, &[Right, Options]);
+        assert!(s.menu().is_open());
+        run(&mut s, &[Down, Back]);
+        assert!(!s.menu().is_open() && !s.on_menu());
+        run(&mut s, &[Up, Left]);
+        assert!(s.on_menu());
+        run(&mut s, &[Ok]);
+        assert!(s.menu().is_open());
+        assert_eq!(run(&mut s, &[Back, Down]), (1, false));
+        assert!(!s.on_menu());
+        // In a section the button belongs to the section.
+        run(&mut s, &[Ok, Options]);
+        assert!(!s.menu().is_open());
     }
 
     #[test]
