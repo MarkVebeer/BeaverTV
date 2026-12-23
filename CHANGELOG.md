@@ -6,11 +6,11 @@ Every release has a section here, with **New**, **Changed** and **Fixed** as nee
 
 ### New
 
-- **Surround sound from your amplifier.** Turn on *Audio passthrough* in the menu, and Jellyfin sends Dolby and DTS sound to the amplifier as it is, so the amplifier decodes it. It is off at first. When Windows or the amplifier refuses the sound, the video plays with normal sound. Other programs are silent while the amplifier gets the sound this way, and the volume is set on the amplifier.
+- **Audio passthrough: surround sound from your amplifier.** Turn it on in the menu, and Jellyfin sends Dolby and DTS sound to the amplifier as it is, so the amplifier decodes it. It is off at first. If Windows or the amplifier refuses the sound, the video plays with normal sound. While it is in use, set the volume on the amplifier, and other programs make no sound.
 
 ### Changed
 
-- **Jellyfin's pages and pictures open faster.** The app now asks the server itself, over connections that stay open, and does not start another program for every request.
+- **Jellyfin opens faster.** Pages, pictures and search wait less, because the app keeps its connection to the server open and no longer starts another program for every request.
 
 ## 0.7.0
 
