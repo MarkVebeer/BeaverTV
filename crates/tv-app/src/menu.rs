@@ -2,6 +2,7 @@
 //! settings that belong to no section. It slides in from the right when the
 //! remote's menu button is pressed.
 
+use crate::passthrough;
 use crate::refresh;
 use crate::update::{self, Update};
 use eframe::egui::{self, Align2};
@@ -28,11 +29,12 @@ enum Row {
     OpenAt,
     Dim,
     MatchRate,
+    Passthrough,
     Update,
 }
 
 /// Exit is last of the ones about power: an accidental OK must not end the app.
-const ROWS: [Row; 8] = [
+const ROWS: [Row; 9] = [
     Row::Sleep,
     Row::ShutDown,
     Row::Exit,
@@ -40,6 +42,7 @@ const ROWS: [Row; 8] = [
     Row::OpenAt,
     Row::Dim,
     Row::MatchRate,
+    Row::Passthrough,
     Row::Update,
 ];
 /// The row that is selected when the menu opens. A second press on it does no
@@ -95,6 +98,8 @@ pub struct Menu {
     dim: u32,
     /// The screen changes its rate for a video.
     match_rate: bool,
+    /// Dolby and DTS go to the amplifier as they are.
+    passthrough: bool,
     updates: Updates,
     error: Option<String>,
     jobs: Jobs<Message>,
@@ -105,6 +110,8 @@ impl Menu {
         let text = std::fs::read_to_string(settings_path()).unwrap_or_default();
         let match_rate = value(&text, "match_frame_rate") == Some("on");
         refresh::want(match_rate);
+        let passthrough = value(&text, "audio_passthrough") == Some("on");
+        passthrough::want(passthrough);
         Self {
             open: false,
             index: 0,
@@ -113,6 +120,7 @@ impl Menu {
             open_at: parse_open_at(&text, &apps),
             dim: parse_dim(&text),
             match_rate,
+            passthrough,
             apps,
             updates: Updates::Unknown,
             error: None,
@@ -222,6 +230,10 @@ impl Menu {
                 self.match_rate = !self.match_rate;
                 Some(Task::Save)
             }
+            Row::Passthrough => {
+                self.passthrough = !self.passthrough;
+                Some(Task::Save)
+            }
             Row::Update => match self.updates {
                 Updates::Looking | Updates::Loading(_) => None,
                 _ => Some(Task::Update),
@@ -256,6 +268,7 @@ impl Menu {
             },
             Task::Save => {
                 refresh::want(self.match_rate);
+                passthrough::want(self.passthrough);
                 if let Err(e) = self.save() {
                     self.fail("The setting could not be saved", &e);
                 }
@@ -283,9 +296,13 @@ impl Menu {
     fn save(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(dirs::config_dir(dirs::APP))?;
         let name = self.open_at.map_or("Home", |i| self.apps[i]);
-        let rate = if self.match_rate { "on" } else { "off" };
+        let on_off = |on| if on { "on" } else { "off" };
+        let rate = on_off(self.match_rate);
+        let sound = on_off(self.passthrough);
         let dim = self.dim;
-        let text = format!("open_at = {name}\ndim_minutes = {dim}\nmatch_frame_rate = {rate}\n");
+        let text = format!(
+            "open_at = {name}\ndim_minutes = {dim}\nmatch_frame_rate = {rate}\naudio_passthrough = {sound}\n"
+        );
         std::fs::write(settings_path(), text)
     }
 
@@ -374,12 +391,12 @@ impl Menu {
     fn draw_rows(&self, c: &Canvas, x: f32) {
         widgets::title(c, x + 4.0, 46.0, "Menu", 27.0);
         widgets::section(c, x + 4.0, 108.0, "Power");
-        widgets::section(c, x + 4.0, 304.0, "Settings");
+        widgets::section(c, x + 4.0, 286.0, "Settings");
         for (i, row) in ROWS.iter().enumerate() {
-            let y = 126.0 + i as f32 * 56.0 + if i < 3 { 0.0 } else { 26.0 };
+            let y = 126.0 + i as f32 * 50.0 + if i < 3 { 0.0 } else { 26.0 };
             let focused = self.open && self.asking.is_none() && i == self.index;
             let t = c.anim(("menu-row", i), if focused { 1.0 } else { 0.0 });
-            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 50.0), *row, t);
+            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 45.0), *row, t);
         }
         let (text, color) = match &self.error {
             Some(error) => (error.clone(), theme::rgb(theme::DANGER)),
@@ -432,6 +449,10 @@ impl Menu {
             Row::MatchRate => {
                 let on = RowKind::Toggle(Some(self.match_rate));
                 ("Match frame rate", "", "", Some(on), "sync")
+            }
+            Row::Passthrough => {
+                let on = RowKind::Toggle(Some(self.passthrough));
+                ("Audio passthrough", "", "", Some(on), "speaker")
             }
             Row::Update => (update.0.as_str(), update.1.as_str(), "", None, "download"),
         };
@@ -536,6 +557,7 @@ mod tests {
             open_at: None,
             dim: 5,
             match_rate: false,
+            passthrough: false,
             updates: Updates::Unknown,
             error: None,
             jobs: Jobs::new(&egui::Context::default()),
@@ -620,6 +642,16 @@ mod tests {
     }
 
     #[test]
+    fn the_passthrough_is_off_until_it_is_turned_on() {
+        let mut m = menu();
+        m.index = 7;
+        for on in [true, false] {
+            assert_eq!(m.press(Ok), Some(Task::Save));
+            assert_eq!(m.passthrough, on);
+        }
+    }
+
+    #[test]
     fn looking_alone_never_disturbs_what_the_user_started() {
         let (a, b) = (Update::sample("9.0.0"), Update::sample("9.1.0"));
         let ready = |u: &Update| Updates::Ready(u.clone(), PathBuf::from("setup.exe"));
@@ -651,7 +683,7 @@ mod tests {
     #[test]
     fn an_update_that_runs_is_not_started_twice() {
         let mut m = menu();
-        m.index = 7;
+        m.index = 8;
         m.updates = Updates::Looking;
         assert_eq!(m.press(Ok), None);
         m.updates = Updates::Failed("no".into());

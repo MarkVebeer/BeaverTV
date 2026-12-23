@@ -9,6 +9,7 @@
 
 use super::server::{self, Stream};
 use super::settings::{Settings, Subtitles, language};
+use crate::passthrough;
 use crate::playback::{Exit, wait_for};
 use crate::skip::{Part, Skipper, Step};
 use catfyn_core::jellyfin::{self as jf, Account, Flag, Item, Kind, Report};
@@ -161,6 +162,8 @@ impl Watch {
         let mut card: Option<UpNext> = None;
         let mut skipper = Skipper::default();
         let mut credits_offered = false;
+        let mut codecs = passthrough::codecs(self.speed);
+        let mut sound_logged = codecs.is_empty();
         let clock = Instant::now();
         let mut last_report = Instant::now();
         let leave = |last: f64, exit: Exit| {
@@ -232,6 +235,13 @@ impl Watch {
             if let Ok(speed) = client.get_property("speed") {
                 self.speed = speed.as_f64().unwrap_or(self.speed);
             }
+            let wanted = passthrough::codecs(self.speed);
+            if wanted != codecs {
+                codecs = wanted;
+                let option = format!("file-local-options/{}", passthrough::OPTION);
+                let _ = client.set_property(&option, codecs);
+            }
+            sound_logged = sound_logged || passthrough::log(&client);
             if last_report.elapsed() >= REPORT_EVERY {
                 reports.send(item, Report::Progress, last, state.paused);
                 last_report = Instant::now();
@@ -375,10 +385,13 @@ impl Watch {
         } else {
             stream.item.position
         });
+        let mut mpv_options = options(&self.device, &self.account.token, prefs);
+        let codecs = passthrough::codecs(self.speed);
+        mpv_options.push((passthrough::OPTION.into(), codecs.into()));
         let options = PlayOptions {
             start: if start > 1.0 { start } else { 0.0 },
             title: Some(title(&stream.item)),
-            options: options(&self.device, &self.account.token, prefs),
+            options: mpv_options,
             subtitles: subtitles(&stream.subs, self.settings.subtitles.as_ref()),
         };
         let failed = |_| Exit::Failed("The player could not open this".into());

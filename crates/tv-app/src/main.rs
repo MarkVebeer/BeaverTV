@@ -14,6 +14,7 @@ mod keys;
 mod menu;
 mod moonlight;
 mod pad;
+mod passthrough;
 mod playback;
 mod refresh;
 mod section;
