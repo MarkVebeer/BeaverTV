@@ -250,7 +250,7 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
             }
             let exit = match error {
                 _ if home => Exit::Home,
-                Some(e) => Exit::Failed(format!("The player did not start ({e})")),
+                Some(e) => Exit::Failed(no_player(&e)),
                 None => {
                     if let Ok(client) = player.client() {
                         crate::subtitles::apply(client);
@@ -264,7 +264,10 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
             }
         };
         set_playing(None);
-        let _ = player.stop();
+        // Without waiting: an mpv that hangs must not keep the user here.
+        if let Ok(client) = player.client() {
+            let _ = client.send(&["stop".into()]);
+        }
         if let Exit::Failed(why) = &exit {
             tv_platform::log!("playback failed: {why}");
         }
@@ -273,6 +276,8 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
         ctx.request_repaint();
         // The user need not wait for this. The next video does.
         crate::refresh::restore(&player);
+        // A new mpv now if this one hangs or is gone.
+        start(&mut player, shared);
     }
 }
 
@@ -296,8 +301,20 @@ fn font_args() -> std::io::Result<[String; 2]> {
     ])
 }
 
+/// The sentence for the TV when mpv did not start. The log has the reason.
+fn no_player(e: &std::io::Error) -> String {
+    let what = match e.kind() {
+        std::io::ErrorKind::NotFound => "is missing. Please install BeaverTV again",
+        _ => "did not start. Please try again",
+    };
+    format!("The video player {what}")
+}
+
 fn start(player: &mut Player, shared: &Shared) -> Option<std::io::Error> {
     let error = player.start().err();
+    if let Some(e) = &error {
+        tv_platform::log!("the player did not start: {e}");
+    }
     *shared.client() = player.client().ok().cloned();
     error
 }
