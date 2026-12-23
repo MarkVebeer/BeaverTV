@@ -42,7 +42,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - The remote's menu button opens it on the home screen. It is also behind the word **Menu** beside the clock.
 - Exit the app, or put the PC to sleep or shut it down.
 - Start with Windows, and choose what opens first.
-- Choose when the home screen goes dark, and turn on **Match frame rate**.
+- Choose when the home screen goes dark, and turn on **Match frame rate** or **Audio passthrough**.
 - The app looks for a new version by itself. A yellow dot beside **Menu** says that there is one. Nothing is downloaded until you choose it.
 
 <img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Start with Windows selected" width="620">
@@ -76,6 +76,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Offers the next episode when the credits start.
 - Speed from 0.25× to 3×, also kept for the next episode.
 - Remembers the subtitle and audio language you picked.
+- Surround sound: Dolby and DTS can go to your amplifier as they are, when you turn it on.
 
 **Moonlight**
 
@@ -126,6 +127,8 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 **Dim when idle** in the menu turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
 
 **Match frame rate** in the menu is off at first. Turned on, a film with 24 pictures a second plays on 24 Hz, if the screen has that in the same resolution. The screen can be black for a moment when a video starts and when you leave it. It stays as it is between episodes that need the same rate. When the usual rate already fits, nothing changes.
+
+**Audio passthrough** in the menu is off at first. Turned on, Jellyfin sends Dolby Digital, Dolby Digital Plus, TrueHD, DTS and DTS-HD to the amplifier without decoding them. The amplifier has to be the default sound output of Windows, and **Allow applications to take exclusive control of this device** has to be on in that device's properties, under **Advanced**. Set the volume on the amplifier. When Windows or the amplifier refuses the sound, or at another speed than the normal one, the app decodes it as usual.
 
 The app runs only once. Starting it again brings the running one to the front.
 
@@ -198,6 +201,8 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 | The window stays empty | The app falls back to OpenGL by itself on an error. To force it, set the environment variable `BEAVERTV_RENDERER` to `glow`. |
 | YouTube videos stopped playing | YouTube may have changed something. The app gets a newer yt-dlp by itself. To do it now, choose **Settings › Update the player**. |
 | Videos don't start at all | With the installer: open it again, it puts mpv back. From source: run `mpv --version` in a new terminal. It should print 0.39 or newer. |
+| The amplifier shows PCM or Stereo with **Audio passthrough** on | Check the two Windows settings under [Controls](#controls). The log says for every Jellyfin video whether the amplifier got the sound as it is. |
+| No sound, or noise, with **Audio passthrough** on | The amplifier does not know this kind of sound, although Windows says it does. Turn it off. |
 | Moonlight is installed but not found | Set `BEAVERTV_MOONLIGHT` to the full path of `Moonlight.exe`. |
 
 ## Architecture

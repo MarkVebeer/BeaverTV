@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.8.0
+
+### New
+
+- **Surround sound from your amplifier.** Turn on *Audio passthrough* in the menu, and Jellyfin sends Dolby and DTS sound to the amplifier as it is, so the amplifier decodes it. It is off at first. When Windows or the amplifier refuses the sound, the video plays with normal sound. Other programs are silent while the amplifier gets the sound this way, and the volume is set on the amplifier.
+
 ## 0.7.0
 
 ### New
