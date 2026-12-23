@@ -8,17 +8,21 @@
 --   controls shown:   Left / Right    move over the buttons: Previous /
 --                                     Next episode on the left (when there
 --                                     is one), −10 s / Pause / +10 s in the
---                                     middle, Speed / Subtitles / Audio /
---                                     Stop right
+--                                     middle, Speed / Subtitles / Quality /
+--                                     Audio / Stop right
 --                     OK              press the button (Pause first)
 --                     Up              focus the seek bar: Left / Right scrub
 --                                     (10 s, 60 s when held), Down returns
 --                     Back            hide the controls
 --   The bar hides itself 4 s after the last key while playing; it stays
 --   while paused.
---   Speed / Subtitles / Audio open a list drawn here: Up/Down move, OK
+--   Speed / Subtitles / Quality / Audio open a list drawn here: Up/Down move, OK
 --   picks ("Off" first for subtitles), Back closes. Above the subtitles,
---   Left/Right change their size and delay. External subtitle
+--   Left/Right change their size and delay, and above the qualities the
+--   bandwidth. The app opens the video again for another quality:
+--   `script-message catfyn-quality HEIGHT MBPS`. It says what is picked with the
+--   same message, and with `catfyn-sounds [INDEX LABEL LANG yes|no]…` which
+--   sounds there are when the video that plays has only one of them. External subtitle
 --   files get their server names from --script-opts=catfyn_osd-subs=a;b.
 --   Next episode: Catfyn's player loop decides everything (when
 --   the credits start, the countdown, "Are you still watching?") and tells
@@ -84,12 +88,13 @@ end
 -- (`catfyn-episodes PREV NEXT`, each "yes" or "no").
 local pause_button = { label = "Pause", group = "play", act = function() mp.commandv("cycle", "pause") end }
 local buttons = {
-    { label = "Previous episode", group = "ep", hidden = true, act = function() episode("prev") end },
-    { label = "Next episode",     group = "ep", hidden = true, act = function() episode("next") end },
+    { label = "Previous episode", short = "Previous", group = "ep", hidden = true, act = function() episode("prev") end },
+    { label = "Next episode", short = "Next", group = "ep", hidden = true, act = function() episode("next") end },
     { label = "−10 s",            group = "play", act = function() seek(-10) end },
     pause_button,
     { label = "+10 s",            group = "play", act = function() seek(10) end },
     { label = "Subtitles",        group = "track", act = function() open_menu("sub") end },
+    { label = "Quality",          group = "track", act = function() open_menu("quality") end },
     { label = "Audio",            group = "track", act = function() open_menu("audio") end },
     { label = "Stop",             group = "track", act = function() mp.commandv("script-message", "tv-back") end },
 }
@@ -164,6 +169,10 @@ local function fit(t, size, width)
     end
     return t:gsub("%s+$", "") .. "…"
 end
+
+-- What is picked: a height or "original", and Mbps or "auto".
+local quality = { height = "original", mbps = "auto" }
+local sounds = {} -- of a video that the server converts
 
 local render, render_menu, render_card -- below
 
@@ -304,14 +313,22 @@ render = function()
     -- the right edge.
     local size, pad, gap, bh = 28, 40, 16, 60
     local shown_buttons = visible_buttons()
-    local widths, group_w = {}, { ep = 0, play = 0, track = 0 }
-    for i, b in ipairs(shown_buttons) do
-        widths[i] = text_width(b.label, size) + pad
-        group_w[b.group] = group_w[b.group] + widths[i] + (group_w[b.group] > 0 and gap or 0)
+    local labels, widths, start
+    local function place(short)
+        local group_w = { ep = 0, play = 0, track = 0 }
+        labels, widths = {}, {}
+        for i, b in ipairs(shown_buttons) do
+            labels[i] = short and b.short or b.label
+            widths[i] = text_width(labels[i], size) + pad
+            group_w[b.group] = group_w[b.group] + widths[i] + (group_w[b.group] > 0 and gap or 0)
+        end
+        start = { ep = 120, play = (W - group_w.play) / 2, track = W - 120 - group_w.track }
+        -- A long skip button would run into the tracks.
+        start.play = math.min(start.play, start.track - gap - group_w.play)
+        return start.ep + group_w.ep + gap <= start.play
     end
-    local start = { ep = 120, play = (W - group_w.play) / 2, track = W - 120 - group_w.track }
-    -- A long skip button would run into the tracks.
-    start.play = math.min(start.play, start.track - gap - group_w.play)
+    -- Many buttons only fit with short names.
+    if not place(false) then place(true) end
     local by = 992
     for i, b in ipairs(shown_buttons) do
         local x = start[b.group]
@@ -329,7 +346,7 @@ render = function()
         a:new_event()
         a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b%d\\1c&H%s&\\1a&H00&}%s",
             math.floor(x + widths[i] / 2), math.floor(by + bh / 2), size, focused and 1 or 0,
-            focused and "101018" or "FFFFFF", b.label))
+            focused and "101018" or "FFFFFF", labels[i]))
     end
     if menu then render_menu(a) end
     set_osd(a.text)
@@ -351,15 +368,93 @@ local function track_label(t, external_n)
     return label
 end
 
+local LIMITS = { "auto", "80", "40", "20", "15", "10", "8", "6", "4", "3", "2", "1" }
+
+-- The first row of the quality menu. The app hears of it when the menu closes:
+-- every change opens the video again.
+local limit_row = {
+    text = function()
+        local m = menu and menu.mbps or quality.mbps
+        return "Bandwidth:  ‹ " .. (m == "auto" and "Auto" or m .. " Mbps") .. " ›"
+    end,
+}
+limit_row.turn = function(dir)
+    -- OK takes it.
+    if dir == 0 then return end
+    local at = 1
+    for i, m in ipairs(LIMITS) do
+        if m == menu.mbps then at = i end
+    end
+    -- Right is more, and the most is no limit at all.
+    menu.mbps = LIMITS[math.max(1, math.min(#LIMITS, at - dir))]
+end
+
+local function quality_items()
+    local items = { { label = limit_row.text(), row = limit_row } }
+    for _, h in ipairs({ "original", "1080", "720", "480" }) do
+        items[#items + 1] = {
+            label = h == "original" and "Original" or h .. "p",
+            id = h,
+            selected = h == quality.height,
+        }
+    end
+    return items
+end
+
+local function ask_quality(height, mbps)
+    if height == quality.height and mbps == quality.mbps then return end
+    quality = { height = height, mbps = mbps }
+    mp.commandv("script-message", "catfyn-quality", height, mbps)
+    show_toast("Quality: " .. (height == "original" and "Original" or height .. "p")
+        .. (mbps == "auto" and "" or " · " .. mbps .. " Mbps"))
+end
+
+-- Back also keeps a bandwidth that was changed.
+local function close_menu()
+    local closed = menu
+    menu = nil
+    if closed and closed.kind == "quality" then ask_quality(quality.height, closed.mbps) end
+end
+
+mp.register_script_message("catfyn-quality", function(height, mbps)
+    quality = { height = height or "original", mbps = mbps or "auto" }
+end)
+
+mp.register_script_message("catfyn-sounds", function(...)
+    local a = { ... }
+    sounds = {}
+    for i = 1, #a - 3, 4 do
+        sounds[#sounds + 1] = {
+            label = a[i + 1] ~= "" and a[i + 1] or "Track " .. a[i],
+            index = a[i], lang = a[i + 2], selected = a[i + 3] == "yes",
+        }
+    end
+end)
+
+-- What the picture is now, for example "1080p".
+local function picture()
+    local w, h = mp.get_property_number("width", 0), mp.get_property_number("height", 0)
+    local lines = math.max(h, w * 9 / 16)
+    if lines <= 0 then return "" end
+    for _, l in ipairs({ 480, 720, 1080, 1440, 2160 }) do
+        if lines <= l * 1.05 then return " · now " .. l .. "p" end
+    end
+    return " · now " .. math.floor(lines + 0.5) .. "p"
+end
+
 local function build_menu(kind)
-    local items = kind == "speed" and speeds.items() or {}
+    local items = kind == "speed" and speeds.items() or kind == "quality" and quality_items() or {}
     local tracks = mp.get_property_native("track-list", {})
     local current = mp.get_property(kind == "sub" and "sid" or "aid", "no")
     if kind == "sub" then
         items[1] = { label = "Off", id = "no", selected = current == "no" }
     end
+    local converted = kind == "audio" and #sounds > 0
+    if converted then
+        for i, s in ipairs(sounds) do items[i] = s end
+    end
     local external_n = 0
-    for _, t in ipairs(tracks) do
+    for _, t in ipairs(converted and {} or tracks) do
         if (kind == "sub" and t.type == "sub") or (kind == "audio" and t.type == "audio") then
             if t.external then external_n = external_n + 1 end
             items[#items + 1] = {
@@ -375,7 +470,7 @@ local function build_menu(kind)
     for i, it in ipairs(items) do
         if it.selected or (not index and not it.row) then index = i end
     end
-    return { kind = kind, items = items, index = index or 1 }
+    return { kind = kind, items = items, index = index or 1, mbps = quality.mbps }
 end
 
 open_menu = function(kind)
@@ -391,7 +486,15 @@ end
 local function menu_pick()
     local it = menu.items[menu.index]
     if not it then menu = nil; render(); return end
+    if it.row == limit_row then close_menu(); render(); return end
     if subtitles.turn(it, 0) then return end
+    if menu.kind == "quality" then
+        local mbps = menu.mbps
+        menu = nil
+        ask_quality(it.id, mbps)
+        render()
+        return
+    end
     if menu.kind == "speed" then
         mp.set_property("speed", it.id)
     elseif menu.kind == "sub" then
@@ -400,8 +503,12 @@ local function menu_pick()
         mp.commandv("script-message", "catfyn-track", "sub", it.id == "no" and "no" or "yes", it.lang or "")
         show_toast(it.id == "no" and "Subtitles off" or ("Subtitles: " .. it.label))
     else
-        mp.set_property("aid", it.id)
-        mp.commandv("script-message", "catfyn-track", "audio", "yes", it.lang or "")
+        if it.index then
+            mp.commandv("script-message", "catfyn-track", "audio", "yes", it.lang or "", it.index)
+        else
+            mp.set_property("aid", it.id)
+            mp.commandv("script-message", "catfyn-track", "audio", "yes", it.lang or "")
+        end
         show_toast("Audio: " .. it.label)
     end
     menu = nil
@@ -424,7 +531,8 @@ render_menu = function(a)
     a:draw_stop()
     a:new_event()
     a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs34\\b1\\1c&HFFFFFF&\\1a&H00&}%s",
-        px + 32, py + 28, ({ sub = "Subtitles", audio = "Audio", speed = "Speed" })[menu.kind]))
+        px + 32, py + 28, menu.kind == "quality" and "Quality" .. picture()
+            or ({ sub = "Subtitles", audio = "Audio", speed = "Speed" })[menu.kind]))
     for row = 0, shown_n - 1 do
         local i = first + row
         local it = menu.items[i]
@@ -771,7 +879,7 @@ local function on_back()
     notify()
     if card then card_result("cancel"); return end
     if skip.on_top() then skip.close(); render(); return end
-    if menu then menu = nil; render(); return end
+    if menu then close_menu(); render(); return end
     if shown then hide() else mp.commandv("script-message", "tv-back") end
 end
 

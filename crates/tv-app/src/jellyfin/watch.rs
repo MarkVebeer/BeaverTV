@@ -7,12 +7,13 @@
 //! ([`crate::skip`]).
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
-use super::server::{self, Stream};
-use super::settings::{Settings, Subtitles, language};
+use super::server::{self, Stream, Wish};
+use super::settings::{Settings, Subtitles, language, quality_words};
 use crate::passthrough;
 use crate::playback::{Exit, wait_for};
 use crate::skip::{Part, Skipper, Step};
 use catfyn_core::jellyfin::{self as jf, Account, Flag, Item, Kind, Report};
+use catfyn_core::quality::{Quality, Source, same_language};
 use catfyn_core::upnext::{self, UpNext};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -43,17 +44,31 @@ pub struct Watch {
     /// with 1.
     pub speed: f64,
     pub settings: Settings,
-    /// Called when a track is picked, to keep the choice.
+    /// What the server converts for us now.
+    pub converting: Converting,
+    /// Called when a track or a quality is picked, to keep the choice.
     pub picked: Box<dyn Fn(Track) + Send>,
     /// Where pictures are kept.
     pub cache: PathBuf,
 }
 
-/// A subtitle or audio track that was picked in the player.
+#[derive(Default)]
+pub struct Converting {
+    /// The server's name for it. Empty: the file plays as it is.
+    session: String,
+    /// The sound that was picked, and for which item. A converted video has
+    /// only one, so another one is another conversion.
+    sound: Option<(String, i64)>,
+    /// It was paused when it was opened again.
+    paused: bool,
+}
+
+/// What was picked in the player: a subtitle or audio track, or the quality.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Track {
     Subtitles(Subtitles),
     Audio(String),
+    Quality(Quality),
 }
 
 impl Track {
@@ -61,6 +76,7 @@ impl Track {
         match self {
             Self::Subtitles(s) => settings.subtitles = Some(s),
             Self::Audio(lang) => settings.audio = Some(lang),
+            Self::Quality(quality) => settings.quality = quality,
         }
     }
 
@@ -70,7 +86,7 @@ impl Track {
         Some(match args {
             ["sub", "no", ..] => Self::Subtitles(Subtitles::Off),
             ["sub", _, lang] => Self::Subtitles(Subtitles::On(language(lang)?)),
-            ["audio", _, lang] => Self::Audio(language(lang)?),
+            ["audio", _, lang, ..] => Self::Audio(language(lang)?),
             _ => return None,
         })
     }
@@ -95,7 +111,7 @@ impl Watch {
     pub fn run(&mut self, player: &mut Player, reported: impl FnOnce() + Send + 'static) -> Exit {
         let reports = Reporter::start(self.device.clone(), self.account.clone(), reported);
         let (device, account) = (self.device.clone(), self.account.clone());
-        let mut prefs = match wait_for(player, move || server::play_prefs(&device, &account)) {
+        let prefs = match wait_for(player, move || server::play_prefs(&device, &account)) {
             Ok(prefs) => prefs,
             Err(exit) => return exit,
         };
@@ -109,8 +125,12 @@ impl Watch {
         let mut from_start = self.from_start;
         let mut streak = 0;
         loop {
-            remembered(&mut prefs, &self.settings);
-            match self.episode(player, &reports, &prefs, &item, from_start, streak) {
+            let after = self.episode(player, &reports, &prefs, &item, from_start, streak);
+            if !matches!(after, After::Play { .. }) {
+                let _ = player.stop();
+                reports.converted(&std::mem::take(&mut self.converting.session));
+            }
+            match after {
                 After::Leave(exit) => return exit,
                 After::Crashed(place) => {
                     self.crashes += 1;
@@ -139,11 +159,16 @@ impl Watch {
         from_start: bool,
         streak: u32,
     ) -> After {
-        // An episode before this one is still on screen while this loads.
-        let stream = match self.open(player, prefs, item, from_start) {
+        // An episode before this one is still on screen while this loads, and
+        // the server may still convert it.
+        let before = std::mem::take(&mut self.converting.session);
+        let opened = self.open(player, prefs, item, from_start);
+        reports.converted(&before);
+        let stream = match opened {
             Ok(stream) => stream,
             Err(exit) => return After::Leave(exit),
         };
+        let session = self.converting.session.clone();
         let item = &stream.item;
         let Ok(client) = player.client().cloned() else {
             return After::Leave(Exit::Failed("The player stopped".into()));
@@ -155,8 +180,12 @@ impl Watch {
             .take()
             .unwrap_or(if from_start { 0.0 } else { item.position });
         let mut last = player.state().position.unwrap_or(opened_at);
-        reports.send(item, Report::Start, last, false);
+        reports.send(item, Report::Start, last, false, &session);
         osd(&client, &["catfyn-episodes", "no", "no"]);
+        self.tell_quality(&client, &stream);
+        if std::mem::take(&mut self.converting.paused) {
+            let _ = player.set_paused(true);
+        }
 
         let mut plan = Plan::look_up(self, item);
         let mut card: Option<UpNext> = None;
@@ -167,7 +196,7 @@ impl Watch {
         let clock = Instant::now();
         let mut last_report = Instant::now();
         let leave = |last: f64, exit: Exit| {
-            reports.send(item, Report::Stopped, last, false);
+            reports.send(item, Report::Stopped, last, false, &session);
             After::Leave(exit)
         };
         loop {
@@ -179,7 +208,7 @@ impl Watch {
                     Event::Back => return leave(last, Exit::Back),
                     Event::Home => return leave(last, Exit::Home),
                     Event::Exited => {
-                        reports.send(item, Report::Stopped, last, false);
+                        reports.send(item, Report::Stopped, last, false, &session);
                         return After::Crashed(last);
                     }
                     Event::Ended {
@@ -201,6 +230,15 @@ impl Watch {
                             track.clone().keep(&mut self.settings);
                             (self.picked)(track);
                         }
+                        if self.other_video(&args, &stream) {
+                            self.place = Some(last);
+                            self.converting.paused = player.state().paused;
+                            return After::Play {
+                                item: item.clone().into(),
+                                from_start: false,
+                                streak,
+                            };
+                        }
                         if let ["catfyn-subtitle-size", size] = args[..] {
                             crate::subtitles::keep(size);
                         }
@@ -213,7 +251,7 @@ impl Watch {
                             _ => None,
                         };
                         if let Some((item_to_play, from_start)) = jump {
-                            reports.send(item, Report::Stopped, last, false);
+                            reports.send(item, Report::Stopped, last, false, &session);
                             osd(&client, &["catfyn-card", "hide"]);
                             return After::Play {
                                 item: item_to_play.into(),
@@ -243,7 +281,7 @@ impl Watch {
             }
             sound_logged = sound_logged || passthrough::log(&client);
             if last_report.elapsed() >= REPORT_EVERY {
-                reports.send(item, Report::Progress, last, state.paused);
+                reports.send(item, Report::Progress, last, state.paused, &session);
                 last_report = Instant::now();
             }
             if plan.marked()
@@ -355,7 +393,7 @@ impl Watch {
                             continue;
                         };
                         // Watched, as at any end.
-                        reports.send(item, Report::Stopped, last, false);
+                        reports.send(item, Report::Stopped, last, false, &session);
                         reports.watched(item);
                         osd(&client, &["catfyn-card", "hide"]);
                         return After::Play {
@@ -369,30 +407,121 @@ impl Watch {
         }
     }
 
-    /// Look the item up and open it. Returns once it plays.
+    /// The viewer picked a quality or a sound that this stream does not have,
+    /// so the video has to be opened again. The choice is kept in any case.
+    fn other_video(&mut self, args: &[&str], stream: &Stream) -> bool {
+        let converted = stream.conversion.as_ref();
+        match args {
+            ["catfyn-quality", height, mbps] => {
+                let quality = Quality::parse(height, mbps);
+                if quality == self.settings.quality {
+                    return false;
+                }
+                self.settings.quality = quality;
+                (self.picked)(Track::Quality(quality));
+                let fits = stream.source.as_ref().is_none_or(|s| quality.fits(s));
+                converted.is_some() || !fits
+            }
+            ["catfyn-track", "audio", _, _, index] => {
+                let Some(now) = converted else { return false };
+                let Ok(index) = index.parse() else {
+                    return false;
+                };
+                self.converting.sound = Some((stream.item.id.clone(), index));
+                now.sound != Some(index)
+            }
+            _ => false,
+        }
+    }
+
+    /// Tell the control bar what is picked, and which sounds a converted
+    /// video could have.
+    fn tell_quality(&self, client: &Client, stream: &Stream) {
+        let [height, mbps] = quality_words(self.settings.quality);
+        osd(client, &["catfyn-quality", &height, &mbps]);
+        let mut args = vec!["catfyn-sounds".to_string()];
+        if let (Some(now), Some(source)) = (&stream.conversion, &stream.source) {
+            for s in &source.sounds {
+                let on = if now.sound == Some(s.index) {
+                    "yes"
+                } else {
+                    "no"
+                };
+                let texts = [&s.index.to_string(), &s.title, &s.language, on];
+                args.extend(texts.map(String::from));
+            }
+        }
+        osd(client, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        if stream.refused {
+            let text = "The server cannot change the quality. This is the original";
+            osd(client, &["catfyn-toast", text]);
+        }
+    }
+
+    /// Look the item up and open it. Returns once it plays. When the server
+    /// fails to convert it, the file itself is played.
     fn open(
-        &self,
+        &mut self,
         player: &mut Player,
         prefs: &jf::PlayPrefs,
         item: &Item,
         from_start: bool,
     ) -> Result<Stream, Exit> {
-        let (device, account, wanted) = (self.device.clone(), self.account.clone(), item.clone());
-        let mut stream = wait_for(player, move || server::stream(&device, &account, &wanted))?;
-        stream.subs.truncate(MAX_SUBS);
+        let picked = self.converting.sound.as_ref();
+        let mut wish = Wish {
+            quality: self.settings.quality,
+            language: self.settings.audio.clone(),
+            sound: picked.filter(|(id, _)| *id == item.id).map(|(_, i)| *i),
+            amplifier: !passthrough::codecs(self.speed).is_empty(),
+        };
+        loop {
+            let (device, account) = (self.device.clone(), self.account.clone());
+            let (wanted, how) = (item.clone(), wish.clone());
+            let mut stream = wait_for(player, move || {
+                server::stream(&device, &account, &wanted, &how)
+            })?;
+            stream.refused |= wish.quality != self.settings.quality;
+            match self.load(player, prefs, &mut stream, from_start) {
+                Err(Exit::Failed(why)) if stream.conversion.is_some() => {
+                    tv_platform::log!("the converted video did not open: {why}");
+                    let name = std::mem::take(&mut self.converting.session);
+                    let (device, account) = (self.device.clone(), self.account.clone());
+                    background(move || server::stop_converting(&device, &account, &name));
+                    wish.quality = Quality::default();
+                }
+                result => return result.map(|()| stream),
+            }
+        }
+    }
+
+    fn load(
+        &mut self,
+        player: &mut Player,
+        prefs: &jf::PlayPrefs,
+        stream: &mut Stream,
+        from_start: bool,
+    ) -> Result<(), Exit> {
+        let source = stream.source.as_ref();
+        let mut prefs = prefs.clone();
+        remembered(&mut prefs, &self.settings, source);
+        // A converted video has its subtitles beside it.
+        let inside = source.filter(|_| stream.conversion.is_none());
+        let subs = subtitles(&stream.subs, self.settings.subtitles.as_ref(), inside);
+        let session = stream.conversion.as_ref().map(|c| c.session.clone());
+        self.converting.session = session.unwrap_or_default();
         let start = self.place.unwrap_or(if from_start {
             0.0
         } else {
             stream.item.position
         });
-        let mut mpv_options = options(&self.device, &self.account.token, prefs);
+        let mut mpv_options = options(&self.device, &self.account.token, &prefs);
         let codecs = passthrough::codecs(self.speed);
         mpv_options.push((passthrough::OPTION.into(), codecs.into()));
         let options = PlayOptions {
             start: if start > 1.0 { start } else { 0.0 },
             title: Some(title(&stream.item)),
             options: mpv_options,
-            subtitles: subtitles(&stream.subs, self.settings.subtitles.as_ref()),
+            subtitles: subs,
         };
         let failed = |_| Exit::Failed("The player could not open this".into());
         let id = player
@@ -402,7 +531,7 @@ impl Watch {
             match player.wait_event(Duration::from_secs(1)) {
                 Some(Event::Loaded { id: loaded }) if loaded == id => {
                     crate::playback::opened(player);
-                    return Ok(stream);
+                    return Ok(());
                 }
                 Some(Event::Ended { id: ended, .. }) if ended == id => {
                     let why = stream.trouble.take();
@@ -446,38 +575,52 @@ fn subtitle(sub: &jf::ExternalSub) -> Subtitle {
     }
 }
 
-/// The files for the player. What was picked last counts more than what the
-/// server chose.
-fn subtitles(files: &[jf::ExternalSub], picked: Option<&Subtitles>) -> Vec<Subtitle> {
+/// The files for the player. The language picked last counts more than what
+/// the server chose, unless there are none in it, here or `inside` the video.
+fn subtitles(
+    files: &[jf::ExternalSub],
+    picked: Option<&Subtitles>,
+    inside: Option<&Source>,
+) -> Vec<Subtitle> {
+    let chosen = || files.iter().position(|s| s.chosen);
     let wanted = match picked {
-        None => files.iter().position(|s| s.chosen),
+        None => chosen(),
         Some(Subtitles::Off) => None,
-        Some(Subtitles::On(lang)) => files.iter().position(|s| same_language(&s.language, lang)),
+        Some(Subtitles::On(lang)) => files
+            .iter()
+            .position(|s| same_language(&s.language, lang))
+            .or_else(|| match inside {
+                Some(video) if video.has_subtitles_in(lang) => None,
+                _ => chosen(),
+            }),
     };
     let mut list: Vec<Subtitle> = files.iter().map(subtitle).collect();
     for (i, s) in list.iter_mut().enumerate() {
         s.select = Some(i) == wanted;
     }
+    // The wanted one is on the list, however many there are.
+    if let Some(i) = wanted.filter(|i| *i >= MAX_SUBS) {
+        list.swap(i, MAX_SUBS - 1);
+    }
+    list.truncate(MAX_SUBS);
     list
 }
 
-/// Files say "hu" or "hun", for the same language.
-fn same_language(a: &str, b: &str) -> bool {
-    let start = |s: &str| s.get(..2).map(str::to_ascii_lowercase);
-    start(a).is_some() && start(a) == start(b)
-}
-
-/// The languages picked last go before the user's settings on the server.
-fn remembered(prefs: &mut jf::PlayPrefs, settings: &Settings) {
+/// The languages picked last go before the user's settings on the server,
+/// which hold where the video has no such track. Without a `source` nobody
+/// knows which it has.
+fn remembered(prefs: &mut jf::PlayPrefs, settings: &Settings, source: Option<&Source>) {
     match &settings.subtitles {
         Some(Subtitles::Off) => prefs.sub_mode = jf::SubMode::None,
-        Some(Subtitles::On(lang)) => {
+        Some(Subtitles::On(lang)) if source.is_none_or(|s| s.has_subtitles_in(lang)) => {
             prefs.sub_mode = jf::SubMode::Always;
             prefs.sub_lang.clone_from(lang);
         }
-        None => {}
+        _ => {}
     }
-    if let Some(lang) = &settings.audio {
+    if let Some(lang) = &settings.audio
+        && source.is_none_or(|s| s.sound_in(lang).is_some())
+    {
         prefs.audio_lang.clone_from(lang);
     }
 }
@@ -717,41 +860,60 @@ fn thumbnail(cache: &Path, next: &Item, osd_width: f64) -> Option<Thumbnail> {
 // ----------------------------------------------------------------- reports
 
 enum Note {
-    Position(String, Report, f64, bool),
+    Position(String, Report, f64, bool, String),
     Watched(String),
+    /// A conversion that nobody watches any more.
+    Converted(String),
 }
 
 /// Sends positions to the server in order, away from the player: a slow
 /// server must not hold up the buttons.
 struct Reporter {
-    /// `None` for an incognito account: nothing is reported.
-    notes: Option<Sender<Note>>,
+    notes: Sender<Note>,
+    /// An incognito account: the server hears nothing about what is watched.
+    silent: bool,
 }
 
 impl Reporter {
     fn start(device: String, account: Account, done: impl FnOnce() + Send + 'static) -> Self {
-        if account.incognito {
-            return Self { notes: None };
-        }
+        let silent = account.incognito;
         let (notes, queue) = channel();
         std::thread::spawn(move || {
             while let Ok(note) = queue.recv() {
                 match note {
-                    Note::Position(item, kind, pos, paused) => {
-                        server::report(&device, &account, &item, kind, pos, paused);
+                    Note::Position(item, kind, pos, paused, session) => {
+                        server::report(&device, &account, &item, kind, pos, paused, &session);
+                    }
+                    Note::Converted(session) => {
+                        server::stop_converting(&device, &account, &session);
                     }
                     Note::Watched(item) => {
                         let _ = server::mark(&device, &account, &item, Flag::Watched, true);
                     }
                 }
             }
-            done();
+            if !silent {
+                done();
+            }
         });
-        Self { notes: Some(notes) }
+        Self { notes, silent }
     }
 
-    fn send(&self, item: &Item, kind: Report, pos: f64, paused: bool) {
-        self.note(Note::Position(item.id.clone(), kind, pos, paused));
+    fn send(&self, item: &Item, kind: Report, pos: f64, paused: bool, session: &str) {
+        self.note(Note::Position(
+            item.id.clone(),
+            kind,
+            pos,
+            paused,
+            session.into(),
+        ));
+    }
+
+    /// The server can end this conversion, if there is one.
+    fn converted(&self, session: &str) {
+        if !session.is_empty() {
+            let _ = self.notes.send(Note::Converted(session.into()));
+        }
     }
 
     fn watched(&self, item: &Item) {
@@ -759,8 +921,8 @@ impl Reporter {
     }
 
     fn note(&self, note: Note) {
-        if let Some(notes) = &self.notes {
-            let _ = notes.send(note);
+        if !self.silent {
+            let _ = self.notes.send(note);
         }
     }
 }
@@ -797,12 +959,16 @@ mod tests {
             audio_lang: "eng".into(),
             ..jf::PlayPrefs::default()
         };
-        remembered(&mut prefs, &settings);
+        remembered(&mut prefs, &settings, None);
         assert_eq!(prefs.audio_lang, "eng");
         for args in [["sub", "yes", "hun"], ["audio", "yes", "jpn"]] {
             Track::picked(&args).unwrap().keep(&mut settings);
         }
-        remembered(&mut prefs, &settings);
+        // A video without them plays as the server says.
+        let server_says = prefs.clone();
+        remembered(&mut prefs, &settings, Some(&Source::default()));
+        assert_eq!(prefs, server_says);
+        remembered(&mut prefs, &settings, None);
         assert_eq!((&*prefs.sub_lang, &*prefs.audio_lang), ("hun", "jpn"));
         assert_eq!(prefs.sub_mode, jf::SubMode::Always);
         assert_eq!(Track::picked(&["sub", "yes", ""]), None);
@@ -814,9 +980,24 @@ mod tests {
         };
         let files = [file("eng", true), file("hu", false)];
         let on = |picked: Option<&Subtitles>| {
-            let list = subtitles(&files, picked);
+            let list = subtitles(&files, picked, None);
             list.iter().position(|s| s.select)
         };
+        let german = Subtitles::On("deu".into());
+        assert_eq!(on(Some(&german)), Some(0));
+        let inside = Source {
+            subtitles: vec!["ger".into()],
+            ..Source::default()
+        };
+        let list = subtitles(&files, Some(&german), Some(&inside));
+        assert!(list.iter().all(|s| !s.select));
+        let many = vec![file("eng", false); 30];
+        let many = [many, vec![file("hun", false)]].concat();
+        let list = subtitles(&many, settings.subtitles.as_ref(), None);
+        assert_eq!(
+            (list.len(), list.iter().position(|s| s.select)),
+            (12, Some(11))
+        );
         assert_eq!(on(None), Some(0));
         assert_eq!(on(settings.subtitles.as_ref()), Some(1));
         assert_eq!(on(Some(&Subtitles::Off)), None);

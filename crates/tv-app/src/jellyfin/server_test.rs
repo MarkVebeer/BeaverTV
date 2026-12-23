@@ -163,7 +163,7 @@ fn requests_say_who_is_asking() {
     assert_eq!(collection("dev", &a, "c1").unwrap().len(), 16);
     mark("dev", &a, "m1", Flag::Watched, true).unwrap();
     mark("dev", &a, "m1", Flag::Watched, false).unwrap();
-    report("dev", &a, "m1", Report::Progress, 5.0, false);
+    report("dev", &a, "m1", Report::Progress, 5.0, false, "");
     let got = fake.got();
     let methods: Vec<_> = got.iter().map(|g| g.method.as_str()).collect();
     assert_eq!(methods, ["GET", "POST", "DELETE", "POST"]);
@@ -177,6 +177,66 @@ fn requests_say_who_is_asking() {
     assert!(got[3].body.contains("\"PositionTicks\":50000000"));
     // One connection carried them all.
     assert!(got.iter().all(|g| g.connection == 0), "{got:?}");
+}
+
+#[test]
+fn only_a_file_larger_than_wished_is_converted() {
+    let fake = Fake::new(|got| {
+        let reply = if got.body.contains("DeviceProfile") {
+            r#"{"PlaySessionId":"p1","MediaSources":[{"TranscodingUrl":"/videos/m1/master.m3u8",
+            "MediaStreams":[{"Type":"Subtitle","Index":3,"Language":"hun","DeliveryMethod":"External",
+            "DeliveryUrl":"/Videos/m1/m1/Subtitles/3/0/Stream.srt"}]}]}"#
+        } else if got.path.contains("PlaybackInfo") {
+            r#"{"MediaSources":[{"Id":"m1","Bitrate":20000000,"DefaultAudioStreamIndex":1,
+            "DefaultSubtitleStreamIndex":3,"MediaStreams":[
+            {"Type":"Video","Width":1920,"Height":1080},
+            {"Type":"Audio","Index":1,"Language":"eng"},{"Type":"Audio","Index":2,"Language":"hun"},
+            {"Type":"Subtitle","Index":3,"Language":"hun"}]}]}"#
+        } else {
+            return (404, Vec::new());
+        };
+        (200, reply.into())
+    });
+    let a = fake.account();
+    let item = Item {
+        id: "m1".into(),
+        ..Item::default()
+    };
+    let mut wish = Wish {
+        quality: Quality::parse("1080", ""),
+        language: Some("hu".into()),
+        ..Wish::default()
+    };
+    let as_it_is = stream("dev", &a, &item, &wish);
+    assert!(as_it_is.url.contains("static=true") && as_it_is.conversion.is_none());
+    wish.quality = Quality::parse("720", "");
+    let smaller = stream("dev", &a, &item, &wish);
+    assert!(smaller.url.ends_with("/videos/m1/master.m3u8"));
+    // The server's choice for this user is still known.
+    assert!(smaller.subs[0].chosen);
+    let conversion = smaller.conversion.unwrap();
+    assert_eq!((&*conversion.session, conversion.sound), ("p1", Some(2)));
+    // A sound that was picked goes first, and no such language means default.
+    let source = smaller.source.unwrap();
+    wish.sound = Some(1);
+    assert_eq!(sound(&source, &wish), Some(1));
+    (wish.sound, wish.language) = (None, Some("jpn".into()));
+    assert_eq!(sound(&source, &wish), Some(1));
+}
+
+#[test]
+fn a_server_that_does_not_convert_gives_the_file() {
+    let fake = Fake::new(|_| {
+        let info =
+            r#"{"MediaSources":[{"Id":"m1","MediaStreams":[{"Type":"Video","Height":1080}]}]}"#;
+        (200, info.into())
+    });
+    let wish = Wish {
+        quality: Quality::parse("480", "2"),
+        ..Wish::default()
+    };
+    let got = stream("dev", &fake.account(), &Item::default(), &wish);
+    assert!(got.refused && got.conversion.is_none() && got.url.contains("static=true"));
 }
 
 #[test]

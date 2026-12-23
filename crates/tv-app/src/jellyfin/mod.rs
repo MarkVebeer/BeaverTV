@@ -66,7 +66,7 @@ enum Msg {
     Picture(String, Option<String>),
     /// The server knows where the last video stopped.
     Watched,
-    /// A track was picked in the player.
+    /// A track or a quality was picked in the player.
     Picked(watch::Track),
 }
 
@@ -343,6 +343,7 @@ impl Jellyfin {
             crashes: 0,
             speed: 1.0,
             settings: self.settings.clone(),
+            converting: watch::Converting::default(),
             picked: Box::new(move |track| {
                 let _ = picks.send(Msg::Picked(track));
             }),

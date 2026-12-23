@@ -6,6 +6,7 @@
 use super::http::{self, Ask};
 use catfyn_core::fin::{HomeData, Row};
 use catfyn_core::jellyfin::{self as jf, About, Account, Flag, Item, Quick, Report, Server};
+use catfyn_core::quality::{self, Quality, Source};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -268,36 +269,101 @@ pub struct Stream {
     pub subs: Vec<jf::ExternalSub>,
     /// Why the server did not answer, if it did not.
     pub trouble: Option<String>,
+    /// The file itself, if the server described it.
+    pub source: Option<Source>,
+    /// When the server converts the video for us.
+    pub conversion: Option<Conversion>,
+    /// A smaller video was wanted, and the server has none.
+    pub refused: bool,
 }
 
+pub struct Conversion {
+    /// The server's name for it.
+    pub session: String,
+    /// The sound that is in it. The others are not.
+    pub sound: Option<i64>,
+}
+
+/// How the viewer wants it.
+#[derive(Debug, Clone, Default)]
+pub struct Wish {
+    pub quality: Quality,
+    /// The language of the sound.
+    pub language: Option<String>,
+    /// This sound, whatever its language.
+    pub sound: Option<i64>,
+    /// Dolby sound goes to an amplifier.
+    pub amplifier: bool,
+}
 /// Look an item up for playing. Without an answer it still plays, from what
-/// the list said.
-pub fn stream(device: &str, a: &Account, item: &Item) -> Stream {
+/// the list said. The server converts it only when it is larger than wished.
+pub fn stream(device: &str, a: &Account, item: &Item, wish: &Wish) -> Stream {
     std::thread::scope(|s| {
         let fresh = s.spawn(|| self::item(device, a, &item.id));
         // Subtitle files the server keeps next to the video. The tracks
         // inside the video need nothing.
-        let subs = call(
-            device,
-            a,
-            &jf::playback_info_url(a, &item.id),
-            Ask::Post(&jf::playback_info_body(a)),
-        )
-        .map(|body| jf::parse_external_subs(a, &body));
-        let trouble = subs.as_ref().err().cloned();
+        let ask = |body: &str| {
+            let url = jf::playback_info_url(a, &item.id);
+            call(device, a, &url, Ask::Post(body))
+        };
+        let info = ask(&jf::playback_info_body(a));
+        let trouble = info.as_ref().err().cloned();
+        let info = info.unwrap_or_default();
+        let source = quality::parse_source(&info);
+        let mut url = jf::stream_url(a, &item.id);
+        let mut subs = jf::parse_external_subs(a, &info);
+        let mut conversion = None;
+        let mut refused = false;
+        if let Some(source) = source.as_ref().filter(|s| !wish.quality.fits(s)) {
+            let sound = sound(source, wish);
+            let body = quality::convert_body(a, source, wish.quality, sound, wish.amplifier);
+            let reply = ask(&body).unwrap_or_default();
+            if let Some(converted) = quality::parse_converted(a, &reply) {
+                url = converted.url;
+                // All of them now, also the ones inside the file.
+                subs = jf::parse_external_subs(a, &reply);
+                for sub in &mut subs {
+                    sub.chosen = sub.index.is_some() && sub.index == source.default_subtitle;
+                }
+                conversion = Some(Conversion {
+                    session: converted.session,
+                    sound,
+                });
+            } else {
+                tv_platform::log!("the server does not convert {}", item.id);
+                refused = true;
+            }
+        }
         Stream {
             item: fresh
                 .join()
                 .ok()
                 .flatten()
                 .map_or_else(|| item.clone(), |(fresh, _)| fresh),
-            url: jf::stream_url(a, &item.id),
-            subs: subs.unwrap_or_default(),
+            url,
+            subs,
             trouble,
+            source,
+            conversion,
+            refused,
         }
     })
 }
 
+/// Which sound goes into a converted video.
+fn sound(source: &Source, wish: &Wish) -> Option<i64> {
+    let picked = wish
+        .sound
+        .filter(|i| source.sounds.iter().any(|s| s.index == *i));
+    let by_language = || Some(source.sound_in(wish.language.as_deref()?)?.index);
+    picked.or_else(by_language).or(source.default_sound)
+}
+
+/// The server need not go on with a conversion.
+pub fn stop_converting(device: &str, a: &Account, session: &str) {
+    let url = quality::stop_converting_url(a, device, session);
+    let _ = call(device, a, &url, Ask::Delete);
+}
 /// The user's language and subtitle settings on the server.
 pub fn play_prefs(device: &str, a: &Account) -> jf::PlayPrefs {
     call(device, a, &jf::user_url(a), Ask::Get)
@@ -315,8 +381,17 @@ pub fn segments(device: &str, a: &Account, item: &str) -> Option<String> {
     call(device, a, &jf::segments_url(a, item), Ask::Get).ok()
 }
 
-pub fn report(device: &str, a: &Account, item: &str, kind: Report, pos: f64, paused: bool) {
-    let (url, body) = jf::report(a, kind, item, pos, paused);
+/// `session` is that of the conversion, or empty.
+pub fn report(
+    device: &str,
+    a: &Account,
+    item: &str,
+    kind: Report,
+    pos: f64,
+    paused: bool,
+    session: &str,
+) {
+    let (url, body) = jf::report(a, kind, item, pos, paused, session);
     let _ = call(device, a, &url, Ask::Post(&body));
 }
 
