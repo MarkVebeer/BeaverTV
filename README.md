@@ -51,7 +51,9 @@ TV kliens is a native Windows app written in Rust. It runs on top of your normal
 **Jellyfin**
 
 - Finds servers on your network, and signs in with Quick Connect or a password.
-- Continue watching, Next up and your libraries.
+- Continue watching, Next up, and a tab for each of your libraries.
+- A page for every film, episode and series, with cast and similar titles.
+- Mark things as watched or unwatched, and add them to your favorites.
 - Direct play through mpv, with no transcoding on the server.
 - Your position is synced with the server, so you can continue on another device.
 - Skips intros, recaps and commercials with one press, or by itself.

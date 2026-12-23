@@ -2,6 +2,26 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.2.0
+
+### New
+
+- **Jellyfin:** the page of a film, episode or series shows genres, director, cast and *More like this*.
+- **Jellyfin:** mark films, episodes and whole series as watched or unwatched, and add them to your favorites.
+- **Logos:** YouTube, Jellyfin and Moonlight show their real logos everywhere in the app.
+
+### Changed
+
+- **Jellyfin:** Home and the libraries are tabs now, like in YouTube. Up from the first row, or Back, goes to the tab bar. Down goes back to the same card. Opened tabs keep their place.
+- The tiles on the home screen are darker, so the logos stand out.
+
+### Fixed
+
+- The mouse pointer no longer shows in the app's window: not at the start, not on the screens and not over a video. Clicks still work.
+- YouTube and Jellyfin: the picture behind the screen fades out smoothly when nothing is selected. It used to vanish at once. It also no longer jumps when the selection changes quickly.
+- Jellyfin: OK on a film in *Latest in* on Home opens its page. It could start the film before.
+- Jellyfin: a series that cannot be loaded says so, and can be tried again.
+
 ## 0.1.0
 
 The first release with an installer.
