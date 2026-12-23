@@ -17,7 +17,7 @@ const RADIUS: f32 = 26.0;
 const GROW: f32 = 0.08;
 
 pub fn draw(c: &Canvas, shell: &Shell) {
-    top_bar(c, shell.on_menu());
+    top_bar(c, shell.on_menu() && !shell.menu().is_open());
     hero(c, shell.current());
     widgets::section(c, MARGIN, 404.0, "Apps");
     tiles(c, shell);

@@ -33,6 +33,15 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Videos play inside the app window, with a control bar made for a remote.
 - The picture is always 16:9, centered on wider screens.
 
+**Menu**
+
+- The remote's menu button opens it on the home screen. It is also behind the word **Menu** beside the clock.
+- Exit the app, or put the PC to sleep or shut it down.
+- Start with Windows, and choose what opens first.
+- Look for a new version and install it.
+
+<img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Exit BeaverTV selected" width="620">
+
 **YouTube**
 
 - No ads, and SponsorBlock for sponsors, intros and other segments. You choose the categories, and whether they are skipped by themselves or a **Skip** button asks first.
@@ -75,9 +84,9 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 2. Open it. It needs 64-bit Windows 10 or 11, and no administrator rights. The file is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 3. For games, also install [Moonlight](https://moonlight-stream.org) 6.2 on the same PC, and [Sunshine](https://github.com/LizardByte/Sunshine) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the gaming PC. The app finds Moonlight by itself.
 
-The video player [mpv](https://mpv.io) comes with the installer. **Start with Windows** is an option in it. To update, open a newer installer. Sign-ins and settings stay, also when you uninstall.
+The video player [mpv](https://mpv.io) comes with the installer. **Start with Windows** is an option in it, and in the app's menu. To update, choose **Check for updates** in the menu, or open a newer installer. An installed TV kliens is replaced. Sign-ins and settings stay, also when you uninstall.
 
-Press <kbd>Alt</kbd>+<kbd>F4</kbd> to quit the app.
+To quit the app, press the menu button on the home screen and choose **Exit BeaverTV**. <kbd>Alt</kbd>+<kbd>F4</kbd> works too.
 
 ### Build from source
 
@@ -97,6 +106,7 @@ cargo run --release -p tv-app
 | OK | <kbd>Enter</kbd>, <kbd>Space</kbd>, left click | A |
 | Back | <kbd>Esc</kbd>, <kbd>Backspace</kbd>, Browser Back, right click | B |
 | Home | <kbd>Home</kbd>, Browser Home, <kbd>Alt</kbd>+<kbd>Home</kbd> | View, Xbox button |
+| Menu, on the home screen | Menu key, <kbd>F2</kbd>, or Up to **Menu** and OK | Menu |
 | Menu for the selected item | Hold OK, Menu key, <kbd>F2</kbd> | Hold A, Menu |
 
 While a video plays, OK shows the controls and a second OK pauses. Left and Right jump 10 seconds.
@@ -155,7 +165,7 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%APPDATA%\cattube` | YouTube accounts and settings |
 | `%LOCALAPPDATA%\cattube\data` | yt-dlp, Deno, and which videos you watched and where you stopped |
 | `%APPDATA%\catfyn` | Jellyfin accounts and settings |
-| `%APPDATA%\BeaverTV` | Moonlight picture settings |
+| `%APPDATA%\BeaverTV` | What opens at the start, and Moonlight picture settings |
 | `%LOCALAPPDATA%\BeaverTV\logs` | The log |
 
 Sign-ins are encrypted by Windows (DPAPI). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
@@ -193,7 +203,7 @@ flowchart TD
 | [`crates/tv-ui`](crates/tv-ui) | The shared look: canvas, widgets, icons, animations |
 | [`crates/tv-input`](crates/tv-input) | Turns keys and buttons into actions, and the on-screen keyboard |
 | [`crates/tv-player`](crates/tv-player) | Controls an mpv process that keeps running between videos |
-| [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window |
+| [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window, sleep and shutdown |
 | [`crates/cattube-core`](crates/cattube-core) | YouTube engine, from CatTube |
 | [`crates/catfyn-core`](crates/catfyn-core) | Jellyfin engine, from Catfyn |
 | [`assets`](assets) | Control bars for mpv |
@@ -229,7 +239,7 @@ Some tests need more than the source code, so they only run when asked for:
 
 | Part | Status |
 |---|---|
-| Home screen and controls | Working |
+| Home screen, menu and controls | Working |
 | YouTube | Working. Linking a phone has not been tried with a real phone yet |
 | Jellyfin | Working |
 | Moonlight | Working |
@@ -242,6 +252,8 @@ Some tests need more than the source code, so they only run when asked for:
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
 - The on-screen keyboard has no accented letters. A real keyboard can type them.
 - Skipping intros depends on the markers of the Jellyfin server. The app does not look for intros itself.
+- **Check for updates** needs the internet and asks GitHub only when you choose it. The app never looks by itself.
+- On PCs with Modern Standby, **Sleep** turns the screens off, and Windows does the rest.
 - The installer is not signed, so Windows warns about an unknown publisher.
 - Plex support from Catfyn is still in the engine, but it is turned off and has no place in the app.
 

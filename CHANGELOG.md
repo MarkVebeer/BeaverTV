@@ -2,6 +2,24 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.3.0
+
+TV kliens is now called **BeaverTV**. To update, open the new installer. It replaces TV kliens and keeps the desktop icon and *Start with Windows* as they were. Sign-ins and settings stay.
+
+### New
+
+- **Menu** on the home screen: press the menu button of the remote (Menu on a controller, F2 on a keyboard), or go up to the word *Menu* beside the clock.
+- **Exit BeaverTV** closes the app. **Sleep** and **Shut down** are for the whole PC. Shutting down asks first.
+- **Start with Windows** can be turned on and off in the app.
+- **Open at start:** begin on the home screen, or right in YouTube, Jellyfin or Moonlight.
+- **Check for updates** finds a new version, downloads it, checks the file and opens the installer.
+
+### Changed
+
+- The new name is everywhere: in the app, the installer, the folders, on a linked phone and in the device list of the Jellyfin server.
+- The settings and the log moved to `%APPDATA%\BeaverTV` and `%LOCALAPPDATA%\BeaverTV`. The app moves them at the first start.
+- The environment variables are now `BEAVERTV_RENDERER` and `BEAVERTV_MOONLIGHT`.
+
 ## 0.2.0
 
 ### New
