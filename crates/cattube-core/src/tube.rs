@@ -2087,6 +2087,7 @@ mod tests {
                 SettingGroup::Video,
                 SettingGroup::Playback,
                 SettingGroup::SponsorBlock,
+                SettingGroup::Phone,
                 SettingGroup::About
             ]
         );

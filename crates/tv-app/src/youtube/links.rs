@@ -5,7 +5,7 @@
 //! asks "yt-dlp" when the video opens; [`program`] makes it ask this app
 //! instead, which hands out the kept answer ([`answer`]) or runs yt-dlp.
 
-use super::tools;
+use super::{http, tools};
 use cattube_core::player;
 use cattube_core::process::{Cmd, Output, Runner, SystemRunner};
 use cattube_core::youtube as yt;
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+use tv_player::json::parse_json;
 
 /// YouTube's addresses work for about six hours.
 const KEEP: Duration = Duration::from_secs(2 * 3600);
@@ -119,7 +120,10 @@ impl Link {
 
 /// Ask yt-dlp, the quick way first: as one YouTube app whose addresses need no
 /// script to work out and work at once. That saves about two seconds, and up
-/// to five more of waiting. When it does not get everything, ask as usual.
+/// to five more of waiting.
+///
+/// YouTube refuses some of these addresses for good, by the luck of the draw.
+/// So they are tried, asked for once more, and then asked for as usual.
 fn yt_dlp(data: &Path, args: &[String]) -> cattube_core::Result<Output> {
     let run = |args: Vec<String>| {
         SystemRunner.run(
@@ -128,12 +132,18 @@ fn yt_dlp(data: &Path, args: &[String]) -> cattube_core::Result<Output> {
                 .timeout(TIMEOUT),
         )
     };
-    if let Some(quick) = quick(args)
-        && let Ok(o) = run(quick)
-        && o.success()
-        && whole(&o.stdout)
-    {
-        return Ok(o);
+    if let Some(quick) = quick(args) {
+        for _ in 0..2 {
+            let Ok(o) = run(quick.clone()) else { break };
+            if !o.success() || !whole(&o.stdout) {
+                break;
+            }
+            let found = addresses(&o.stdout);
+            let open = !found.is_empty() && found.iter().all(|a| http::opens(a));
+            if open || o.stdout.contains(LIVE) {
+                return Ok(o);
+            }
+        }
     }
     run(args.to_vec())
 }
@@ -152,6 +162,17 @@ fn quick(args: &[String]) -> Option<Vec<String>> {
 /// Picture and sound as direct files, or a live stream, which has none.
 fn whole(json: &str) -> bool {
     json.contains("\"protocol\": \"https+https\"") || json.contains(LIVE)
+}
+
+/// Where the chosen picture and sound are.
+fn addresses(json: &str) -> Vec<String> {
+    parse_json(json)
+        .as_ref()
+        .and_then(|j| j.get("requested_formats")?.as_arr())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|f| f.get("url")?.as_str().map(String::from))
+        .collect()
 }
 
 /// yt-dlp's options, for mpv's `ytdl-raw-options` and for fetching ahead.
@@ -366,6 +387,8 @@ mod tests {
         assert!(whole(r#"{"protocol": "https+https"}"#));
         assert!(whole(r#"{"protocol": "m3u8_native", "is_live": true}"#));
         assert!(!whole(r#"{"protocol": "m3u8_native+https"}"#));
+        let json = r#"{"url": "x", "requested_formats": [{"url": "v"}, {"url": "a"}]}"#;
+        assert_eq!(addresses(json), ["v", "a"]);
     }
 
     #[test]

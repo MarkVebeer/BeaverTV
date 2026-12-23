@@ -194,6 +194,19 @@ fn answer(reply: Result<Reply, ureq::Error>) -> (u16, String) {
     (status, text.read_to_string().unwrap_or_default())
 }
 
+/// Whether a video address hands out the whole file, as mpv asks for it.
+/// Looks at the status only.
+pub fn opens(url: &str) -> bool {
+    agent()
+        .get(url)
+        .header("Range", "bytes=0-")
+        .config()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .call()
+        .is_ok_and(|r| r.status().is_success())
+}
+
 /// An answer that comes line by line, for up to `LISTEN`.
 pub fn lines(url: &str) -> (u16, Option<impl BufRead + use<>>) {
     let reply = agent()
