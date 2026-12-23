@@ -2,6 +2,7 @@
 //! settings that belong to no section. It slides in from the right when the
 //! remote's menu button is pressed.
 
+use crate::refresh;
 use crate::update::{self, Update};
 use eframe::egui::{self, Align2};
 use std::path::PathBuf;
@@ -98,6 +99,7 @@ pub struct Menu {
 impl Menu {
     pub fn new(ctx: &egui::Context, apps: Vec<&'static str>) -> Self {
         let text = std::fs::read_to_string(settings_path()).unwrap_or_default();
+        refresh::want(value(&text, "match_frame_rate") == Some("on"));
         Self {
             open: false,
             index: 0,

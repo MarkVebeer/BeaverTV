@@ -387,7 +387,10 @@ impl Watch {
             .map_err(failed)?;
         loop {
             match player.wait_event(Duration::from_secs(1)) {
-                Some(Event::Loaded { id: loaded }) if loaded == id => return Ok(stream),
+                Some(Event::Loaded { id: loaded }) if loaded == id => {
+                    crate::playback::opened(player);
+                    return Ok(stream);
+                }
                 Some(Event::Ended { id: ended, .. }) if ended == id => {
                     let why = stream.trouble.take();
                     return Err(Exit::Failed(

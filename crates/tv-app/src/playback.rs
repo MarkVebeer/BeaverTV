@@ -24,7 +24,8 @@ use tv_platform::remote_keys::RemoteKey;
 use tv_platform::video_window;
 use tv_player::{Client, Config, Event, Player};
 
-/// The part of the app's window where videos play.
+/// The app's window, and the part of it where videos play.
+static APP: OnceLock<isize> = OnceLock::new();
 static WINDOW: OnceLock<isize> = OnceLock::new();
 /// The mpv that plays now, in whichever section.
 static PLAYING: Mutex<Option<Arc<Client>>> = Mutex::new(None);
@@ -33,8 +34,16 @@ static PLAYING: Mutex<Option<Arc<Client>>> = Mutex::new(None);
 /// thread, before the sections are made. Without it, mpv opens a window of its
 /// own.
 pub fn set_window(window: isize) {
+    let _ = APP.set(window);
     if let Some(place) = video_window::create(window) {
         let _ = WINDOW.set(place);
+    }
+}
+
+/// A session's video has just opened.
+pub fn opened(player: &mut Player) {
+    if let Some(window) = APP.get() {
+        crate::refresh::fit(player, *window);
     }
 }
 
@@ -229,6 +238,8 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
         *shared.exit() = Some(exit);
         shared.active.store(false, Ordering::SeqCst);
         ctx.request_repaint();
+        // The user need not wait for this. The next video does.
+        crate::refresh::restore();
     }
 }
 

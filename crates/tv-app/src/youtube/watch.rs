@@ -449,6 +449,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             Err(NotOpen::Left(exit)) => return Ok(exit),
             Err(NotOpen::Failed(e)) => return Err(e),
         };
+        crate::playback::opened(player);
         if cur.title.is_empty() {
             // A phone sends only the id.
             cur.title = mpv.text("media-title").unwrap_or_default();
@@ -515,6 +516,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                     Event::Message(m) => messages.0.push(m),
                     Event::Exited => crashed = true,
                     Event::Loaded { id: i } if i == id => {
+                        crate::playback::opened(player);
                         if loading.take().is_some_and(|l| l.paused) {
                             let _ = player.set_paused(true);
                         }

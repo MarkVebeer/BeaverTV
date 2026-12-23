@@ -15,6 +15,7 @@ mod menu;
 mod moonlight;
 mod pad;
 mod playback;
+mod refresh;
 mod section;
 mod shell;
 mod skip;
