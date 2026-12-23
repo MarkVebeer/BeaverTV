@@ -217,3 +217,8 @@ mp.observe_property("speed", "number", function(_, sp)
     local normal = not sp or math.abs(sp - 1) < 0.001
     speeds.button.label = normal and "Speed" or string.format("Speed %g×", sp)
 end)
+
+-- The app pauses a video while the screen changes its rate (`tv-hold yes` and
+-- `no`). That is not the viewer's pause, so the controls stay away.
+local held = false
+mp.register_script_message("tv-hold", function(on) held = on == "yes" end)

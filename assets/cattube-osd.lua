@@ -1572,7 +1572,7 @@ mp.add_forced_key_binding("MENU", "cattube-menu", on_menu)
 -- Media keys keep working (tv-player); the bar follows pause.
 mp.observe_property("pause", "native", function(_, paused)
     if not related then
-        if paused then show() elseif shown then arm_hide() end
+        if paused and not held then show() elseif shown then arm_hide() end
     end
     render()
 end)

@@ -796,7 +796,7 @@ mp.add_forced_key_binding("MENU", "catfyn-menu", on_menu)
 mp.add_forced_key_binding("MBTN_LEFT_DBL", "catfyn-no-fullscreen", function() end)
 -- Media keys keep working (tv-player); the bar follows pause.
 mp.observe_property("pause", "native", function(_, paused)
-    if paused then show() elseif shown then arm_hide() end
+    if paused and not held then show() elseif shown then arm_hide() end
     render()
 end)
 
