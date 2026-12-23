@@ -2,7 +2,7 @@
 //! accounts (each may be "incognito": nothing is marked as watched),
 //! library browsing, playback in mpv and watch-progress reporting.
 //!
-//! Everything here is pure or builds `curl` / `mpv` command lines, so it is
+//! Everything here is pure or builds `mpv` options, so it is
 //! unit-tested without a server. Network access happens in the app's
 //! background jobs. API facts (Jellyfin 10.9/10.10 REST API):
 //!
@@ -22,14 +22,11 @@
 //! | play | `GET /Videos/{id}/stream?static=true` (direct play, any codec mpv can decode: 4K, HDR) |
 //! | progress | `POST /Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped` |
 //!
-//! The access token never appears on a command line: requests read their
-//! headers from a private temp file (`curl -H @file`), and
-//! mpv gets the stream through the same header file (`--http-header-fields`
-//! is avoided for the same reason; mpv reads `--include` config).
+//! The access token never appears on a command line: requests are sent by the
+//! app itself, and mpv gets its header over the pipe.
 
 use crate::error::{Error, Result};
 use crate::mpv::{Json, json_string, parse_json};
-use crate::process::Cmd;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -51,7 +48,6 @@ pub const DISCOVERY_PORT: u16 = 7359;
 pub const DISCOVERY_MESSAGE: &str = "who is JellyfinServer?";
 /// Ticks per second (Jellyfin positions are 100 ns ticks).
 pub const TICKS: f64 = 10_000_000.0;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(25);
 
 // ------------------------------------------------------------------ servers
 
@@ -422,79 +418,14 @@ pub fn auth_value(device_id: &str, token: Option<&str>) -> String {
     s
 }
 
-/// Private curl headers, retained until the request finishes reading them.
-pub struct RequestHeaders(PathBuf);
-
-impl RequestHeaders {
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
+/// The headers of every request to the server.
+pub fn headers(device_id: &str, token: Option<&str>) -> [(&'static str, String); 3] {
+    [
+        ("Authorization", auth_value(device_id, token)),
+        ("Accept", "application/json".into()),
+        ("Content-Type", "application/json".into()),
+    ]
 }
-
-impl Drop for RequestHeaders {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-pub fn header_file(device_id: &str, token: Option<&str>) -> Result<RequestHeaders> {
-    write_headers(
-        if token.is_some() { "auth" } else { "anon" },
-        &format!(
-            "Authorization: {}\nAccept: application/json\nContent-Type: application/json\n",
-            auth_value(device_id, token)
-        ),
-    )
-}
-
-/// Each concurrent request owns its file, including requests to different
-/// accounts and servers. Curl opens it after the child process starts.
-pub fn write_headers(tag: &str, text: &str) -> Result<RequestHeaders> {
-    use std::io::Write;
-    let name = format!("catfyn-headers-{tag}-{}", crate::util::random_hex(16)?);
-    let path = crate::env::runtime_dir().join(name);
-    let mut file = tv_platform::fs::create_private(&path)?;
-    let headers = RequestHeaders(path);
-    file.write_all(text.as_bytes())?;
-    Ok(headers)
-}
-
-/// `curl` for one API call. `body` makes it a POST.
-pub fn request_cmd(url: &str, headers: &Path, body: Option<&str>) -> Cmd {
-    match body {
-        Some(b) => curl_cmd(url, headers, &["--data-binary", b]),
-        None => curl_cmd(url, headers, &[]),
-    }
-}
-
-/// DELETE, to take a mark away again.
-pub fn delete_cmd(url: &str, headers: &Path) -> Cmd {
-    curl_cmd(url, headers, &["-X", "DELETE"])
-}
-
-/// GET with the query in a file, for a query with a secret in it.
-pub fn query_cmd(url: &str, headers: &Path, query: &Path) -> Cmd {
-    let query = format!("@{}", query.display());
-    curl_cmd(url, headers, &["-G", "--data-binary", &query])
-}
-
-fn curl_cmd(url: &str, headers: &Path, data: &[&str]) -> Cmd {
-    let mut args: Vec<String> = vec![
-        "-sS".into(),
-        "--fail-with-body".into(),
-        "-m".into(),
-        HTTP_TIMEOUT.as_secs().to_string(),
-        "-H".into(),
-        format!("@{}", headers.display()),
-    ];
-    args.extend(data.iter().map(|a| a.to_string()));
-    args.push("--".into());
-    args.push(url.into());
-    Cmd::new("curl")
-        .args(args)
-        .timeout(HTTP_TIMEOUT + Duration::from_secs(5))
-}
-
 /// Percent-encode a query value.
 fn q(s: &str) -> String {
     crate::util::percent_encode(s)
@@ -1394,25 +1325,6 @@ pub fn image_cache_path(cache: &Path, url: &str) -> PathBuf {
     cache.join("images").join(format!("{h:016x}.png"))
 }
 
-/// Download an image URL to `out` (images need no sign-in).
-pub fn image_cmd(url: &str, out: &Path) -> Result<Cmd> {
-    if !crate::mpv::is_playable_url(url) {
-        return Err(Error::msg("bad image address"));
-    }
-    Ok(Cmd::new("curl")
-        .args([
-            "-sS".to_string(),
-            "--fail".to_string(),
-            "-m".to_string(),
-            "20".to_string(),
-            "-o".to_string(),
-            out.display().to_string(),
-            "--".to_string(),
-            url.to_string(),
-        ])
-        .timeout(Duration::from_secs(25)))
-}
-
 // --------------------------------------------------------------------- mpv
 
 /// "English (eng)"-style label for the Subtitles list, without the
@@ -1476,27 +1388,6 @@ pub fn sub_args(p: &PlayPrefs) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn header_file_survives_parallel_requests() {
-        let threads: Vec<_> = (0..16)
-            .map(|i| {
-                std::thread::spawn(move || {
-                    let token = format!("test-{i}");
-                    for _ in 0..50 {
-                        let headers = header_file("dev", Some(&token)).unwrap();
-                        let path = headers.path().to_owned();
-                        let s = std::fs::read_to_string(&path).unwrap();
-                        assert!(s.contains(&format!("Token=\"{token}\"")));
-                        drop(headers);
-                        assert!(!path.exists());
-                    }
-                })
-            })
-            .collect();
-        for t in threads {
-            t.join().unwrap();
-        }
-    }
     use super::*;
 
     fn acct() -> Account {
@@ -1632,14 +1523,6 @@ mod tests {
         assert!(parse_quick(r#"{"Secret":"AB12"}"#).is_none());
         assert!(parse_quick("Quick connect is not active").is_none());
         assert_eq!(quick_login_body("AB12"), r#"{"Secret":"AB12"}"#);
-        // The secret stays off the command line.
-        let cmd = query_cmd("http://nas/x", Path::new("h"), Path::new("secret-file"));
-        assert!(
-            cmd.args
-                .windows(2)
-                .any(|a| a == ["--data-binary", "@secret-file"])
-        );
-        assert!(cmd.args.contains(&"-G".to_string()));
     }
 
     #[test]
@@ -1732,10 +1615,6 @@ mod tests {
         assert!(
             auth.starts_with("MediaBrowser Client=\"BeaverTV\"") && auth.ends_with("Token=\"tok\"")
         );
-        // The token never appears in curl's argv.
-        let cmd = request_cmd(&views_url(&a), Path::new("/run/h"), None);
-        assert!(cmd.args.iter().all(|x| !x.contains("tok123")));
-        assert!(cmd.args.contains(&"@/run/h".to_string()));
         // External subtitles.
         let info = r#"{"MediaSources":[{"MediaStreams":[
             {"Type":"Video"},
@@ -1751,7 +1630,6 @@ mod tests {
         );
         assert_eq!(subs[0].language, "eng");
         assert!(playback_info_url(&a, "m1").contains("/Items/m1/PlaybackInfo?UserId="));
-        assert!(image_cmd("file:///etc/passwd", Path::new("/tmp/x")).is_err());
     }
 
     #[test]
@@ -1836,9 +1714,6 @@ mod tests {
                 "http://10.0.0.5:8096/Items/m1/Similar?userId=u1&limit=16&fields={ITEM_FIELDS}"
             )
         );
-        let cmd = delete_cmd("http://nas/x", Path::new("h"));
-        assert!(cmd.args.windows(2).any(|a| a == ["-X", "DELETE"]));
-        assert_eq!(cmd.args.last().unwrap(), "http://nas/x");
 
         let mut item = parse_single_item(
             r#"{"Id":"m1","Type":"Movie","RunTimeTicks":100,"UserData":

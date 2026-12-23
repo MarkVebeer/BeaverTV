@@ -33,6 +33,8 @@ mod sync;
 mod tools;
 mod watch;
 
+pub use http::tls;
+
 use crate::playback::{self, Exit, Playback};
 use crate::section::{Flow, Section as AppSection};
 use cattube_core::account::{self, Accounts};

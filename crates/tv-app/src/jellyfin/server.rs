@@ -1,11 +1,11 @@
 //! Requests to the Jellyfin server. They block, so they run on background
 //! threads. The API itself (addresses, bodies, answers) is in
-//! `catfyn_core::jellyfin`; this file runs `curl` and collects the results.
+//! `catfyn_core::jellyfin`; this file sends them and collects the results.
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
+use super::http::{self, Ask};
 use catfyn_core::fin::{HomeData, Row};
 use catfyn_core::jellyfin::{self as jf, About, Account, Flag, Item, Quick, Report, Server};
-use catfyn_core::process::{Cmd, Runner, SystemRunner};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -20,38 +20,32 @@ const LATEST_ROWS: usize = 5;
 const QUICK_POLL: Duration = Duration::from_secs(3);
 const EXPIRED: &str = "The code has expired";
 
-fn run(cmd: &Cmd) -> Result<String, String> {
-    let failed = match SystemRunner.run(cmd) {
-        Ok(o) if o.success() => return Ok(o.stdout),
-        Ok(o) => format!("{} {}", o.stderr, o.stdout),
-        Err(e) => e.to_string(),
-    };
-    tv_platform::log!("Jellyfin request failed: {failed}");
-    Err(jf::friendly_error(&failed))
+/// A request before there is an account.
+fn anonymous(device: &str, url: &str, ask: Ask) -> Result<String, String> {
+    http::request(url, ask, &jf::headers(device, None)).map(text)
 }
 
-/// GET (or POST `body`) with the account's token.
-fn call(device: &str, a: &Account, url: &str, body: Option<&str>) -> Result<String, String> {
-    send(device, a, |headers| jf::request_cmd(url, headers, body))
+/// A request with the account's token.
+fn call(device: &str, a: &Account, url: &str, ask: Ask) -> Result<String, String> {
+    http::request(url, ask, &jf::headers(device, Some(&a.token)))
+        .map(text)
+        .map_err(|e| {
+            if e == jf::friendly_error("401") {
+                // Here it is the saved sign-in, not something just typed.
+                "This sign-in has expired. Add the account again in the settings".into()
+            } else {
+                e
+            }
+        })
 }
 
-/// Run a request with the account's token. `request` gets the headers' file.
-fn send(device: &str, a: &Account, request: impl Fn(&Path) -> Cmd) -> Result<String, String> {
-    let headers = jf::header_file(device, Some(&a.token))
-        .map_err(|e| format!("Could not prepare the request ({e})"))?;
-    run(&request(headers.path())).map_err(|e| {
-        if e == jf::friendly_error("401") {
-            // Here it is the saved sign-in, not something just typed.
-            "This sign-in has expired. Add the account again in the settings".into()
-        } else {
-            e
-        }
-    })
+fn text(body: Vec<u8>) -> String {
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 /// Items of a list request, marked with the server they came from.
 fn items(device: &str, a: &Account, url: &str) -> Result<Vec<Item>, String> {
-    let body = call(device, a, url, None)?;
+    let body = call(device, a, url, Ask::Get)?;
     let mut list = jf::parse_items(&body).map_err(|e| e.to_string())?;
     for item in &mut list {
         item.server = a.server.clone();
@@ -60,16 +54,8 @@ fn items(device: &str, a: &Account, url: &str) -> Result<Vec<Item>, String> {
 }
 
 pub fn login(device: &str, server: &Server, user: &str, password: &str) -> Result<Account, String> {
-    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
-    // The password goes through a private file: a command line is visible to
-    // other programs, and curl on Windows garbles accents in one.
-    let body =
-        jf::write_headers("login", &jf::login_body(user, password)).map_err(|e| e.to_string())?;
-    let reply = run(&jf::request_cmd(
-        &jf::login_url(&server.address),
-        headers.path(),
-        Some(&format!("@{}", body.path().display())),
-    ))?;
+    let body = jf::login_body(user, password);
+    let reply = anonymous(device, &jf::login_url(&server.address), Ask::Post(&body))?;
     account(server, &reply)
 }
 
@@ -89,12 +75,12 @@ fn account(server: &Server, reply: &str) -> Result<Account, String> {
 
 /// Get a Quick Connect code. `None`: this server has it turned off.
 pub fn quick_start(device: &str, server: &Server) -> Result<Option<Quick>, String> {
-    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
-    let ask = |url: String, body| run(&jf::request_cmd(&url, headers.path(), body));
-    if ask(jf::quick_enabled_url(&server.address), None)?.trim() != "true" {
+    let enabled = jf::quick_enabled_url(&server.address);
+    if anonymous(device, &enabled, Ask::Get)?.trim() != "true" {
         return Ok(None);
     }
-    let reply = ask(jf::quick_start_url(&server.address), Some(""))?;
+    let start = jf::quick_start_url(&server.address);
+    let reply = anonymous(device, &start, Ask::Post(""))?;
     jf::parse_quick(&reply)
         .map(Some)
         .ok_or_else(|| "The server gave no code".into())
@@ -129,22 +115,16 @@ pub fn quick_finish(
 }
 
 fn quick_approved(device: &str, server: &Server, secret: &str) -> Result<bool, String> {
-    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
-    let query = jf::write_headers("quick", &jf::quick_query(secret)).map_err(|e| e.to_string())?;
     let url = jf::quick_state_url(&server.address);
-    let reply = run(&jf::query_cmd(&url, headers.path(), query.path()))?;
+    let url = format!("{url}?{}", jf::quick_query(secret));
+    let reply = anonymous(device, &url, Ask::Get)?;
     Ok(jf::parse_quick(&reply).is_some_and(|q| q.approved))
 }
 
 fn quick_login(device: &str, server: &Server, secret: &str) -> Result<Account, String> {
-    let headers = jf::header_file(device, None).map_err(|e| e.to_string())?;
-    let body =
-        jf::write_headers("quick", &jf::quick_login_body(secret)).map_err(|e| e.to_string())?;
-    let reply = run(&jf::request_cmd(
-        &jf::quick_login_url(&server.address),
-        headers.path(),
-        Some(&format!("@{}", body.path().display())),
-    ))?;
+    let body = jf::quick_login_body(secret);
+    let url = jf::quick_login_url(&server.address);
+    let reply = anonymous(device, &url, Ask::Post(&body))?;
     account(server, &reply)
 }
 
@@ -239,7 +219,7 @@ pub fn episodes(
 
 /// One item with the user's own data (position, watched), and who made it.
 pub fn item(device: &str, a: &Account, id: &str) -> Option<(Item, About)> {
-    let body = call(device, a, &jf::item_url(a, id), None).ok()?;
+    let body = call(device, a, &jf::item_url(a, id), Ask::Get).ok()?;
     let mut item = jf::parse_single_item(&body)?;
     item.server = a.server.clone();
     Some((item, jf::parse_about(&body)))
@@ -253,11 +233,8 @@ pub fn similar(device: &str, a: &Account, id: &str) -> Vec<Item> {
 /// Set or take away a mark (watched, favorite).
 pub fn mark(device: &str, a: &Account, item: &str, flag: Flag, on: bool) -> Result<(), String> {
     let url = jf::mark_url(a, item, flag);
-    send(device, a, |headers| match on {
-        true => jf::request_cmd(&url, headers, Some("")),
-        false => jf::delete_cmd(&url, headers),
-    })
-    .map(|_| ())
+    let ask = if on { Ask::Post("") } else { Ask::Delete };
+    call(device, a, &url, ask).map(|_| ())
 }
 
 /// Download a picture into the cache; returns the PNG's path. Pictures need
@@ -270,7 +247,8 @@ pub fn fetch_image(cache: &Path, url: &str) -> Option<String> {
         std::fs::create_dir_all(path.parent()?).ok()?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));
-        let loaded = jf::image_cmd(url, &tmp).is_ok_and(|c| run(&c).is_ok())
+        let loaded = catfyn_core::mpv::is_playable_url(url)
+            && http::request(url, Ask::Get, &[]).is_ok_and(|png| std::fs::write(&tmp, png).is_ok())
             && std::fs::rename(&tmp, &path).is_ok();
         if !loaded {
             let _ = std::fs::remove_file(&tmp);
@@ -303,7 +281,7 @@ pub fn stream(device: &str, a: &Account, item: &Item) -> Stream {
             device,
             a,
             &jf::playback_info_url(a, &item.id),
-            Some(&jf::playback_info_body(a)),
+            Ask::Post(&jf::playback_info_body(a)),
         )
         .map(|body| jf::parse_external_subs(a, &body));
         let trouble = subs.as_ref().err().cloned();
@@ -322,7 +300,7 @@ pub fn stream(device: &str, a: &Account, item: &Item) -> Stream {
 
 /// The user's language and subtitle settings on the server.
 pub fn play_prefs(device: &str, a: &Account) -> jf::PlayPrefs {
-    call(device, a, &jf::user_url(a), None)
+    call(device, a, &jf::user_url(a), Ask::Get)
         .map(|body| jf::parse_play_prefs(&body))
         .unwrap_or_default()
 }
@@ -334,10 +312,14 @@ pub fn series_episodes(device: &str, a: &Account, series: &str) -> Result<Vec<It
 
 /// The server's markers in a video, for example where the credits start.
 pub fn segments(device: &str, a: &Account, item: &str) -> Option<String> {
-    call(device, a, &jf::segments_url(a, item), None).ok()
+    call(device, a, &jf::segments_url(a, item), Ask::Get).ok()
 }
 
 pub fn report(device: &str, a: &Account, item: &str, kind: Report, pos: f64, paused: bool) {
     let (url, body) = jf::report(a, kind, item, pos, paused);
-    let _ = call(device, a, &url, Some(&body));
+    let _ = call(device, a, &url, Ask::Post(&body));
 }
+
+#[cfg(test)]
+#[path = "server_test.rs"]
+mod tests;

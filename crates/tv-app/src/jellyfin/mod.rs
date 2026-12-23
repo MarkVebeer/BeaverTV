@@ -8,6 +8,7 @@
 //! This file connects them: it carries out what the screens ask for
 //! ([`FinEffect`]) and hands the answers back ([`Msg`]).
 
+mod http;
 mod server;
 mod settings;
 mod view;

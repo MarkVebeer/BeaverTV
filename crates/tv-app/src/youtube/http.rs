@@ -163,12 +163,8 @@ pub fn request_as(
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::NativeTls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .build();
         ureq::Agent::config_builder()
-            .tls_config(tls)
+            .tls_config(tls())
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
             .max_redirects(0)
@@ -177,6 +173,14 @@ fn agent() -> &'static ureq::Agent {
             .build()
             .into()
     })
+}
+
+/// Windows' own encryption and certificates.
+pub fn tls() -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build()
 }
 
 /// A form, with its answer whatever the status is (0: no answer).

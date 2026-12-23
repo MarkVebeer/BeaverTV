@@ -3,8 +3,8 @@
 //! [`Item`]s as Jellyfin so the screens need not care which server they
 //! show.
 //!
-//! Pure, like [`crate::jellyfin`]: it builds URLs and header files and
-//! parses replies; the shell's jobs run `curl`. API facts (Plex Media
+//! Pure, like [`crate::jellyfin`]: it builds URLs and headers and
+//! parses replies; the shell's jobs send them. API facts (Plex Media
 //! Server 1.4x, plex.tv API v2, JSON with `Accept: application/json`):
 //!
 //! | What | Request |
@@ -26,7 +26,7 @@
 //! | progress | `GET /:/timeline?ratingKey&key&state&time&duration` (ms) |
 //! | watched | `GET /:/scrobble?key={key}&identifier=com.plexapp.plugins.library` |
 //!
-//! The token is sent as the `X-Plex-Token` header from a private file, never
+//! The token is sent as the `X-Plex-Token` header, never
 //! on a command line or in an address, the same way as Jellyfin's.
 
 use crate::jellyfin::{Account, Backend, ExternalSub, Item, Server, is_token_like};
@@ -54,14 +54,6 @@ pub fn header_text(device_id: &str, token: Option<&str>) -> String {
         s.push_str(&format!("X-Plex-Token: {t}\n"));
     }
     s
-}
-
-/// [`header_text`] in a private file for `curl -H @file`.
-pub fn header_file(
-    device_id: &str,
-    token: Option<&str>,
-) -> crate::error::Result<crate::jellyfin::RequestHeaders> {
-    crate::jellyfin::write_headers("plex", &header_text(device_id, token))
 }
 
 /// The mpv option that sends the token with the stream and subtitle files
@@ -553,7 +545,7 @@ pub fn split_on_deck(items: Vec<Item>) -> (Vec<Item>, Vec<Item>) {
 // ------------------------------------------------------------------ pictures
 
 /// A picture, scaled and as PNG by the server; `blur` softens it (sigma
-/// in pixels). The token goes as a header ([`header_file`]).
+/// in pixels). The token goes as a header ([`header_text`]).
 pub fn image_url(server: &str, path: &str, width: u32, height: u32, blur: u32) -> String {
     let mut s = format!(
         "{server}/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&format=png&url={}",

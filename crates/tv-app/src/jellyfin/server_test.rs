@@ -1,0 +1,328 @@
+//! `server.rs` against a small Jellyfin of our own on this computer.
+
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+/// One request, as the server got it.
+#[derive(Debug, Clone, Default)]
+struct Got {
+    /// Which connection it came on, from 0.
+    connection: usize,
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Got {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+type Answer = fn(&Got) -> (u16, Vec<u8>);
+
+struct Fake {
+    address: String,
+    got: Arc<Mutex<Vec<Got>>>,
+}
+
+impl Fake {
+    fn new(answer: Answer) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for (connection, stream) in listener.incoming().flatten().enumerate() {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.set_nodelay(true);
+                    let _ = serve(stream, connection, answer, &log);
+                });
+            }
+        });
+        Self { address, got }
+    }
+
+    fn account(&self) -> Account {
+        Account {
+            server: self.address.clone(),
+            user_id: "u1".into(),
+            token: "tok123".into(),
+            ..Account::default()
+        }
+    }
+
+    fn server(&self) -> Server {
+        Server {
+            id: "s".into(),
+            name: "Den".into(),
+            address: self.address.clone(),
+        }
+    }
+
+    fn got(&self) -> Vec<Got> {
+        self.got.lock().unwrap().clone()
+    }
+}
+
+/// Answer the requests of one connection until the other side closes it.
+fn serve(
+    stream: TcpStream,
+    connection: usize,
+    answer: Answer,
+    log: &Mutex<Vec<Got>>,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut writer = stream;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let mut words = line.split_whitespace().map(String::from);
+        let mut got = Got {
+            connection,
+            method: words.next().unwrap_or_default(),
+            path: words.next().unwrap_or_default(),
+            ..Got::default()
+        };
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let Some((name, value)) = line.trim_end().split_once(": ") else {
+                break;
+            };
+            got.headers.push((name.into(), value.into()));
+        }
+        let length = got.header("content-length").and_then(|n| n.parse().ok());
+        let mut body = vec![0; length.unwrap_or(0)];
+        reader.read_exact(&mut body)?;
+        got.body = String::from_utf8(body).unwrap();
+        let (status, body) = answer(&got);
+        log.lock().unwrap().push(got);
+        let head = format!(
+            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        writer.write_all(&[head.as_bytes(), &body].concat())?;
+    }
+}
+
+/// A folder for pictures that is gone at the end.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("tv-jellyfin-{name}-{}", std::process::id());
+        Self(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn library(got: &Got) -> (u16, Vec<u8>) {
+    if got.path.contains("/Images/") {
+        return (200, vec![7; 150_000]);
+    }
+    if got.path.ends_with("/Views") {
+        let view = |id: &str| {
+            format!(
+                r#"{{"Id":"{id}","Name":"{id}","Type":"CollectionFolder","CollectionType":"movies"}}"#
+            )
+        };
+        let views = ["films", "series", "family"].map(view).join(",");
+        return (200, format!(r#"{{"Items":[{views}]}}"#).into_bytes());
+    }
+    let overview = "Árvíztűrő tükörfúrógép. ".repeat(20);
+    let items: Vec<_> = (0..16)
+        .map(|i| {
+            format!(r#"{{"Id":"m{i}","Name":"Film {i}","Type":"Movie","Overview":"{overview}"}}"#)
+        })
+        .collect();
+    (
+        200,
+        format!(r#"{{"Items":[{}]}}"#, items.join(",")).into_bytes(),
+    )
+}
+
+#[test]
+fn requests_say_who_is_asking() {
+    let fake = Fake::new(library);
+    let a = fake.account();
+    assert_eq!(collection("dev", &a, "c1").unwrap().len(), 16);
+    mark("dev", &a, "m1", Flag::Watched, true).unwrap();
+    mark("dev", &a, "m1", Flag::Watched, false).unwrap();
+    report("dev", &a, "m1", Report::Progress, 5.0, false);
+    let got = fake.got();
+    let methods: Vec<_> = got.iter().map(|g| g.method.as_str()).collect();
+    assert_eq!(methods, ["GET", "POST", "DELETE", "POST"]);
+    for request in &got {
+        let auth = request.header("authorization").unwrap();
+        assert!(auth.contains("DeviceId=\"dev\"") && auth.ends_with("Token=\"tok123\""));
+        assert_eq!(request.header("accept"), Some("application/json"));
+    }
+    assert_eq!(got[1].header("content-length"), Some("0"));
+    assert_eq!(got[3].header("content-type"), Some("application/json"));
+    assert!(got[3].body.contains("\"PositionTicks\":50000000"));
+    // One connection carried them all.
+    assert!(got.iter().all(|g| g.connection == 0), "{got:?}");
+}
+
+#[test]
+fn signing_in() {
+    let fake = Fake::new(|got| {
+        let reply = match got.path.split('?').next().unwrap() {
+            "/QuickConnect/Enabled" => "true",
+            "/QuickConnect/Initiate" => {
+                r#"{"Authenticated":false,"Secret":"AB12","Code":"123456"}"#
+            }
+            "/QuickConnect/Connect" if got.path.ends_with("?secret=AB12") => {
+                r#"{"Authenticated":true,"Secret":"AB12","Code":"123456"}"#
+            }
+            "/Users/AuthenticateWithQuickConnect" | "/Users/AuthenticateByName" => {
+                r#"{"User":{"Name":"ok","Id":"a1"},"AccessToken":"f00d"}"#
+            }
+            _ => return (404, Vec::new()),
+        };
+        (200, reply.into())
+    });
+    let server = fake.server();
+    let a = login("dev", &server, "Árpi", "tű\"r").unwrap();
+    assert_eq!((&*a.user_id, &*a.token), ("a1", "f00d"));
+    let quick = quick_start("dev", &server).unwrap().unwrap();
+    assert!(quick_approved("dev", &server, &quick.secret).unwrap());
+    assert_eq!(quick_login("dev", &server, &quick.secret).unwrap(), a);
+    let got = fake.got();
+    assert_eq!(got[0].body, r#"{"Username":"Árpi","Pw":"tű\"r"}"#);
+    assert_eq!(got.last().unwrap().body, r#"{"Secret":"AB12"}"#);
+    assert!(
+        got.iter()
+            .all(|g| !g.header("authorization").unwrap().contains("Token"))
+    );
+}
+
+#[test]
+fn failures_read_as_before() {
+    let status = |answer: Answer| {
+        let fake = Fake::new(answer);
+        let typed = login("dev", &fake.server(), "me", "x").unwrap_err();
+        (typed, collection("dev", &fake.account(), "c").unwrap_err())
+    };
+    let (typed, saved) = status(|_| (401, Vec::new()));
+    assert_eq!(typed, "Wrong user name or password");
+    assert!(saved.starts_with("This sign-in has expired"), "{saved}");
+    let (_, broken) = status(|_| (503, Vec::new()));
+    assert!(broken.contains("starting or has a problem"), "{broken}");
+    // Nothing listens there any more.
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let at = |server: String| {
+        let a = Account {
+            server,
+            ..Account::default()
+        };
+        collection("dev", &a, "c").unwrap_err()
+    };
+    let off = at(format!("http://127.0.0.1:{port}"));
+    assert!(off.starts_with("Can't reach"), "{off}");
+    let unknown = at("http://no-such-server.invalid:8096".into());
+    assert!(unknown.starts_with("Can't find"), "{unknown}");
+}
+
+#[test]
+fn a_closed_connection_is_opened_again() {
+    // Says it stays open, and then closes after every answer.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ =
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"Items\":[]}");
+        }
+    });
+    let a = Account {
+        server: address,
+        ..Account::default()
+    };
+    for _ in 0..5 {
+        assert_eq!(collection("dev", &a, "c").unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn pictures_go_to_the_cache() {
+    let fake = Fake::new(|got| match got.path.as_str() {
+        "/good" => (200, vec![1, 200, 3]),
+        _ => (404, b"no".to_vec()),
+    });
+    let folder = Folder::new("pictures");
+    let path = fetch_image(&folder.0, &format!("{}/good", fake.address)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), [1, 200, 3]);
+    assert!(fetch_image(&folder.0, &format!("{}/bad", fake.address)).is_none());
+    assert!(fetch_image(&folder.0, "file:///C:/Windows/win.ini").is_none());
+    // The second time it comes from the disk, and nothing half-done is left.
+    assert!(fetch_image(&folder.0, &format!("{}/good", fake.address)).is_some());
+    assert_eq!(fake.got().len(), 2);
+    assert_eq!(
+        std::fs::read_dir(folder.0.join("images")).unwrap().count(),
+        1
+    );
+}
+
+/// How long the menu waits for its requests:
+/// `cargo test --release -p tv-app jellyfin_speed -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn jellyfin_speed() {
+    let fake = Fake::new(library);
+    let a = fake.account();
+    let time = |name: &str, times: usize, f: &mut dyn FnMut(usize)| {
+        let mut all: Vec<_> = (0..times)
+            .map(|i| {
+                let start = Instant::now();
+                f(i);
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        let first = all[0];
+        all.sort_by(f64::total_cmp);
+        println!(
+            "{name}: first {first:.1} ms, median {:.1} ms",
+            all[times / 2]
+        );
+    };
+    time("home screen (6 requests)", 15, &mut |_| {
+        assert_eq!(home("dev", &a).unwrap().latest.len(), 3);
+    });
+    time("one page of titles", 30, &mut |_| {
+        assert_eq!(collection("dev", &a, "c").unwrap().len(), 16);
+    });
+    let folder = Folder::new("speed");
+    time("24 pictures, 6 at a time", 7, &mut |round| {
+        std::thread::scope(|s| {
+            for thread in 0..6 {
+                let (folder, server) = (&folder.0, &a.server);
+                s.spawn(move || {
+                    for i in 0..4 {
+                        let url = format!("{server}/Items/{round}-{thread}-{i}/Images/Primary");
+                        assert!(fetch_image(folder, &url).is_some());
+                    }
+                });
+            }
+        });
+    });
+}
