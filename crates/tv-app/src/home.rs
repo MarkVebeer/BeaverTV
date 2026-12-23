@@ -17,7 +17,8 @@ const RADIUS: f32 = 26.0;
 const GROW: f32 = 0.08;
 
 pub fn draw(c: &Canvas, shell: &Shell) {
-    top_bar(c, shell.on_menu() && !shell.menu().is_open());
+    let on_menu = shell.on_menu() && !shell.menu().is_open();
+    top_bar(c, on_menu, shell.menu().has_update());
     hero(c, shell.current());
     widgets::section(c, MARGIN, 404.0, "Apps");
     tiles(c, shell);
@@ -25,7 +26,7 @@ pub fn draw(c: &Canvas, shell: &Shell) {
     c.ctx.request_repaint_after(Duration::from_millis(33));
 }
 
-fn top_bar(c: &Canvas, on_menu: bool) {
+fn top_bar(c: &Canvas, on_menu: bool, notice: bool) {
     let (y, h) = (24.0, 52.0);
     let cy = y + h / 2.0;
     let name_w = c.text_width("BeaverTV", 18.0, Weight::Semibold);
@@ -55,16 +56,22 @@ fn top_bar(c: &Canvas, on_menu: bool) {
         theme::text(),
         Weight::Semibold,
     );
-    menu_button(c, 1228.0 - w - 12.0, y, h, on_menu);
+    menu_button(c, 1228.0 - w - 12.0, y, h, on_menu, notice);
 }
 
-/// A quiet word beside the clock: the remote's menu button does the same.
-fn menu_button(c: &Canvas, right: f32, y: f32, h: f32, focused: bool) {
+/// A quiet word beside the clock: the remote's menu button does the same. It
+/// is brighter and has a dot when the menu has a `notice`.
+fn menu_button(c: &Canvas, right: f32, y: f32, h: f32, focused: bool, notice: bool) {
     let t = c.anim("menu-button", if focused { 1.0 } else { 0.0 });
     let w = c.text_width("Menu", 15.0, Weight::Medium) + 62.0;
     let rect = c.r(right - w, y, w, h);
     widgets::focus_pill(c, rect, h / 2.0, t);
-    let ink = widgets::mix(theme::text3(), theme::text(), t);
+    let rest = if notice {
+        theme::text2()
+    } else {
+        theme::text3()
+    };
+    let ink = widgets::mix(rest, theme::text(), t);
     let (x, cy) = (right - w + 20.0, y + h / 2.0);
     for line in [-5.0, 0.0, 5.0] {
         c.segment((x, cy + line), (x + 15.0, cy + line), 1.8, ink);
@@ -78,6 +85,9 @@ fn menu_button(c: &Canvas, right: f32, y: f32, h: f32, focused: bool) {
         ink,
         Weight::Medium,
     );
+    if notice {
+        widgets::notice_dot(c, right - 16.0, cy - 8.0);
+    }
 }
 
 fn hero(c: &Canvas, app: &App) {

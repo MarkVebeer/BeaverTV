@@ -31,6 +31,18 @@ pub struct Update {
     sum: String,
 }
 
+#[cfg(test)]
+impl Update {
+    pub fn sample(version: &str) -> Self {
+        Self {
+            version: version.into(),
+            url: String::new(),
+            size: 1,
+            sum: String::new(),
+        }
+    }
+}
+
 /// The newest release, if it is newer than this program. Blocks: run it on a
 /// job thread, like [`download`].
 pub fn check() -> Result<Option<Update>, String> {

@@ -5,6 +5,7 @@
 use crate::update::{self, Update};
 use eframe::egui::{self, Align2};
 use std::path::PathBuf;
+use std::time::Duration;
 use tv_input::Action;
 use tv_platform::{autostart, dirs, power};
 use tv_ui::canvas::Canvas;
@@ -13,6 +14,8 @@ use tv_ui::theme::{self, Weight};
 use tv_ui::widgets::{self, ButtonStyle, ListRow, RowKind};
 
 const WIDTH: f32 = 440.0;
+/// How often the app looks for a new version by itself.
+const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +63,8 @@ enum Updates {
 
 enum Message {
     Looked(Result<Option<Update>, String>),
+    /// The same, but nobody asked for it.
+    LookedAlone(Result<Option<Update>, String>),
     Loaded(Update, Result<PathBuf, String>),
     /// Something with the PC's power did not work.
     Power(String),
@@ -95,6 +100,27 @@ impl Menu {
             error: None,
             jobs: Jobs::new(ctx),
         }
+    }
+
+    /// Look for a new version now and then, for as long as the app runs.
+    pub fn watch_updates(&self) {
+        let (send, ctx) = self.jobs.sender();
+        std::thread::spawn(move || {
+            // The start has enough to do.
+            std::thread::sleep(Duration::from_secs(5));
+            while send.send(Message::LookedAlone(update::check())).is_ok() {
+                ctx.request_repaint();
+                std::thread::sleep(LOOK_EVERY);
+            }
+        });
+    }
+
+    /// A newer version waits in the menu.
+    pub fn has_update(&self) -> bool {
+        matches!(
+            self.updates,
+            Updates::Found(_) | Updates::Loading(_) | Updates::Ready(..)
+        )
     }
 
     pub fn is_open(&self) -> bool {
@@ -246,7 +272,20 @@ impl Menu {
     fn install(&mut self, ctx: &egui::Context, file: &std::path::Path) {
         match update::launch(file) {
             Ok(()) => exit(ctx),
-            Err(e) => self.updates = Updates::Failed(e),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The app looked by itself. This never gets in the way of what the user
+    /// started, and says nothing when it did not work.
+    fn looked_alone(&mut self, result: Result<Option<Update>, String>) {
+        match (result, &self.updates) {
+            (Err(_), _) | (_, Updates::Loading(_)) => {}
+            (Ok(Some(new)), Updates::Ready(have, _)) if new == *have => {}
+            (Ok(Some(new)), _) => self.updates = Updates::Found(new),
+            // The release was taken back.
+            (Ok(None), Updates::Found(_)) => self.updates = Updates::Current,
+            (Ok(None), _) => {}
         }
     }
 
@@ -263,8 +302,12 @@ impl Menu {
                         self.install(ctx, &file);
                     }
                 }
-                Message::Looked(Err(e)) | Message::Loaded(_, Err(e)) => {
-                    self.updates = Updates::Failed(e);
+                Message::Looked(Err(e)) => self.updates = Updates::Failed(e),
+                Message::LookedAlone(result) => self.looked_alone(result),
+                Message::Loaded(found, Err(e)) => {
+                    // It is still there to try again.
+                    self.updates = Updates::Found(found);
+                    self.error = Some(e);
                 }
                 Message::Power(text) => self.error = Some(text),
             }
@@ -340,6 +383,7 @@ impl Menu {
             }
             Row::Update => (update.0.as_str(), update.1.as_str(), "", None, "download"),
         };
+        let notice = row == Row::Update && self.has_update();
         let row = ListRow {
             title,
             subtitle,
@@ -349,6 +393,10 @@ impl Menu {
             disabled: false,
         };
         widgets::list_row(c, rect, &row, t);
+        if notice {
+            let (right, middle) = c.to_design(rect.right_center());
+            widgets::notice_dot(c, right - 26.0, middle);
+        }
     }
 
     fn update_text(&self) -> (String, String) {
@@ -478,6 +526,35 @@ mod tests {
         assert_eq!(parse_open_at("open_at = Jellyfin\n", &m.apps), Some(1));
         assert_eq!(parse_open_at("open_at = Home\n", &m.apps), None);
         assert_eq!(parse_open_at("", &m.apps), None);
+    }
+
+    #[test]
+    fn looking_alone_never_disturbs_what_the_user_started() {
+        let (a, b) = (Update::sample("9.0.0"), Update::sample("9.1.0"));
+        let ready = |u: &Update| Updates::Ready(u.clone(), PathBuf::from("setup.exe"));
+        let found = |u: &Update| Updates::Found(u.clone());
+        let after = |before: Updates, result| {
+            let mut m = menu();
+            m.updates = before;
+            m.looked_alone(result);
+            m.updates
+        };
+        assert_eq!(
+            after(Updates::Unknown, Result::Ok(Some(a.clone()))),
+            found(&a)
+        );
+        assert_eq!(after(found(&a), Result::Ok(Some(b.clone()))), found(&b));
+        assert_eq!(after(found(&a), Err("offline".into())), found(&a));
+        assert_eq!(after(found(&a), Result::Ok(None)), Updates::Current);
+        assert_eq!(after(ready(&a), Result::Ok(Some(a.clone()))), ready(&a));
+        assert_eq!(after(ready(&a), Result::Ok(Some(b.clone()))), found(&b));
+        let loading = Updates::Loading(a.clone());
+        assert_eq!(after(loading.clone(), Result::Ok(Some(b))), loading);
+        assert_eq!(after(Updates::Looking, Result::Ok(None)), Updates::Looking);
+        assert_eq!(
+            after(Updates::Unknown, Err("offline".into())),
+            Updates::Unknown
+        );
     }
 
     #[test]

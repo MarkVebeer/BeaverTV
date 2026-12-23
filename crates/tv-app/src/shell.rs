@@ -42,6 +42,7 @@ impl Shell {
 
     /// Open the section that the user wants to see first.
     pub fn start(&mut self, ctx: &egui::Context) {
+        self.menu.watch_updates();
         if let Some(i) = self.menu.open_at() {
             self.show(ctx, i);
         }

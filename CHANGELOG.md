@@ -2,6 +2,16 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 0.4.0
+
+### New
+
+- **Updates:** the app looks for a new version at the start and every 10 minutes. When there is one, a yellow dot shows beside **Menu** on the home screen, and the menu has the update ready to install. Nothing is downloaded until you press OK, and nothing pops up over a video or a game. *Check for updates* still works by hand.
+
+### Changed
+
+- When the download of an update fails, the update stays in the menu, so it can be tried again.
+
 ## 0.3.0
 
 TV kliens is now called **BeaverTV**. To update, open the new installer. It replaces TV kliens and keeps the desktop icon and *Start with Windows* as they were. Sign-ins and settings stay.

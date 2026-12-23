@@ -38,7 +38,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - The remote's menu button opens it on the home screen. It is also behind the word **Menu** beside the clock.
 - Exit the app, or put the PC to sleep or shut it down.
 - Start with Windows, and choose what opens first.
-- Look for a new version and install it.
+- The app looks for a new version by itself. A yellow dot beside **Menu** says that there is one. Nothing is downloaded until you choose it.
 
 <img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Exit BeaverTV selected" width="620">
 
@@ -252,7 +252,7 @@ Some tests need more than the source code, so they only run when asked for:
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
 - The on-screen keyboard has no accented letters. A real keyboard can type them.
 - Skipping intros depends on the markers of the Jellyfin server. The app does not look for intros itself.
-- **Check for updates** needs the internet and asks GitHub only when you choose it. The app never looks by itself.
+- The app asks GitHub for a new version at the start and every 10 minutes. The request says nothing about you or your PC. It cannot be turned off.
 - On PCs with Modern Standby, **Sleep** turns the screens off, and Windows does the rest.
 - The installer is not signed, so Windows warns about an unknown publisher.
 - Plex support from Catfyn is still in the engine, but it is turned off and has no place in the app.

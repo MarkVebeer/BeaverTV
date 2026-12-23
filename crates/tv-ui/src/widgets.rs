@@ -905,6 +905,14 @@ fn code_layout(code: &str, max_w: f32) -> (f32, f32, f32, f32) {
     (40.0 * k, 44.0 * k, 18.0 * k, 36.0 * k)
 }
 
+/// A small light that says "something new here". Its colour is never the
+/// accent, so it stands out beside any selection.
+pub fn notice_dot(c: &Canvas, x: f32, y: f32) {
+    const AMBER: theme::Rgb = (251, 191, 36);
+    c.glow(x, y, 15.0, AMBER, 120);
+    c.circle(x, y, 4.5, theme::rgb(AMBER));
+}
+
 /// Page title.
 pub fn title(c: &Canvas, x: f32, y: f32, text: &str, size: f32) {
     c.text(
