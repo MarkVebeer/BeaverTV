@@ -191,5 +191,12 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    if let Err(e) = &result {
+        tv_platform::log!("the window did not open: {e}");
+        tv_platform::windows::show_error(
+            TITLE,
+            "The window could not be opened. A newer graphics driver may help.",
+        );
+    }
     result
 }

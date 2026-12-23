@@ -8,9 +8,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_ICONERROR,
+    MB_SETFOREGROUND, MessageBoxW, PostMessageW, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
 };
 
 /// Left of every screen.
@@ -138,4 +138,20 @@ pub fn screen_size(window: isize) -> Option<(u32, u32)> {
     let area = info.rcMonitor;
     let size = |from: i32, to: i32| u32::try_from(to - from).ok();
     (ok != 0).then_some((size(area.left, area.right)?, size(area.top, area.bottom)?))
+}
+
+/// Say why the app cannot start, when it has no window of its own to say it
+/// in. Returns after the user closes the message.
+pub fn show_error(title: &str, text: &str) {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: both texts end with a zero and live until it returns.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
 }

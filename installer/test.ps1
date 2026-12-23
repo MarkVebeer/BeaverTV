@@ -32,19 +32,17 @@ foreach ($exe in 'tv-kliens.exe', 'mpv\mpv.exe') {
     foreach ($dll in $runtime) { Check "$exe has $dll" (Test-Path "$folder\$dll") }
 }
 
-$env:TV_KLIENS_RENDERER = 'glow'
+# Windows draws by itself where there is no graphics card.
 $running = Start-Process "$app\tv-kliens.exe" -PassThru
-Start-Sleep 8
+Start-Sleep 15
 $log = Get-Content "$env:LOCALAPPDATA\tv-kliens\logs\tv-kliens.log" -ErrorAction SilentlyContinue
 $log
-if ($running.HasExited) {
-    # GitHub's computers have no graphics card, so only the log counts there.
-    "The app closed with $($running.ExitCode)"
-} else {
-    Stop-Process $running
-    Start-Sleep 2
-}
-Check 'the app starts and writes its log' ($log)
+Check 'the app writes its log' ($log)
+Check 'the window opens' (-not $running.HasExited -and -not ($log -match 'wgpu failed|did not open|panicked'))
+Check 'both players wait' (@(Get-Process mpv -ErrorAction SilentlyContinue).Count -eq 2)
+Stop-Process $running
+Start-Sleep 2
+Check 'the players end with the app' (-not (Get-Process mpv -ErrorAction SilentlyContinue))
 
 Start-Process "$app\uninstall.exe" /S -Wait
 for ($i = 0; $i -lt 20 -and (Test-Path $app); $i++) { Start-Sleep 1 }
