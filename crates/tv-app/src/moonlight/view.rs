@@ -50,7 +50,8 @@ fn center(c: &Canvas, y: f32, text: &str, size: f32, color: Color32, weight: Wei
 
 /// The PCs and their games.
 fn tiles(c: &Canvas, s: &State, images: &Images, now: f64) {
-    widgets::title(c, MARGIN, 36.0, "Moonlight", 34.0);
+    icons::draw(c, "moonlight", MARGIN + 18.0, 56.0, 36.0, theme::text());
+    widgets::title(c, MARGIN + 50.0, 36.0, "Moonlight", 34.0);
     if !s.installed {
         c.text(
             MARGIN,
@@ -286,7 +287,7 @@ fn address(c: &Canvas, osk: &Osk, busy: bool, error: Option<&str>, now: f64) {
 /// The code to enter on the other PC, like the sign-in of Jellyfin.
 fn pair(c: &Canvas, p: &Pairing, now: f64) {
     c.glass(c.r(250.0, 90.0, 780.0, 540.0), 32.0);
-    icons::draw(c, "game", 640.0, 146.0, 46.0, theme::accent());
+    icons::draw(c, "moonlight", 640.0, 146.0, 56.0, theme::text());
     let title = format!("Pair with {}", p.name);
     center(c, 204.0, &title, 28.0, theme::text(), Weight::Semibold);
     if let Some(error) = &p.error {
@@ -370,7 +371,7 @@ pub fn running(c: &Canvas, title: &str, showing: bool, now: f64) {
     let k = motion::ease_out(c.appear("moon-running", 0.35));
     let c = &c.opacity(k);
     c.glow(640.0, 300.0, 620.0, theme::accent_rgb(), 44);
-    icons::draw(c, "game", 640.0, 270.0, 84.0, theme::accent());
+    icons::draw(c, "moonlight", 640.0, 270.0, 96.0, theme::text());
     c.text(
         640.0,
         366.0,

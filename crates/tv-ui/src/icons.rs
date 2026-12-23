@@ -12,8 +12,12 @@
 //! sun, cloud, rain, snow, storm, fog, clock, timer, info, chip, hdr,
 //! sync, image, key, terminal, pin, restart.
 //! Anything else is drawn as a monogram.
+//!
+//! youtube, jellyfin and moonlight are the real logos (`logos`). They keep
+//! their own colours and take only the opacity of `color`.
 
 use crate::canvas::Canvas;
+use crate::logos;
 use crate::theme::Weight;
 use egui::{Align2, Color32};
 use std::f32::consts::PI;
@@ -41,11 +45,17 @@ pub fn refresh(c: &Canvas, cx: f32, cy: f32, size: f32, turn: f32, color: Color3
     c.polygon(&[at(-0.05, -1.0), at(0.35, -0.7), at(-0.05, -0.4)], color);
 }
 
+/// Is this icon a service's real logo?
+pub fn is_logo(name: &str) -> bool {
+    matches!(name, "youtube" | "jellyfin" | "moonlight")
+}
+
 pub fn draw(c: &Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color32) {
     let u = size / 2.0; // half extent
     let w = (size * 0.09).max(1.5); // stroke width
     let at = |x: f32, y: f32| (cx + x * u, cy + y * u);
     match name {
+        _ if is_logo(name) => logos::draw(c, name, cx, cy, size, color),
         "wifi" => {
             for r in [0.35_f32, 0.65, 0.95] {
                 c.polyline(

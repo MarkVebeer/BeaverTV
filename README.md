@@ -264,4 +264,6 @@ The code taken from CatTube, Catfyn and CatOS TV is also under the MIT license, 
 
 The installer brings the unchanged [mpv](https://mpv.io) as a separate program. It is under the GPL, and its source is next to every release. See [the tv-player README](crates/tv-player/README.md#bundling-mpv). The license texts of everything in the installer are in its `licenses` folder.
 
+The YouTube, Jellyfin and Moonlight [logos](crates/tv-ui/assets/logos/README.md) belong to their owners and only show which service a tile opens.
+
 This project is not affiliated with YouTube, Google, Jellyfin, Moonlight or Plex.

@@ -219,7 +219,11 @@ pub fn filter_chip_width(c: &Canvas, label: &str) -> f32 {
 
 /// Round icon badge (settings rows, quick settings, store cards).
 pub fn icon_badge(c: &Canvas, cx: f32, cy: f32, r: f32, icon: &str, active: bool, t: f32) {
-    if active {
+    if icons::is_logo(icon) {
+        // A logo keeps its colours, so its disc is dark on every row.
+        c.circle(cx, cy, r, theme::rgb(theme::BG_TOP));
+        icons::draw(c, icon, cx, cy, r * 1.2, theme::text());
+    } else if active {
         c.circle(cx, cy, r, theme::accent());
         icons::draw(c, icon, cx, cy, r * 0.95, theme::on_accent());
     } else {

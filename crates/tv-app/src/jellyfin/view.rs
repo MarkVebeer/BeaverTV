@@ -196,7 +196,7 @@ fn header(
 ) {
     let k = 1.0 - (1.0 - c.appear("fin-header", 0.4)).powi(3);
     let y = 26.0 - 14.0 * (1.0 - k);
-    icons::draw(c, "media", 76.0, y + 26.0, 28.0, theme::accent());
+    icons::draw(c, "jellyfin", 76.0, y + 26.0, 32.0, theme::text());
     c.text(
         100.0,
         y + 26.0,
@@ -591,7 +591,7 @@ fn is_wide(r: &fin::Row) -> bool {
 fn draw_connect(c: &C, f: &Fin, servers: &Scan<jf::Server>, index: usize, now: f64) {
     let panel = c.r(300.0, 90.0, 680.0, 540.0);
     c.glass(panel, 32.0);
-    icons::draw(c, "media", 640.0, 146.0, 46.0, theme::accent());
+    icons::draw(c, "jellyfin", 640.0, 140.0, 56.0, theme::text());
     c.text(
         640.0,
         192.0,
@@ -646,7 +646,7 @@ fn draw_quick_connect(c: &C, server: &jf::Server, code: &Scan<String>, index: us
         c.text(640.0, y, Align2::CENTER_CENTER, text, size, color, weight);
     };
     c.glass(c.r(250.0, 90.0, 780.0, 540.0), 32.0);
-    icons::draw(c, "media", 640.0, 146.0, 46.0, theme::accent());
+    icons::draw(c, "jellyfin", 640.0, 146.0, 56.0, theme::text());
     let title = c.fit(
         &format!("Sign in to {}", server.name),
         700.0,
@@ -1058,14 +1058,7 @@ fn draw_details(c: &C, pics: &FinPics, server: &str, item: &Item, index: usize) 
 /// The small brand mark, top left, on screens without the tab bar.
 fn brand(c: &C, k: f32) {
     let a = (255.0 * k) as u8;
-    icons::draw(
-        c,
-        "media",
-        76.0,
-        52.0,
-        24.0,
-        theme::rgba(theme::accent_rgb(), a),
-    );
+    icons::draw(c, "jellyfin", 76.0, 52.0, 28.0, theme::rgba(theme::INK, a));
     c.text(
         98.0,
         52.0,
@@ -1125,7 +1118,7 @@ fn draw_settings(
                 subtitle: &sub,
                 value,
                 kind: Some(RowKind::Action),
-                icon: Some(if a.incognito { "lock" } else { "media" }),
+                icon: Some(if a.incognito { "lock" } else { "jellyfin" }),
                 disabled: false,
             },
         );

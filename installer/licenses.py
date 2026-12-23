@@ -21,6 +21,7 @@ OWN = {
     "CatTube.txt": "crates/cattube-core/LICENSE",
     "Catfyn.txt": "crates/catfyn-core/LICENSE",
     "CatOS TV.txt": "crates/tv-ui/LICENSE-CatOSTV.txt",
+    "Logos.txt": "crates/tv-ui/assets/logos/README.md",
     "Inter font.txt": "crates/tv-ui/assets/fonts/LICENSE-Inter.txt",
 }
 TARGET = "x86_64-pc-windows-msvc"

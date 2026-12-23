@@ -9,6 +9,7 @@ pub mod canvas;
 pub mod icons;
 pub mod images;
 pub mod jobs;
+mod logos;
 pub mod motion;
 pub mod theme;
 pub mod widgets;

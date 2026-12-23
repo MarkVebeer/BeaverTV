@@ -80,15 +80,14 @@ fn hero(c: &Canvas, app: &App) {
     );
     let card = c.r(946.0, 118.0, 220.0, 220.0);
     c.shadow(card, 52.0, 18.0, 60.0, theme::rgba(app.tint, 80));
-    c.fill(card, 52.0, theme::rgba(theme::BG_TOP, 150));
-    c.fill(card, 52.0, theme::rgba(app.tint, 52));
+    c.fill(card, 52.0, theme::rgba(theme::BG_TOP, 230));
+    c.fill(card, 52.0, theme::rgba(app.tint, 26));
     c.frost_edge(card, 52.0, 1.6);
-    icon(c, app, 1056.0, 228.0, 104.0 * (0.92 + 0.08 * k));
+    icon(c, app, 1056.0, 228.0, 124.0 * (0.92 + 0.08 * k));
 }
 
 fn icon(c: &Canvas, app: &App, x: f32, y: f32, size: f32) {
-    let ink = theme::rgb(widgets::lighten(app.tint, 0.25));
-    icons::draw(c, app.icon, x, y, size, ink);
+    icons::draw(c, app.icon, x, y, size, theme::text());
 }
 
 fn tiles(c: &Canvas, shell: &Shell) {
@@ -113,16 +112,16 @@ fn tiles(c: &Canvas, shell: &Shell) {
         let rect = widgets::lifted_by(c, c.r(x, y, w, TILE_H), t, GROW);
         widgets::home_glow(c, rect, RADIUS, t.min(1.0), app.tint);
         widgets::focus_lift(c, rect, RADIUS, t.min(1.0));
-        c.fill(rect, RADIUS, theme::rgba(theme::BG_TOP, 175));
+        c.fill(rect, RADIUS, theme::rgba(theme::BG_TOP, 235));
         c.fill(
             rect,
             RADIUS,
-            theme::rgba(app.tint, (34.0 + 40.0 * t.clamp(0.0, 1.0)) as u8),
+            theme::rgba(app.tint, (22.0 + 10.0 * t.clamp(0.0, 1.0)) as u8),
         );
         c.frost_edge(rect, RADIUS, 1.0);
         widgets::focus_sheen(c, rect, RADIUS, t.min(1.0));
         let (cx, cy) = c.to_design(rect.center());
-        icon(c, app, cx, cy, TILE_H * 0.42);
+        icon(c, app, cx, cy, TILE_H * 0.5);
         c.text(
             cx,
             TILE_Y + TILE_H + 14.0 + 4.0 * t,

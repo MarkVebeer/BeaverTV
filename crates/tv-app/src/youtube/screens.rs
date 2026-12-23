@@ -241,15 +241,15 @@ fn backdrop(c: &C, v: &View, tile: Option<&Tile>) {
 
 // ---------------------------------------------------------------- header
 
-/// The CatTube mark: a red tile with a play triangle and cat ears.
+/// YouTube's logo with its left edge at `x`.
 fn mark(c: &C, x: f32, cy: f32, size: f32, alpha: u8) {
     icons::draw(
         c,
-        "play",
+        "youtube",
         x + size / 2.0,
         cy,
         size,
-        theme::rgba(theme::accent_rgb(), alpha),
+        theme::rgba(theme::INK, alpha),
     );
 }
 
@@ -258,7 +258,7 @@ fn mark(c: &C, x: f32, cy: f32, size: f32, alpha: u8) {
 fn header(c: &C, v: &View, focus: Option<usize>) {
     let k = ease(c, "tube-header", 0.4);
     let y = 26.0 - 14.0 * (1.0 - k);
-    mark(c, 52.0, y + 26.0, 30.0, 255);
+    mark(c, 48.0, y + 26.0, 34.0, 255);
     c.text(
         92.0,
         y + 26.0,
@@ -792,7 +792,7 @@ fn draw_page(c: &C, v: &View, page: &Scan<Page>, row: usize, cols: &[usize]) {
     let layer = content(c, "channel-content", page_key, motion::PAGE);
     let c = &layer;
     let k = ease(c, "tube-page-in", 0.35);
-    mark(c, 52.0, 52.0, 26.0, (255.0 * k) as u8);
+    mark(c, 50.0, 52.0, 32.0, (255.0 * k) as u8);
     match page {
         Scan::Done(p) if !p.is_empty() => {
             let p = &p[0];
@@ -1100,7 +1100,7 @@ fn draw_sign_in(c: &C, v: &View, code: &Scan<(String, String)>) {
     let panel = c.r(250.0, 90.0, 780.0, 540.0);
     c.glass(panel, 32.0);
     let k = ease(c, "tube-sign-in", 0.4);
-    mark(c, 610.0, 148.0, 44.0, 255);
+    mark(c, 608.0, 148.0, 64.0, 255);
     c.text(
         640.0,
         204.0,
@@ -1236,7 +1236,7 @@ fn draw_tv_code(c: &C, v: &View, code: &Scan<String>) {
 fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
     backdrop(c, v, None);
     let k = ease(c, "tube-settings-in", 0.35);
-    mark(c, 52.0, 52.0, 26.0, (255.0 * k) as u8);
+    mark(c, 50.0, 52.0, 32.0, (255.0 * k) as u8);
     c.text(
         92.0,
         52.0,
@@ -1337,7 +1337,7 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
                         String::new()
                     },
                     RowKind::Action,
-                    "play",
+                    "youtube",
                 )
             }
             SettingRow::AddAccount => (
