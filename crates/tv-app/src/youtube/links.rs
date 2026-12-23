@@ -7,7 +7,7 @@
 
 use super::tools;
 use cattube_core::player;
-use cattube_core::process::{Cmd, Runner, SystemRunner};
+use cattube_core::process::{Cmd, Output, Runner, SystemRunner};
 use cattube_core::youtube as yt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// YouTube's addresses work for about six hours.
 const KEEP: Duration = Duration::from_secs(2 * 3600);
+/// In yt-dlp's answer for a live stream.
+const LIVE: &str = "\"is_live\": true";
 /// How long yt-dlp may take.
 const TIMEOUT: Duration = Duration::from_secs(40);
 /// How long the selection rests on a video before its link is fetched.
@@ -60,7 +62,7 @@ impl Link {
 
     fn save(&self, json: &str) {
         // A live stream's address changes all the time.
-        if !json.trim_start().starts_with('{') || json.contains("\"is_live\": true") {
+        if !json.trim_start().starts_with('{') || json.contains(LIVE) {
             return;
         }
         let part = self
@@ -98,10 +100,7 @@ impl Link {
             }
         }
         args.extend(["--".into(), yt::watch_url(&self.id)]);
-        let cmd = Cmd::new(player::yt_dlp_path(data).display().to_string())
-            .args(args)
-            .timeout(TIMEOUT);
-        if let Ok(o) = SystemRunner.run(&cmd)
+        if let Ok(o) = yt_dlp(data, &args)
             && o.success()
         {
             self.save(&o.stdout);
@@ -116,6 +115,43 @@ impl Link {
         }
         self.read()
     }
+}
+
+/// Ask yt-dlp, the quick way first: as one YouTube app whose addresses need no
+/// script to work out and work at once. That saves about two seconds, and up
+/// to five more of waiting. When it does not get everything, ask as usual.
+fn yt_dlp(data: &Path, args: &[String]) -> cattube_core::Result<Output> {
+    let run = |args: Vec<String>| {
+        SystemRunner.run(
+            &Cmd::new(player::yt_dlp_path(data).display().to_string())
+                .args(args)
+                .timeout(TIMEOUT),
+        )
+    };
+    if let Some(quick) = quick(args)
+        && let Ok(o) = run(quick)
+        && o.success()
+        && whole(&o.stdout)
+    {
+        return Ok(o);
+    }
+    run(args.to_vec())
+}
+
+/// The same question to the quick app. `None` when it is not about a video.
+fn quick(args: &[String]) -> Option<Vec<String>> {
+    let end = args.iter().rposition(|a| a == "--")?;
+    let mut quick = args.to_vec();
+    quick.splice(
+        end..end,
+        ["--extractor-args", "youtube:player_client=visionos"].map(String::from),
+    );
+    Some(quick)
+}
+
+/// Picture and sound as direct files, or a live stream, which has none.
+fn whole(json: &str) -> bool {
+    json.contains("\"protocol\": \"https+https\"") || json.contains(LIVE)
 }
 
 /// yt-dlp's options, for mpv's `ytdl-raw-options` and for fetching ahead.
@@ -246,10 +282,7 @@ pub fn answer() -> Option<i32> {
     if let Some(json) = link.as_ref().and_then(Link::wait) {
         return Some(i32::from(say(&json).is_err()));
     }
-    let cmd = Cmd::new(player::yt_dlp_path(&data).display().to_string())
-        .args(args)
-        .timeout(TIMEOUT);
-    match SystemRunner.run(&cmd) {
+    match yt_dlp(&data, &args) {
         Ok(o) => {
             if o.success()
                 && let Some(link) = &link
@@ -322,6 +355,17 @@ mod tests {
         let asked = args(&["-J", "--format", "bv+ba", "--", &url]);
         assert_eq!(asked_for(&asked), Some((ID, "bv+ba")));
         assert_eq!(asked_for(&args(&["--version"])), None);
+    }
+
+    #[test]
+    fn the_quick_answer_must_be_whole() {
+        let args = ["-J", "--", "url"].map(String::from);
+        let quick = quick(&args).unwrap();
+        assert_eq!(quick[1], "--extractor-args");
+        assert_eq!(quick[3..], ["--", "url"]);
+        assert!(whole(r#"{"protocol": "https+https"}"#));
+        assert!(whole(r#"{"protocol": "m3u8_native", "is_live": true}"#));
+        assert!(!whole(r#"{"protocol": "m3u8_native+https"}"#));
     }
 
     #[test]
