@@ -25,7 +25,10 @@ use shell::{App, Shell};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use tv_input::{InputEvent, InputMapper, RawKey, Source};
-use tv_platform::remote_keys::{self, RemoteKey};
+use tv_platform::{
+    pointer,
+    remote_keys::{self, RemoteKey},
+};
 use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
 use youtube::YouTube;
@@ -80,6 +83,7 @@ impl Window {
             && let RawWindowHandle::Win32(window) = handle.as_raw()
         {
             own = window.hwnd.get();
+            pointer::hide(own);
             playback::set_window(own);
             let ctx = cc.egui_ctx.clone();
             remote_keys::watch(own, move |key| {
@@ -150,7 +154,8 @@ impl eframe::App for Window {
         let now = ctx.input(|i| i.time);
         self.shell.update(&ctx);
         self.input(&ctx, now);
-        // An air mouse moves the pointer all the time. It stays hidden.
+        // `pointer::hide` does the work. Without this, the window library
+        // would still set an arrow when the pointer comes in.
         ctx.set_cursor_icon(egui::CursorIcon::None);
         self.draw(ui, now);
     }

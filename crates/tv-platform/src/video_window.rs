@@ -13,7 +13,8 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GW_CHILD, GetClientRect, GetWindow, KillTimer, PostMessageW,
     RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos,
-    ShowWindow, WM_APP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    ShowWindow, WM_APP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS,
 };
 use windows_sys::w;
 
@@ -134,6 +135,8 @@ unsafe extern "system" fn messages(
                 let filled = !GetWindow(window, GW_CHILD).is_null();
                 ShowWindow(window, if filled { SW_SHOWNA } else { SW_HIDE });
             }
+            // mpv's window asks here until mpv hides the pointer itself.
+            WM_SETCURSOR => return crate::pointer::none(),
             _ => return DefWindowProcW(window, message, wparam, lparam),
         }
     }
