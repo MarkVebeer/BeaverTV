@@ -177,4 +177,45 @@ mod tests {
             assert!(screen.rates().contains(&rate), "{rate}");
         }
     }
+
+    /// Changes the screen twice. The second time in a program that ends
+    /// without cleaning up, as after a crash.
+    #[test]
+    #[ignore = "changes the refresh rate of the screen for a moment"]
+    fn the_rate_changes_and_always_comes_back() {
+        const CRASH: &str = "BEAVERTV_TEST_CRASH";
+        let wait = || std::thread::sleep(std::time::Duration::from_secs(3));
+        let screen = Screen::of(0).expect("no screen");
+        let usual = screen.rate().expect("no rate");
+        let rates = screen.rates();
+        println!("{usual} Hz of {rates:?}");
+        let Some(other) = rates.into_iter().rev().find(|r| *r != usual) else {
+            println!("the screen has no other rate");
+            return;
+        };
+        if std::env::var_os(CRASH).is_some() {
+            let done = screen.set_rate(other) && screen.rate() == Some(other);
+            wait();
+            std::process::exit(if done { 7 } else { 1 });
+        }
+        let changed = screen.set_rate(other);
+        let during = screen.rate();
+        wait();
+        assert!(screen.restore());
+        assert!(changed);
+        assert_eq!(during, Some(other));
+        assert_eq!(screen.rate(), Some(usual));
+        wait();
+
+        let crash = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "the_rate_changes_and_always_comes_back"])
+            .env(CRASH, "1")
+            .status()
+            .unwrap();
+        wait();
+        let after = screen.rate();
+        screen.restore();
+        assert_eq!(crash.code(), Some(7));
+        assert_eq!(after, Some(usual));
+    }
 }

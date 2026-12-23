@@ -252,6 +252,7 @@ Some tests need more than the source code, so they only run when asked for:
 | `cargo test -p tv-app stress -- --ignored` | mpv. Quality changes, broken streams and a crash, with a stand-in for YouTube |
 | `cargo test -p tv-app live -- --ignored` | Internet and mpv. Uses the real YouTube without signing in, and opens a small video window |
 | `cargo test -p tv-app with_account -- --ignored --nocapture` | A YouTube account signed in to the app. Puts one video into its watch history |
+| `cargo test -p tv-platform rate -- --ignored` | A screen with more than one refresh rate. It is black for a moment |
 | `cargo test -p tv-app stream_test::home -- --ignored` | A desktop. Opens windows and presses the Home button, with a stand-in for Moonlight |
 
 ## Project status
