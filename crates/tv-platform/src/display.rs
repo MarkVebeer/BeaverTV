@@ -5,17 +5,32 @@
 use std::ptr::null;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{
-    CDS_FULLSCREEN, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL,
-    DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    CDS_FULLSCREEN, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+    DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DM_BITSPERPEL, DM_DISPLAYFREQUENCY,
+    DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
 };
+
+use windows_sys::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 
 /// `DM_INTERLACED`: half of the lines at a time.
 const INTERLACED: u32 = 2;
 
-/// A screen, by the name that Windows has for it.
+/// `\\\\.\\DISPLAY1` and the like, with a zero at the end.
+type Name = [u16; 32];
+
+/// A screen.
+///
+/// On a PC with two screens, Windows may swap their names when one of them
+/// changes its rate. So the screen is known by its monitor, and its name is
+/// looked up every time.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Screen([u16; 32]);
+pub struct Screen {
+    /// The path of the monitor. `None`: Windows has none for it.
+    monitor: Option<[u16; 128]>,
+    /// The name when it was found.
+    name: Name,
+}
 
 impl Screen {
     /// The screen that a window (its `HWND`) is on.
@@ -27,16 +42,33 @@ impl Screen {
             let monitor = MonitorFromWindow(window as HWND, MONITOR_DEFAULTTOPRIMARY);
             GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>())
         };
-        (ok != 0).then_some(Self(info.szDevice))
+        let name = info.szDevice;
+        (ok != 0).then(|| Self {
+            monitor: monitors(&name).next(),
+            name,
+        })
+    }
+
+    /// The name now. `None`: the screen is not there, for example turned off.
+    fn name(&self) -> Option<Name> {
+        let Some(monitor) = self.monitor else {
+            return Some(self.name);
+        };
+        (0..)
+            .map_while(|number| device(null(), number, 0))
+            .filter(|d| d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0)
+            .map(|d| d.DeviceName)
+            .find(|name| monitors(name).any(|m| m == monitor))
     }
 
     fn mode(&self, number: u32) -> Option<DEVMODEW> {
+        let name = self.name()?;
         let mut mode = DEVMODEW {
             dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
         // SAFETY: the name ends with a zero, and `mode` says how big it is.
-        let ok = unsafe { EnumDisplaySettingsW(self.0.as_ptr(), number, &mut mode) };
+        let ok = unsafe { EnumDisplaySettingsW(name.as_ptr(), number, &mut mode) };
         (ok != 0).then_some(mode)
     }
 
@@ -81,16 +113,39 @@ impl Screen {
     }
 
     fn change(&self, mode: *const DEVMODEW, flags: u32) -> bool {
+        let Some(name) = self.name() else {
+            crate::log!("the screen is not there, so its rate stays");
+            return false;
+        };
         // SAFETY: the name ends with a zero, `mode` is null or a whole mode,
         // and the other two are not used.
         let answer = unsafe {
-            ChangeDisplaySettingsExW(self.0.as_ptr(), mode, std::ptr::null_mut(), flags, null())
+            ChangeDisplaySettingsExW(name.as_ptr(), mode, std::ptr::null_mut(), flags, null())
         };
         if answer != DISP_CHANGE_SUCCESSFUL {
             crate::log!("the screen did not change its rate ({answer})");
         }
         answer == DISP_CHANGE_SUCCESSFUL
     }
+}
+
+/// The monitors that show the screen with this name.
+fn monitors(name: &Name) -> impl Iterator<Item = [u16; 128]> {
+    (0..)
+        .map_while(|number| device(name.as_ptr(), number, EDD_GET_DEVICE_INTERFACE_NAME))
+        .map(|d| d.DeviceID)
+        .filter(|path| path[0] != 0)
+}
+
+/// `of`: null for the screens, or the name of a screen for its monitors.
+fn device(of: *const u16, number: u32, flags: u32) -> Option<DISPLAY_DEVICEW> {
+    let mut device = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `of` is null or ends with a zero, and `device` says how big it is.
+    let ok = unsafe { EnumDisplayDevicesW(of, number, &mut device, flags) };
+    (ok != 0).then_some(device)
 }
 
 /// The real number behind a rate of Windows, as mpv reads it.
@@ -186,6 +241,12 @@ mod tests {
         const CRASH: &str = "BEAVERTV_TEST_CRASH";
         let wait = || std::thread::sleep(std::time::Duration::from_secs(3));
         let screen = Screen::of(0).expect("no screen");
+        let show = |when| {
+            let name = screen.name().map(|n| String::from_utf16_lossy(&n));
+            let name = name.as_deref().map(|n| n.trim_end_matches('\0'));
+            println!("{when}: {name:?} at {:?} Hz", screen.rate());
+        };
+        show("before");
         let usual = screen.rate().expect("no rate");
         let rates = screen.rates();
         println!("{usual} Hz of {rates:?}");
@@ -194,18 +255,21 @@ mod tests {
             return;
         };
         if std::env::var_os(CRASH).is_some() {
-            let done = screen.set_rate(other) && screen.rate() == Some(other);
+            let done = screen.set_rate(other);
             wait();
+            let done = done && screen.rate() == Some(other);
             std::process::exit(if done { 7 } else { 1 });
         }
         let changed = screen.set_rate(other);
-        let during = screen.rate();
         wait();
-        assert!(screen.restore());
-        assert!(changed);
+        show("changed");
+        let during = screen.rate();
+        let restored = screen.restore();
+        wait();
+        show("restored");
+        assert!(changed && restored);
         assert_eq!(during, Some(other));
         assert_eq!(screen.rate(), Some(usual));
-        wait();
 
         let crash = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "the_rate_changes_and_always_comes_back"])
@@ -213,6 +277,7 @@ mod tests {
             .status()
             .unwrap();
         wait();
+        show("after a crash");
         let after = screen.rate();
         screen.restore();
         assert_eq!(crash.code(), Some(7));
