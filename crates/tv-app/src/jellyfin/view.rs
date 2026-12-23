@@ -8,7 +8,7 @@
 
 use super::settings::Settings;
 use crate::skip::Mode;
-use catfyn_core::fin::{self, Fin, Screen, SignInStep};
+use catfyn_core::fin::{self, Fin, LibraryPage, Screen, SignInStep, Tab};
 use catfyn_core::jellyfin::{self as jf, Accounts, Item, Kind};
 use catfyn_core::scan::Scan;
 use eframe::egui::{Align2, Color32, TextureId};
@@ -185,15 +185,11 @@ fn card_state(c: &C, it: &Item, x: f32, y: f32, w: f32, h: f32) {
 
 /// Brand, the pill tab bar (Home · each library; the accent pill slides
 /// with focus) and the account button (Abyss-style).
-/// `focus`: Some(index) while the header has focus: 0..n = libraries,
-/// n = account. `selected`: the library screen you are on (None = Home).
-fn header(
-    c: &C,
-    accounts: &Accounts,
-    libs: &[Item],
-    selected: Option<usize>,
-    focus: Option<usize>,
-) {
+fn header(c: &C, f: &Fin, accounts: &Accounts) {
+    let libs = f.header_libraries();
+    let tabs = f.tabs(accounts);
+    let place = |tab: &Tab| tabs.iter().position(|t| t == tab);
+    let focus = f.header.then(|| place(&f.header_tab)).flatten();
     let k = 1.0 - (1.0 - c.appear("fin-header", 0.4)).powi(3);
     let y = 26.0 - 14.0 * (1.0 - k);
     icons::draw(c, "jellyfin", 76.0, y + 26.0, 32.0, theme::text());
@@ -235,17 +231,16 @@ fn header(
         y,
         52.0,
         &labels,
-        Some(selected.map_or(0, |i| i + 1)),
-        focus.filter(|i| *i < libs.len()).map(|i| i + 1),
-        focus == Some(libs.len()),
+        place(&f.tab),
+        focus.filter(|i| *i < labels.len()),
+        focus.is_some_and(|i| i >= labels.len()),
     );
     // Account button, top right.
     let Some(a) = acct else { return };
-    let acct_index = libs.len();
     let w = acct_w;
     // The button opens the settings: a gear says so.
     let rect = c.r(1216.0 - w, y + 2.0, w, 48.0);
-    let t = focus_t(c, "fin-acct", focus == Some(acct_index));
+    let t = focus_t(c, "fin-acct", f.header && f.header_tab == Tab::Account);
     c.glass(rect, 24.0);
     widgets::focus_pill(c, rect, 24.0, t);
     let x = 1216.0 - w;
@@ -384,7 +379,10 @@ fn hero_text_with(c: &C, it: &Item, x: f32, y: f32, w: f32, now_k: f32, action_c
 pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &FinPics, now: f64) {
     let server = accounts.active().map(|a| a.server.as_str()).unwrap_or("");
     match f.screen() {
-        Some(Screen::Browse) | None => draw_browse(c, f, accounts, pics, server, now),
+        Some(Screen::Browse) | None => match f.library() {
+            Some(page) => draw_library(c, f, page, accounts, pics, server, now),
+            None => draw_browse(c, f, accounts, pics, server, now),
+        },
         Some(Screen::Connect { servers, index, .. }) => draw_connect(c, f, servers, *index, now),
         Some(Screen::Address { osk, .. }) => draw_entry(
             c,
@@ -415,10 +413,6 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             };
             draw_entry(c, f, &title, ph, osk, *busy, now)
         }
-        Some(Screen::Library { lib, items, index }) => {
-            let libs = f.header_libraries();
-            draw_library(c, pics, server, accounts, &libs, lib, items, *index, now)
-        }
         Some(Screen::Series {
             series,
             seasons,
@@ -445,8 +439,9 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
     }
 }
 
-/// A load that failed: what went wrong, and how to try again.
-fn failed(c: &C, e: &str) {
+/// A tab that failed to load: what went wrong, and how to try again. `ok`:
+/// the focus is where OK does that.
+fn failed(c: &C, e: &str, ok: bool) {
     icons::draw(c, "refresh", 640.0, 320.0, 30.0, theme::text3());
     c.text(
         640.0,
@@ -457,6 +452,9 @@ fn failed(c: &C, e: &str) {
         theme::text2(),
         Weight::Medium,
     );
+    if !ok {
+        return;
+    }
     c.text(
         640.0,
         404.0,
@@ -472,15 +470,14 @@ fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
     let rows = f.rows();
     let focused = f.focused_item();
     backdrop(c, pics, server, focused.as_ref());
-    let libs = f.header_libraries();
-    header(c, accounts, &libs, None, f.header.then_some(f.header_index));
+    header(c, f, accounts);
     match &f.home {
         Scan::Busy | Scan::Idle => {
             widgets::spinner(c, 640.0, 380.0, 22.0, now);
             return;
         }
         Scan::Failed(e) => {
-            failed(c, e);
+            failed(c, e, f.header_tab == f.tab);
             return;
         }
         Scan::Done(_) => {}
@@ -756,41 +753,44 @@ fn draw_entry(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_library(
     c: &C,
+    f: &Fin,
+    page: &LibraryPage,
+    accounts: &Accounts,
     pics: &FinPics,
     server: &str,
-    accounts: &Accounts,
-    accounts_libs: &[Item],
-    lib: &Item,
-    items: &Scan<Item>,
-    index: usize,
     now: f64,
 ) {
+    let (items, index) = (&page.items, page.index);
     let all = items.items();
-    backdrop(c, pics, server, all.get(index));
-    // Same header as Browse, the pill on this library; nothing in it has
-    // focus here (Back returns to Browse).
-    let selected = accounts_libs.iter().position(|l| l.id == lib.id);
-    header(c, accounts, accounts_libs, selected, None);
+    let focused = all.get(index).filter(|_| !f.header);
+    backdrop(c, pics, server, focused);
+    header(c, f, accounts);
+    let libs = f.header_libraries();
+    let lib = libs
+        .iter()
+        .find(|l| matches!(&f.tab, Tab::Library(id) if *id == l.id));
     let (y0, k) = {
-        let k = 1.0 - (1.0 - c.appear(("fin-lib-in", &lib.id), 0.35)).powi(3);
+        let k = 1.0 - (1.0 - c.appear(("fin-lib-in", &f.tab), 0.35)).powi(3);
         (112.0, k)
     };
-    if let Some(it) = all.get(index) {
+    // The title of the selected poster, or of the library.
+    let title = focused.map(Item::title).or(lib.map(|l| l.name.as_str()));
+    if let Some(title) = title {
         let a = (255.0 * k) as u8;
         c.text(
             64.0,
             y0 - 10.0 * (1.0 - k),
             Align2::LEFT_TOP,
-            &c.fit(it.title(), 700.0, 30.0, Weight::Semibold),
+            &c.fit(title, 1152.0, 30.0, Weight::Semibold),
             30.0,
             theme::rgba(theme::INK, a),
             Weight::Semibold,
         );
         let mut px = 64.0;
-        for p in it.pills().into_iter().take(4) {
+        let pills = focused.map(Item::pills).unwrap_or_default();
+        for p in pills.into_iter().take(4) {
             let pw = c.text_width(&p, 13.0, Weight::Semibold) + 22.0;
             let rect = c.r(px, y0 + 44.0, pw, 26.0);
             c.fill(rect, 13.0, theme::rgba(theme::WHITE, (26.0 * k) as u8));
@@ -809,7 +809,7 @@ fn draw_library(
     match items {
         Scan::Busy | Scan::Idle => return widgets::spinner(c, 640.0, 380.0, 22.0, now),
         Scan::Failed(e) => {
-            failed(c, e);
+            failed(c, e, f.header_tab == f.tab);
             return;
         }
         Scan::Done(v) if v.is_empty() => {
@@ -829,11 +829,11 @@ fn draw_library(
     let (w, h, gx, gy) = (150.0, 225.0, 42.0, 60.0);
     let cols = fin::GRID_COLS;
     let row = index / cols;
-    let scroll = c.anim("fin-lib-scroll", row as f32 * (h + gy));
+    let scroll = c.anim(("fin-lib-scroll", &f.tab), row as f32 * (h + gy));
     let list = c.clipped(0.0, 180.0, 1280.0, 540.0);
     for (i, it) in all.iter().enumerate() {
         let x = 64.0 + (i % cols) as f32 * (w + gx);
-        let y = 206.0 + (i / cols) as f32 * (h + gy) - scroll;
+        let y = 212.0 + (i / cols) as f32 * (h + gy) - scroll;
         if y > 720.0 || y + h < 160.0 {
             continue;
         }
@@ -841,7 +841,11 @@ fn draw_library(
             - (1.0 - list.appear(("fin-lib-row-in", i / cols), 0.3 + 0.08 * (i / cols) as f32))
                 .powi(3);
         let y = y + 20.0 * (1.0 - rise);
-        let t = focus_t(&list, ("fin-lib", i), i == index);
+        let t = focus_t(
+            &list,
+            ("fin-lib", &f.tab, i),
+            focused.is_some() && i == index,
+        );
         card(
             &list,
             pics,
@@ -859,15 +863,10 @@ fn draw_library(
             Align2::CENTER_TOP,
             &list.fit(&it.name, w + 20.0, 14.5, Weight::Medium),
             14.5,
-            if i == index {
-                theme::text()
-            } else {
-                theme::text2()
-            },
+            widgets::mix(theme::text2(), theme::text(), t),
             Weight::Medium,
         );
         card_state(&list, it, x, y, w, h);
-        if y > 180.0 && y + h < 720.0 {}
     }
 }
 

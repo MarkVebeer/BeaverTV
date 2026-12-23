@@ -41,17 +41,18 @@ const TOAST: Duration = Duration::from_secs(3);
 /// How often to try again while the server cannot be reached.
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 
-/// Answers from background threads. `bool`: loaded again after watching, so
-/// the focus stays and an error changes nothing.
+/// Answers from background threads.
 enum Msg {
     Servers(Vec<Server>),
     Login(Result<Account, String>),
     Quick(QuickMsg),
-    /// With the account it belongs to: the user may have switched since.
-    Home(Account, Result<HomeData, String>, bool),
-    Library(String, Result<Vec<Item>, String>, bool),
+    /// What [`Jellyfin::load`] asked for: the account it belongs to (the user
+    /// may have switched since), what it is, and the number of the request.
+    Loaded(Account, String, u64, Box<Msg>),
+    Home(Result<HomeData, String>),
+    Library(String, Result<Vec<Item>, String>),
     Seasons(String, Result<Vec<Item>, String>),
-    Episodes(String, Result<Vec<Item>, String>, bool),
+    Episodes(String, Result<Vec<Item>, String>),
     Item(Option<Item>),
     Picture(String, Option<String>),
     /// The server knows where the last video stopped.
@@ -81,6 +82,9 @@ pub struct Jellyfin {
     /// Pictures the last frame wanted.
     wanted: RefCell<Vec<String>>,
     loading: HashSet<String>,
+    /// The last request for each thing. The answer to an older one is out of
+    /// date.
+    requests: HashMap<String, u64>,
     /// Set to true to end the running wait for a Quick Connect approval.
     quick_stop: Arc<AtomicBool>,
     toast: Option<(String, Instant)>,
@@ -106,11 +110,12 @@ impl Jellyfin {
             pictures: HashMap::new(),
             wanted: RefCell::new(Vec::new()),
             loading: HashSet::new(),
+            requests: HashMap::new(),
             quick_stop: Arc::default(),
             toast: None,
             asked: Instant::now(),
         };
-        section.carry_out(effects, false);
+        section.carry_out(effects);
         section
     }
 
@@ -131,16 +136,16 @@ impl Jellyfin {
     }
 
     /// Do what the screens ask for. True when they want to leave the section.
-    fn carry_out(&mut self, effects: Vec<FinEffect>, again: bool) -> bool {
+    fn carry_out(&mut self, effects: Vec<FinEffect>) -> bool {
         let mut leave = false;
         for effect in effects {
             leave |= effect == FinEffect::Close;
-            self.effect(effect, again);
+            self.effect(effect);
         }
         leave
     }
 
-    fn effect(&mut self, effect: FinEffect, again: bool) {
+    fn effect(&mut self, effect: FinEffect) {
         let device = self.accounts.device_id.clone();
         match effect {
             FinEffect::Discover => {
@@ -158,25 +163,26 @@ impl Jellyfin {
             FinEffect::QuickConnectStop => self.stop_quick_connect(),
             FinEffect::LoadHome => {
                 self.asked = Instant::now();
-                self.load(move |a| {
-                    let home = server::home(&device, &a);
-                    Msg::Home(a, home, again)
-                });
+                self.load("home".into(), move |a| Msg::Home(server::home(&device, a)));
             }
-            FinEffect::LoadLibrary(lib) => self.load(move |a| {
-                let list = server::library(&device, &a, &lib);
-                Msg::Library(lib, list, again)
+            FinEffect::LoadLibrary(lib) => self.load(format!("library {lib}"), move |a| {
+                let list = server::library(&device, a, &lib);
+                Msg::Library(lib, list)
             }),
-            FinEffect::LoadSeasons(series) => self.load(move |a| {
-                let list = server::seasons(&device, &a, &series);
+            FinEffect::LoadSeasons(series) => self.load(format!("seasons {series}"), move |a| {
+                let list = server::seasons(&device, a, &series);
                 Msg::Seasons(series, list)
             }),
-            FinEffect::LoadEpisodes { series, season } => self.load(move |a| {
-                let list = server::episodes(&device, &a, &series, &season);
-                Msg::Episodes(season, list, again)
-            }),
+            FinEffect::LoadEpisodes { series, season } => {
+                self.load(format!("episodes {season}"), move |a| {
+                    let list = server::episodes(&device, a, &series, &season);
+                    Msg::Episodes(season, list)
+                });
+            }
             FinEffect::LoadItem(id) => {
-                self.load(move |a| Msg::Item(server::item(&device, &a, &id)));
+                self.load(format!("item {id}"), move |a| {
+                    Msg::Item(server::item(&device, a, &id))
+                });
             }
             FinEffect::Play { item, from_start } => self.play(*item, from_start),
             FinEffect::SwitchAccount(i) => {
@@ -256,11 +262,24 @@ impl Jellyfin {
         self.quick_stop = Arc::default();
     }
 
-    /// Ask the active account's server for something.
-    fn load(&self, work: impl FnOnce(Account) -> Msg + Send + 'static) {
+    /// Ask the active account's server for `what`.
+    fn load(&mut self, what: String, work: impl FnOnce(&Account) -> Msg + Send + 'static) {
         if let Some(account) = self.accounts.active().cloned() {
-            self.jobs.spawn(move || work(account));
+            let number = self.requests.entry(what.clone()).or_default();
+            *number += 1;
+            let number = *number;
+            self.jobs.spawn(move || {
+                let msg = work(&account);
+                Msg::Loaded(account, what, number, Box::new(msg))
+            });
         }
+    }
+
+    /// The account is still the one in use.
+    fn in_use(&self, account: &Account) -> bool {
+        self.accounts
+            .active()
+            .is_some_and(|a| a.server == account.server && a.user_id == account.user_id)
     }
 
     fn play(&mut self, item: Item, from_start: bool) {
@@ -302,30 +321,22 @@ impl Jellyfin {
                     self.save_accounts();
                 });
                 let effects = self.fin.on_login(result);
-                self.carry_out(effects, false);
+                self.carry_out(effects);
             }
             Msg::Quick(QuickMsg::Code(result)) => self.fin.on_quick_code(result),
             Msg::Quick(QuickMsg::Off) => self.fin.on_quick_off(),
-            Msg::Home(account, result, again) => {
-                let current = self
-                    .accounts
-                    .active()
-                    .is_some_and(|a| a.server == account.server && a.user_id == account.user_id);
-                match (current, again, result) {
-                    (false, ..) | (true, true, Err(_)) => {}
-                    (true, true, Ok(data)) => self.fin.refresh_home(data),
-                    (true, false, result) => self.fin.on_home(result),
+            Msg::Loaded(account, what, number, msg) => {
+                if self.in_use(&account) && self.requests.get(&what) == Some(&number) {
+                    self.message(*msg);
                 }
             }
-            Msg::Library(id, result, false) => self.fin.on_library(&id, result),
-            Msg::Library(id, Ok(list), true) => self.fin.refresh_library(&id, list),
+            Msg::Home(result) => self.fin.on_home(result),
+            Msg::Library(id, result) => self.fin.on_library(&id, result),
             Msg::Seasons(id, result) => {
                 let effects = self.fin.on_seasons(&id, result);
-                self.carry_out(effects, false);
+                self.carry_out(effects);
             }
-            Msg::Episodes(season, result, false) => self.fin.on_episodes(&season, result),
-            Msg::Episodes(season, Ok(list), true) => self.fin.refresh_episodes(&season, list),
-            Msg::Library(_, Err(_), true) | Msg::Episodes(_, Err(_), true) => {}
+            Msg::Episodes(season, result) => self.fin.on_episodes(&season, result),
             Msg::Item(item) => {
                 if let Some(item) = item {
                     self.fin.refresh_item(item);
@@ -341,7 +352,7 @@ impl Jellyfin {
             }
             Msg::Watched => {
                 let effects = self.fin.after_watching();
-                self.carry_out(effects, true);
+                self.carry_out(effects);
             }
         }
     }
@@ -365,7 +376,9 @@ impl Jellyfin {
 
     /// Something on screen turns while it waits.
     fn waiting(&self) -> bool {
+        let library = self.fin.library().map(|page| &page.items);
         matches!(self.fin.home, Scan::Busy)
+            || matches!(library, Some(Scan::Busy))
             || matches!(
                 self.fin.screen(),
                 Some(
@@ -374,10 +387,6 @@ impl Jellyfin {
                         ..
                     } | Screen::QuickConnect { .. }
                         | Screen::SignIn { busy: true, .. }
-                        | Screen::Library {
-                            items: Scan::Busy,
-                            ..
-                        }
                         | Screen::Series {
                             seasons: Scan::Busy,
                             ..
@@ -396,15 +405,15 @@ impl Section for Jellyfin {
         // The server may have news, or was not awake when the app started.
         match (self.fin.screen(), &self.fin.home) {
             (Some(Screen::Connect { .. }), _) => {
-                self.carry_out(vec![FinEffect::Discover], false);
+                self.carry_out(vec![FinEffect::Discover]);
             }
             (_, Scan::Done(_)) => {
                 let effects = self.fin.after_watching();
-                self.carry_out(effects, true);
+                self.carry_out(effects);
             }
             (_, Scan::Failed(_)) => {
                 self.fin.home = Scan::Busy;
-                self.carry_out(vec![FinEffect::LoadHome], false);
+                self.carry_out(vec![FinEffect::LoadHome]);
             }
             _ => {}
         }
@@ -422,7 +431,7 @@ impl Section for Jellyfin {
             _ => None,
         };
         let effects = self.fin.handle(action, &self.accounts);
-        if !self.carry_out(effects, false) {
+        if !self.carry_out(effects) {
             return Flow::Stay;
         }
         self.fin.stack.extend(first);
@@ -437,7 +446,7 @@ impl Section for Jellyfin {
             // The server may be on by now. The message stays until then.
             let left = TRY_AGAIN.saturating_sub(self.asked.elapsed());
             if left.is_zero() {
-                self.effect(FinEffect::LoadHome, false);
+                self.effect(FinEffect::LoadHome);
             }
             ctx.request_repaint_after(left.max(Duration::from_secs(1)));
         }
