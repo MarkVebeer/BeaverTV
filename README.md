@@ -33,6 +33,8 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Videos play inside the app window, with a control bar made for a remote.
 - The picture is always 16:9, centered on wider screens.
 - Subtitles in four sizes, and a delay for the ones that come too early or too late.
+- Films can move evenly: the screen changes its refresh rate to fit the video, when you turn it on.
+- The home screen goes dark when nobody uses it, with a small clock that moves.
 - Hungarian accents on the on-screen keyboard: hold OK on a letter with a dot.
 
 **Menu**
@@ -40,6 +42,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - The remote's menu button opens it on the home screen. It is also behind the word **Menu** beside the clock.
 - Exit the app, or put the PC to sleep or shut it down.
 - Start with Windows, and choose what opens first.
+- Choose when the home screen goes dark, and turn on **Match frame rate**.
 - The app looks for a new version by itself. A yellow dot beside **Menu** says that there is one. Nothing is downloaded until you choose it.
 
 <img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Start with Windows selected" width="620">
@@ -71,6 +74,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 - Your position is synced with the server, so you can continue on another device.
 - Skips intros, recaps and commercials with one press, or by itself.
 - Offers the next episode when the credits start.
+- Speed from 0.25× to 3×, also kept for the next episode.
 - Remembers the subtitle and audio language you picked.
 
 **Moonlight**
@@ -116,6 +120,12 @@ cargo run --release -p tv-app
 While a video plays, OK shows the controls and a second OK pauses. Left and Right jump 10 seconds.
 
 **Subtitles** on the control bar has **Size** and **Delay** above the tracks. Left and Right change them. OK sets the delay back to zero. The size is kept for all videos, the delay is only for this one.
+
+**Speed** changes how fast a video plays. The button shows the speed when it is not the normal one.
+
+**Dim when idle** in the menu turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
+
+**Match frame rate** in the menu is off at first. Turned on, a film with 24 pictures a second plays on 24 Hz, if the screen has that in the same resolution. The screen can be black for a moment when a video starts and when you leave it. It stays as it is between episodes that need the same rate. When the usual rate already fits, nothing changes.
 
 The app runs only once. Starting it again brings the running one to the front.
 
@@ -173,7 +183,7 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%APPDATA%\cattube` | YouTube accounts and settings |
 | `%LOCALAPPDATA%\cattube\data` | yt-dlp, Deno, and which videos you watched and where you stopped |
 | `%APPDATA%\catfyn` | Jellyfin accounts and settings |
-| `%APPDATA%\BeaverTV` | What opens at the start, the size of the subtitles, and Moonlight picture settings |
+| `%APPDATA%\BeaverTV` | The settings of the menu, the size of the subtitles, and Moonlight picture settings |
 | `%LOCALAPPDATA%\cattube\cache`, `%LOCALAPPDATA%\catfyn\cache` | Pictures from YouTube and Jellyfin, at most about 500 MB after a start |
 | `%LOCALAPPDATA%\BeaverTV\logs` | The log |
 
@@ -212,7 +222,7 @@ flowchart TD
 | [`crates/tv-ui`](crates/tv-ui) | The shared look: canvas, widgets, icons, animations |
 | [`crates/tv-input`](crates/tv-input) | Turns keys and buttons into actions, and the on-screen keyboard |
 | [`crates/tv-player`](crates/tv-player) | Controls an mpv process that keeps running between videos |
-| [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window, sleep and shutdown |
+| [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window, the refresh rate, sleep and shutdown |
 | [`crates/cattube-core`](crates/cattube-core) | YouTube engine, from CatTube |
 | [`crates/catfyn-core`](crates/catfyn-core) | Jellyfin engine, from Catfyn |
 | [`assets`](assets) | Control bars for mpv |
@@ -261,6 +271,7 @@ Some tests need more than the source code, so they only run when asked for:
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
 - The on-screen keyboard has the accents of Hungarian only. A real keyboard can type others.
 - The size of subtitles that are pictures (PGS, from Blu-rays) does not change.
+- **Match frame rate** needs a screen that lists other refresh rates in Windows, in the same resolution. It does not work for games in Moonlight.
 - Skipping intros depends on the markers of the Jellyfin server. The app does not look for intros itself.
 - The app asks GitHub for a new version at the start and every 10 minutes. The request says nothing about you or your PC. It cannot be turned off.
 - On PCs with Modern Standby, **Sleep** turns the screens off, and Windows does the rest.
