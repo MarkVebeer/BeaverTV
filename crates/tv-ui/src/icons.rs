@@ -27,6 +27,20 @@ fn arc(cx: f32, cy: f32, r: f32, from: f32, to: f32, steps: usize) -> Vec<(f32, 
         .collect()
 }
 
+/// The refresh arrow, turned by `turn` (radians).
+pub fn refresh(c: &Canvas, cx: f32, cy: f32, size: f32, turn: f32, color: Color32) {
+    let u = size / 2.0;
+    let w = (size * 0.09).max(1.5);
+    c.polyline(
+        &arc(cx, cy, 0.7 * u, turn - PI * 0.1, turn + PI * 1.5, 20),
+        w,
+        color,
+    );
+    let (sin, cos) = turn.sin_cos();
+    let at = |x: f32, y: f32| (cx + (x * cos - y * sin) * u, cy + (x * sin + y * cos) * u);
+    c.polygon(&[at(-0.05, -1.0), at(0.35, -0.7), at(-0.05, -0.4)], color);
+}
+
 pub fn draw(c: &Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color32) {
     let u = size / 2.0; // half extent
     let w = (size * 0.09).max(1.5); // stroke width
@@ -441,21 +455,7 @@ pub fn draw(c: &Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color32)
             w * 1.4,
             color,
         ),
-        "refresh" => {
-            c.polyline(&arc(cx, cy, 0.7 * u, -PI * 0.1, PI * 1.5, 20), w, color);
-            let (ex, ey) = (
-                cx + 0.7 * u * (PI * 1.5).cos(),
-                cy + 0.7 * u * (PI * 1.5).sin(),
-            );
-            c.polygon(
-                &[
-                    (ex - 0.05 * u, ey - 0.3 * u),
-                    (ex + 0.35 * u, ey),
-                    (ex - 0.05 * u, ey + 0.3 * u),
-                ],
-                color,
-            );
-        }
+        "refresh" => refresh(c, cx, cy, size, 0.0, color),
         "disk" => {
             let (x0, y0) = at(-0.85, -0.5);
             c.outline(c.r(x0, y0, 1.7 * u, 1.0 * u), 0.2 * u, w, color);

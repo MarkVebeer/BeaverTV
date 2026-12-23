@@ -13,6 +13,7 @@
 //! | `pictures` | thumbnails and their cache |
 //! | `watch`, `extras` | a visit to the player, and its panels |
 //! | `rescue` | what to do when a video gets stuck |
+//! | `sync` | tells YouTube what was watched |
 //! | `tools` | yt-dlp and Deno |
 //! | `prefs` | the settings file |
 
@@ -28,6 +29,7 @@ mod rescue;
 mod screens;
 #[cfg(test)]
 mod stress;
+mod sync;
 mod tools;
 mod watch;
 
@@ -37,6 +39,7 @@ use cattube_core::account::{self, Accounts};
 use cattube_core::player::{self, Checkpoint, Codec, RESOLUTIONS, SPEEDS};
 use cattube_core::scan::Scan;
 use cattube_core::tube::{Ctx, Effect, Screen, SettingRow, Tube};
+use cattube_core::watched;
 use cattube_core::youtube::{self as ytc, Details, Page, Tile};
 use eframe::egui;
 use std::cell::RefCell;
@@ -68,6 +71,9 @@ const PICTURE_JOBS: usize = 12;
 /// they were started for: an answer that comes too late is dropped.
 enum Msg {
     Page(u64, String, Result<Page, String>),
+    Refreshed(u64, Result<Page, String>),
+    /// YouTube knows about the video that was watched last.
+    HistorySent,
     More(u64, String, String, Result<Page, String>),
     Search(u64, String, Result<Page, String>),
     SearchMore(u64, Result<Page, String>),
@@ -115,6 +121,8 @@ pub struct YouTube {
     account_generation: u64,
     page_requests: HashSet<(String, String)>,
     home_prefetches: u8,
+    /// Where videos were left on another device, when further than here.
+    elsewhere: HashMap<String, f64>,
     ahead: links::Ahead,
     /// Online for linked phones, once one was linked.
     phone: Option<phone::Phone>,
@@ -173,6 +181,7 @@ impl YouTube {
             account_generation: 0,
             page_requests: HashSet::new(),
             home_prefetches: 0,
+            elsewhere: HashMap::new(),
             ahead: links::Ahead::default(),
             phone: None,
             cast: None,
@@ -229,6 +238,9 @@ impl YouTube {
     }
 
     fn resume_at(&self, id: &str) -> Option<f64> {
+        if let Some(place) = self.elsewhere.get(id) {
+            return Some(*place);
+        }
         self.positions
             .iter()
             .find(|(x, _)| x == id)
@@ -240,17 +252,21 @@ impl YouTube {
         let refresh = self.refresh();
         let generation = self.account_generation;
         match e {
-            // History is what was watched here.
-            Effect::Load(id) if id == ytc::feeds::HISTORY => {
-                self.positions = player::load_positions(&self.data);
-                let mut list = self.watched();
-                for tile in &mut list {
-                    if let Some(point) = player::checkpoint(&self.data, &tile.id) {
-                        show_progress(tile, point);
-                    }
-                }
-                self.tube
-                    .replace_page(&id, Ok(cattube_core::watched::page(&list)));
+            Effect::Load(id) if id == ytc::feeds::HISTORY && !self.syncs() => {
+                self.history_of_this_pc();
+            }
+            Effect::Refresh => {
+                let seen: HashSet<String> = self
+                    .tube
+                    .pages
+                    .get(ytc::feeds::HOME)
+                    .and_then(|p| p.items().first())
+                    .map(|p| p.tiles().into_iter().map(|t| t.id).collect())
+                    .unwrap_or_default();
+                self.jobs.spawn(move || {
+                    let r = api::refreshed_home(&yctx, refresh.as_deref(), &seen);
+                    Msg::Refreshed(generation, r)
+                })
             }
             Effect::Load(id) if id == ytc::feeds::SUBSCRIPTIONS && refresh.is_some() => {
                 if !self.page_requests.insert((id.clone(), String::new())) {
@@ -526,6 +542,12 @@ impl YouTube {
             SettingRow::Autoplay => {
                 self.prefs.autoplay = prefs::cycle(&prefs::Autoplay::ALL, self.prefs.autoplay, d)
             }
+            SettingRow::SyncHistory => {
+                self.prefs.sync_history = !self.prefs.sync_history;
+                // The other list next time.
+                self.tube.pages.remove(ytc::feeds::HISTORY);
+                self.elsewhere.clear();
+            }
             SettingRow::SponsorBlock => self.prefs.sponsorblock = !self.prefs.sponsorblock,
             SettingRow::SkipMode => self.prefs.skip = self.prefs.skip.other(),
             SettingRow::Category(i) => {
@@ -550,6 +572,37 @@ impl YouTube {
         self.save_prefs();
     }
 
+    /// History is the account's, not only this PC's.
+    fn syncs(&self) -> bool {
+        self.prefs.sync_history && self.accounts.active().is_some()
+    }
+
+    fn history_of_this_pc(&mut self) {
+        self.positions = player::load_positions(&self.data);
+        let mut list = self.watched();
+        for tile in &mut list {
+            if let Some(point) = player::checkpoint(&self.data, &tile.id) {
+                show_progress(tile, point);
+            }
+        }
+        self.tube
+            .replace_page(ytc::feeds::HISTORY, Ok(watched::page(&list)));
+    }
+
+    /// Remember where the videos in a new list were left on other devices.
+    fn learn_places(&mut self, tiles: &[Tile]) {
+        if !self.syncs() {
+            return;
+        }
+        for tile in tiles {
+            let here = player::checkpoint(&self.data, &tile.id);
+            match place_elsewhere(tile, here) {
+                Some(place) => self.elsewhere.insert(tile.id.clone(), place),
+                None => self.elsewhere.remove(&tile.id),
+            };
+        }
+    }
+
     fn unfinished(&self) -> Vec<Tile> {
         let place = |tile: Tile| {
             let point = player::checkpoint(&self.data, &tile.id)?;
@@ -560,7 +613,7 @@ impl YouTube {
 
     fn watched(&self) -> Vec<Tile> {
         std::fs::read_to_string(self.data.join("watched.conf"))
-            .map(|t| cattube_core::watched::parse(&t))
+            .map(|t| watched::parse(&t))
             .unwrap_or_default()
     }
 
@@ -588,12 +641,28 @@ impl YouTube {
             self.toast("Getting the player ready, try again in a moment");
             return false;
         }
+        let history_of = self.refresh().filter(|_| self.syncs()).map(|refresh| {
+            let (tx, ctx) = self.jobs.sender();
+            // Threads of the player share it.
+            let tx = std::sync::Mutex::new(tx);
+            sync::Account {
+                ctx: self.yt_ctx(),
+                refresh,
+                data: self.data.clone(),
+                sent: Arc::new(move || {
+                    let tx = tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = tx.send(Msg::HistorySent);
+                    ctx.request_repaint();
+                }),
+            }
+        });
         let mut session = watch::Session {
             first: tile,
             start,
             queue,
             ctx: self.yt_ctx(),
             refresh: self.refresh(),
+            history_of,
             cache: self.cache.clone(),
             data: self.data.clone(),
             autoplay,
@@ -632,6 +701,13 @@ impl YouTube {
             Msg::Page(generation, id, r) => {
                 if generation == self.account_generation {
                     self.page_requests.remove(&(id.clone(), String::new()));
+                    if let Ok(page) = &r {
+                        self.learn_places(&page.tiles());
+                    }
+                    if id == ytc::feeds::HISTORY && self.syncs() {
+                        self.history_came(r);
+                        return;
+                    }
                     let r = r.map(|mut page| {
                         if id == ytc::feeds::HOME {
                             set_continue_row(&mut page, self.unfinished());
@@ -645,11 +721,42 @@ impl YouTube {
                     }
                 }
             }
+            Msg::Refreshed(generation, r) => {
+                if generation != self.account_generation {
+                    return;
+                }
+                match r {
+                    Ok(mut page) => {
+                        self.learn_places(&page.tiles());
+                        let unfinished = self.unfinished();
+                        let kept = usize::from(!unfinished.is_empty());
+                        set_continue_row(&mut page, unfinished);
+                        self.home_prefetches = 0;
+                        self.tube.on_refreshed(page, kept);
+                        self.prefetch_home();
+                    }
+                    Err(e) => {
+                        self.tube.refreshing = false;
+                        self.toast(&e);
+                    }
+                }
+            }
+            Msg::HistorySent => {
+                if self.tube.pages.contains_key(ytc::feeds::HISTORY) {
+                    self.effect(Effect::Load(ytc::feeds::HISTORY.into()));
+                }
+            }
             Msg::More(generation, id, tok, r) => {
                 if generation == self.account_generation {
                     self.page_requests.remove(&(id.clone(), tok.clone()));
                     match r {
                         Ok(p) => {
+                            self.learn_places(&p.tiles());
+                            let p = if id == ytc::feeds::HISTORY {
+                                watched::in_rows(p)
+                            } else {
+                                p
+                            };
                             self.tube.on_more(&id, &tok, p);
                             if id == ytc::feeds::HOME {
                                 self.prefetch_home();
@@ -804,6 +911,9 @@ impl YouTube {
 
     fn played(&mut self, ended: &watch::Ended) {
         self.positions = player::load_positions(&self.data);
+        for (id, ..) in &ended.positions {
+            self.elsewhere.remove(id);
+        }
         // What was picked in the player is kept for the next video.
         let before = self.prefs.clone();
         if let Some(height) = ended.quality.filter(|h| RESOLUTIONS.contains(h)) {
@@ -821,8 +931,9 @@ impl YouTube {
         if self.prefs != before {
             self.save_prefs();
         }
-        // History is kept here, so it is up to date at once.
-        if self.tube.pages.contains_key(ytc::feeds::HISTORY) {
+        // This PC's history is up to date at once. The account's loads again
+        // when YouTube knows ([`Msg::HistorySent`]).
+        if !self.syncs() && self.tube.pages.contains_key(ytc::feeds::HISTORY) {
             self.effect(Effect::Load(ytc::feeds::HISTORY.into()));
         }
         let home = ytc::feeds::HOME;
@@ -838,6 +949,30 @@ impl YouTube {
         self.search_generation += 1;
         self.page_requests.clear();
         self.home_prefetches = 0;
+        self.elsewhere.clear();
+        self.tube.refreshing = false;
+    }
+
+    /// The account's history. Without it, what was watched here.
+    fn history_came(&mut self, r: Result<Page, String>) {
+        let id = ytc::feeds::HISTORY;
+        match r {
+            Ok(page) => {
+                let page = watched::in_rows(page);
+                let old = self.tube.pages.get(id).and_then(|p| p.items().first());
+                let page = match old {
+                    Some(old) => watched::renewed(page, old),
+                    None => page,
+                };
+                self.tube.replace_page(id, Ok(page));
+            }
+            Err(e) => {
+                self.toast(&e);
+                if !matches!(self.tube.pages.get(id), Some(Scan::Done(_))) {
+                    self.history_of_this_pc();
+                }
+            }
+        }
     }
 
     /// Show the first recommendations immediately, then fill out a short
@@ -922,6 +1057,7 @@ impl YouTube {
 
     fn loading(&self) -> bool {
         matches!(self.tube.current(), Some(Scan::Busy))
+            || self.tube.refreshing
             || matches!(self.tools, Scan::Busy)
             || matches!(
                 self.tube.screen(),
@@ -959,8 +1095,9 @@ impl AppSection for YouTube {
             return Flow::Stay;
         }
         let c = self.ctx();
-        let positions = &self.positions;
-        let resumable = |id: &str| positions.iter().any(|(x, _)| x == id);
+        let (positions, elsewhere) = (&self.positions, &self.elsewhere);
+        let resumable =
+            |id: &str| elsewhere.contains_key(id) || positions.iter().any(|(x, _)| x == id);
         for e in self.tube.handle(action, c, &resumable) {
             self.effect(e);
         }
@@ -1090,6 +1227,21 @@ fn show_progress(tile: &mut Tile, point: Checkpoint) {
     }
 }
 
+/// Where YouTube says a video was left, when that is further than `here`.
+/// Some videos only have the share that was watched. It is rounded, and never
+/// under a tenth, so a place here that is close to it is the better one.
+fn place_elsewhere(tile: &Tile, here: Option<Checkpoint>) -> Option<f64> {
+    let share = f64::from(tile.progress?);
+    let length = tile.seconds()?;
+    let place = match tile.left_at {
+        Some(place) => place,
+        None if share > 0.101 => share * length,
+        None => return None,
+    };
+    let nearly = here.is_some_and(|p| p.finished || p.position + length * 0.02 >= place);
+    (tile.kind == ytc::Kind::Video && share < 0.95 && place >= 5.0 && !nearly).then_some(place)
+}
+
 /// The videos to go on with, newest first: watched for a while, and not
 /// nearly to the end. `watched` gives every video with its place.
 fn unfinished(watched: impl Iterator<Item = (Tile, Checkpoint)>) -> Vec<Tile> {
@@ -1202,6 +1354,43 @@ mod tests {
         assert_eq!(page.shelves[0].title, CONTINUE_TITLE);
         set_continue_row(&mut page, Vec::new());
         assert_eq!(page.shelves.len(), 1);
+    }
+
+    #[test]
+    fn a_video_goes_on_from_the_other_device_when_that_is_further() {
+        let tile = Tile {
+            progress: Some(0.5),
+            badge: "10:00".into(),
+            ..Tile::default()
+        };
+        let here = |position, finished| {
+            Some(Checkpoint {
+                position,
+                duration: Some(600.0),
+                finished,
+            })
+        };
+        assert_eq!(place_elsewhere(&tile, None), Some(300.0));
+        assert_eq!(place_elsewhere(&tile, here(60.0, false)), Some(300.0));
+        // The exact place here beats the rounded one.
+        assert_eq!(place_elsewhere(&tile, here(292.0, false)), None);
+        assert_eq!(place_elsewhere(&tile, here(500.0, false)), None);
+        assert_eq!(place_elsewhere(&tile, here(600.0, true)), None);
+        let start = Tile {
+            progress: Some(0.1),
+            ..tile.clone()
+        };
+        assert_eq!(place_elsewhere(&start, None), None);
+        let exact = Tile {
+            left_at: Some(12.0),
+            ..start
+        };
+        assert_eq!(place_elsewhere(&exact, None), Some(12.0));
+        let seen = Tile {
+            progress: Some(1.0),
+            ..tile
+        };
+        assert_eq!(place_elsewhere(&seen, None), None);
     }
 
     #[test]
@@ -1321,6 +1510,7 @@ mod live {
             queue: Vec::new(),
             ctx: ytc::context("en", "HU"),
             refresh: None,
+            history_of: None,
             cache: data().join("cache"),
             data: data(),
             autoplay: prefs.autoplay,
@@ -1357,5 +1547,76 @@ mod live {
         assert_eq!(exit, Exit::Back);
         assert!(ended.positions[0].1 >= 33.0, "{ended:?}");
         assert!(player::checkpoint(&data(), "aqz-KE-bpKQ").is_some());
+    }
+}
+
+/// Writes into the watch history of the account signed in on this PC, so it
+/// is not one of the `live` tests: `cargo test -p tv-app with_account
+/// -- --ignored --nocapture`.
+#[cfg(test)]
+mod with_account {
+    use super::*;
+
+    /// Big Buck Bunny "plays" for 45 seconds, and is left there.
+    #[test]
+    #[ignore = "needs a signed-in account, writes into its watch history"]
+    fn the_account_history_gets_a_video_and_its_place() {
+        const ID: &str = "aqz-KE-bpKQ";
+        const START: f64 = 90.0;
+        let accounts = account::load(&cattube_core::env::config_dir());
+        let refresh = &accounts.active().expect("signed in").refresh_token;
+        let ctx = ytc::context("en", "HU");
+        let place = || {
+            let page = api::page(&ctx, ytc::feeds::HISTORY, Some(refresh)).unwrap();
+            let tile = page.tiles().into_iter().find(|t| t.id == ID);
+            println!("{:?}", tile.as_ref().map(|t| (t.left_at, t.progress)));
+            tile.and_then(|t| t.left_at).unwrap_or(0.0)
+        };
+        let (tx, sent) = std::sync::mpsc::sync_channel(1);
+        let data = std::env::temp_dir().join("tv-youtube-history");
+        std::fs::create_dir_all(&data).unwrap();
+        let account = sync::Account {
+            ctx: ctx.clone(),
+            refresh: refresh.clone(),
+            data: data.clone(),
+            sent: Arc::new(move || {
+                let _ = tx.send(());
+            }),
+        };
+        let began = Instant::now();
+        let mut report = sync::Reporter::start(&account, ID, START);
+        while began.elapsed() < Duration::from_secs(45) {
+            std::thread::sleep(Duration::from_millis(250));
+            report.at(START + began.elapsed().as_secs_f64(), Some(635.0));
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        // While it plays: the place of the last regular report.
+        assert!((place() - (START + 40.0)).abs() < 5.0);
+        drop(report);
+        sent.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(!data.join("unsent.conf").exists());
+        std::thread::sleep(Duration::from_secs(5));
+        assert!((place() - (START + 45.0)).abs() < 2.0);
+    }
+
+    #[test]
+    #[ignore = "needs a signed-in account"]
+    fn home_refreshes_with_other_videos_first() {
+        let accounts = account::load(&cattube_core::env::config_dir());
+        let refresh = accounts.active().map(|a| a.refresh_token.as_str());
+        let ctx = ytc::context("en", "HU");
+        let ids = |p: &Page| -> HashSet<String> { p.tiles().into_iter().map(|t| t.id).collect() };
+        let seen = ids(&api::refreshed_home(&ctx, refresh, &HashSet::new()).unwrap());
+        let began = Instant::now();
+        let new = api::refreshed_home(&ctx, refresh, &seen).unwrap();
+        let all = ids(&new);
+        println!(
+            "{} videos, then {} of which {} are new, in {:?}",
+            seen.len(),
+            all.len(),
+            all.difference(&seen).count(),
+            began.elapsed()
+        );
+        assert!(new.shelves[0].tiles.iter().any(|t| !seen.contains(&t.id)));
     }
 }

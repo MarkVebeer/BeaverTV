@@ -311,8 +311,13 @@ fn header(c: &C, v: &View, focus: Option<usize>) {
     let right_edge = 1216.0 - acct_w;
     let cx = 640.0_f32
         .min(right_edge - 20.0 - tabs_w / 2.0)
-        .max(220.0 + tabs_w / 2.0);
+        .max(244.0 + tabs_w / 2.0);
     let selected = Section::ALL.iter().position(|s| *s == v.tube.section);
+    let refresh = focus.is_some() && v.tube.on_refresh;
+    if v.tube.can_refresh() {
+        refresh_button(c, cx - tabs_w / 2.0 - 12.0 - 48.0, y + 2.0, refresh, v);
+    }
+    let focus = focus.filter(|_| !refresh);
     widgets::tab_bar(
         c,
         "tube-tabs",
@@ -322,7 +327,7 @@ fn header(c: &C, v: &View, focus: Option<usize>) {
         &labels,
         selected,
         focus.filter(|i| *i < labels.len()),
-        focus.is_some_and(|i| i >= labels.len()),
+        refresh || focus.is_some_and(|i| i >= labels.len()),
     );
     let w = acct_w;
     let rect = c.r(1216.0 - w, y + 2.0, w, 48.0);
@@ -384,16 +389,36 @@ fn header(c: &C, v: &View, focus: Option<usize>) {
     );
 }
 
+/// Other recommendations, please. The arrow turns while they load.
+fn refresh_button(c: &C, x: f32, y: f32, focused: bool, v: &View) {
+    const SIZE: f32 = 48.0;
+    let rect = c.r(x, y, SIZE, SIZE);
+    let t = focus_t(c, "tube-refresh", focused);
+    c.glass(rect, SIZE / 2.0);
+    if t > 0.01 {
+        widgets::bar_pill(c, rect, SIZE / 2.0, t);
+    }
+    let turn = if v.tube.refreshing {
+        (v.now * std::f64::consts::TAU).rem_euclid(std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    };
+    icons::refresh(
+        c,
+        x + SIZE / 2.0,
+        y + SIZE / 2.0,
+        20.0,
+        turn,
+        widgets::mix(theme::text(), theme::on_accent(), t),
+    );
+}
+
 // ----------------------------------------------------------------- cards
 
 fn resumed(v: &View, t: &Tile) -> Option<f32> {
     t.progress.or_else(|| {
         let pos = v.positions.iter().find(|(id, _)| *id == t.id)?.1;
-        // The length from the badge ("12:34", "1:02:03").
-        let secs = t.badge.split(':').try_fold(0.0, |acc, p| {
-            p.trim().parse::<f64>().ok().map(|n| acc * 60.0 + n)
-        })?;
-        (secs > 0.0).then(|| (pos / secs).clamp(0.0, 1.0) as f32)
+        t.seconds().map(|s| (pos / s).clamp(0.0, 1.0) as f32)
     })
 }
 
@@ -1421,6 +1446,13 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
                 p.autoplay.label().into(),
                 RowKind::Choice,
                 "refresh",
+            ),
+            SettingRow::SyncHistory => (
+                "Sync watch history".into(),
+                "Videos watched here count in your YouTube account".into(),
+                String::new(),
+                RowKind::Toggle(Some(p.sync_history)),
+                "sync",
             ),
             SettingRow::SponsorBlock => (
                 "Skip sponsors and more".into(),

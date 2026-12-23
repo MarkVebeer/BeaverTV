@@ -23,6 +23,7 @@
 //! `tileRenderer` or the newer `lockupViewModel`; both become a [`Tile`].
 
 use crate::mpv::{Json, json_string, parse_json};
+use std::collections::HashSet;
 
 pub const API: &str = "https://www.youtube.com/youtubei/v1";
 /// The YouTube TV app's client (CatTube presents itself as that app).
@@ -62,6 +63,8 @@ pub struct Tile {
     pub thumb: String,
     /// 0–1 already watched (signed in), when YouTube says.
     pub progress: Option<f32>,
+    /// The second to go on from, when YouTube says (signed in).
+    pub left_at: Option<f64>,
 }
 
 impl Tile {
@@ -72,6 +75,14 @@ impl Tile {
             Kind::Playlist => Some(format!("VL{}", self.id)),
             _ => None,
         }
+    }
+
+    /// The length from the badge ("12:34", "1:02:03").
+    pub fn seconds(&self) -> Option<f64> {
+        let secs = self.badge.split(':').try_fold(0.0, |acc, p| {
+            p.trim().parse::<f64>().ok().map(|n| acc * 60.0 + n)
+        })?;
+        (secs > 0.0).then_some(secs)
     }
 
     pub fn playable(&self) -> bool {
@@ -165,6 +176,11 @@ fn path<'a>(v: &'a Json, keys: &[&str]) -> Option<&'a Json> {
 }
 
 /// The largest thumbnail of a `{thumbnails:[…]}` or `{sources:[…]}`.
+/// The text at `keys` in an answer.
+pub fn parse_json_path(body: &str, keys: &[&str]) -> Option<String> {
+    path(&parse_json(body)?, keys)?.as_str().map(String::from)
+}
+
 fn best_thumb(v: Option<&Json>) -> String {
     let Some(v) = v else {
         return String::new();
@@ -318,6 +334,7 @@ fn parse_tile_renderer(t: &Json) -> Option<Tile> {
         badge,
         thumb,
         progress,
+        left_at: find_named(t, "startTimeSeconds").and_then(Json::as_f64),
         ..Tile::default()
     })
 }
@@ -834,6 +851,16 @@ pub fn tidy_home(p: &mut Page) {
     });
 }
 
+/// Videos in `seen` go behind the others: to the end of their row, and rows
+/// with nothing else to the end of the page.
+pub fn fresh_first(p: &mut Page, seen: &HashSet<String>) {
+    for s in &mut p.shelves {
+        s.tiles.sort_by_key(|t| seen.contains(&t.id));
+    }
+    p.shelves
+        .sort_by_key(|s| s.tiles.iter().all(|t| seen.contains(&t.id)));
+}
+
 /// The browse ids of CatTube's sections.
 pub mod feeds {
     pub const HOME: &str = "FEwhat_to_watch";
@@ -1295,6 +1322,49 @@ mod tests {
         );
         assert_eq!(parse_suggestions(r#"["x",["a","b"]]"#), ["a", "b"]);
         assert!(parse_suggestions("<html>").is_empty());
+    }
+
+    #[test]
+    fn a_tile_says_where_the_video_was_left() {
+        let tile = parse_json(
+            r#"{"tileRenderer":{"contentId":"aqz-KE-bpKQ","contentType":"TILE_CONTENT_TYPE_VIDEO",
+            "header":{"tileHeaderRenderer":{"thumbnailOverlays":[
+                {"thumbnailOverlayResumePlaybackRenderer":{"percentDurationWatched":10}}]}},
+            "metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Bunny"}}},
+            "onSelectCommand":{"watchEndpoint":{"videoId":"aqz-KE-bpKQ","startTimeSeconds":12}}}}"#,
+        )
+        .unwrap();
+        let tile = parse_tile(&tile).unwrap();
+        assert_eq!((tile.progress, tile.left_at), (Some(0.1), Some(12.0)));
+    }
+
+    #[test]
+    fn seen_videos_go_behind_the_new_ones() {
+        let row = |title: &str, ids: &[&str]| Shelf {
+            title: title.into(),
+            tiles: ids
+                .iter()
+                .map(|id| Tile {
+                    id: id.to_string(),
+                    ..Tile::default()
+                })
+                .collect(),
+            ..Shelf::default()
+        };
+        let mut p = Page {
+            shelves: vec![
+                row("old", &["a", "b"]),
+                row("mixed", &["a", "x", "b", "y"]),
+                row("new", &["z"]),
+            ],
+            ..Page::default()
+        };
+        fresh_first(&mut p, &["a", "b"].map(String::from).into());
+        let ids = |s: &Shelf| s.tiles.iter().map(|t| t.id.clone()).collect::<String>();
+        assert_eq!(
+            p.shelves.iter().map(ids).collect::<Vec<_>>(),
+            ["xyab", "z", "ab"]
+        );
     }
 
     #[test]

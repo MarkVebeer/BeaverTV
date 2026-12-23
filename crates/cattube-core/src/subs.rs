@@ -74,6 +74,7 @@ pub fn parse_feed(xml: &str, now: i64) -> Vec<Upload> {
                 badge: String::new(),
                 thumb: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
                 progress: None,
+                left_at: None,
             },
             published,
         });
@@ -120,6 +121,7 @@ pub fn rows(channels: &[Tile], uploads: &[Vec<Upload>]) -> Page {
                 badge: String::new(),
                 thumb: ch.thumb.clone(),
                 progress: None,
+                left_at: None,
             });
             Shelf {
                 title: ch.title.clone(),

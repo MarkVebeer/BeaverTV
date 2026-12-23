@@ -132,6 +132,8 @@ pub enum SettingRow {
     Buffer,
     /// The country recommendations are for.
     Region,
+    /// Watch history: the account's, or only this TV's.
+    SyncHistory,
     SponsorBlock,
     /// Skip by itself, or show a button.
     SkipMode,
@@ -188,7 +190,8 @@ pub fn group_of(row: SettingRow) -> SettingGroup {
         | SettingRow::Language
         | SettingRow::Autoplay
         | SettingRow::Buffer
-        | SettingRow::Region => SettingGroup::Playback,
+        | SettingRow::Region
+        | SettingRow::SyncHistory => SettingGroup::Playback,
         SettingRow::SponsorBlock | SettingRow::SkipMode | SettingRow::Category(_) => {
             SettingGroup::SponsorBlock
         }
@@ -224,6 +227,7 @@ pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
         SettingRow::Autoplay,
         SettingRow::Buffer,
         SettingRow::Region,
+        SettingRow::SyncHistory,
         SettingRow::SponsorBlock,
     ]);
     if sponsorblock {
@@ -286,6 +290,8 @@ pub enum Screen {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(String),
+    /// Other recommendations for Home, please; answer with `on_refreshed`.
+    Refresh,
     /// More rows of a page.
     LoadMore {
         browse_id: String,
@@ -342,6 +348,10 @@ pub struct Tube {
     pub header: bool,
     /// Which pill has focus in the header: a tab, or `ALL.len()` = account.
     pub header_index: usize,
+    /// The top bar's focus is on Home's Refresh button, left of the tabs.
+    pub on_refresh: bool,
+    /// New recommendations are on their way.
+    pub refreshing: bool,
     /// The Now playing bar has focus (only while `Ctx::playing`).
     pub now_playing: bool,
     pub error: Option<String>,
@@ -374,6 +384,8 @@ impl Tube {
             cols: Vec::new(),
             header: false,
             header_index: 0,
+            on_refresh: false,
+            refreshing: false,
             now_playing: false,
             error: None,
             recent: Vec::new(),
@@ -426,6 +438,8 @@ impl Tube {
         }
         let id = s.browse_id().unwrap_or_default().to_string();
         match self.pages.get(&id) {
+            // Watching elsewhere changes it. What is there shows meanwhile.
+            Some(Scan::Done(_)) if s == Section::History => vec![Effect::Load(id)],
             Some(Scan::Done(_)) | Some(Scan::Busy) => vec![],
             _ => {
                 self.pages.insert(id.clone(), Scan::Busy);
@@ -448,6 +462,7 @@ impl Tube {
 
     /// Forget every tab (the account changed).
     pub fn reset(&mut self, ctx: Ctx) -> Vec<Effect> {
+        self.refreshing = false;
         self.pages.clear();
         self.stack.truncate(1);
         let s = self.section;
@@ -478,6 +493,7 @@ impl Tube {
     /// Focus on the current tab's pill in the top bar.
     fn focus_header(&mut self) {
         self.header = true;
+        self.on_refresh = false;
         self.header_index = Section::ALL
             .iter()
             .position(|s| *s == self.section)
@@ -876,6 +892,7 @@ impl Tube {
                                 | Some(SettingRow::UpdateYtDlp)
                                 | Some(SettingRow::Hdr)
                                 | Some(SettingRow::Subtitles)
+                                | Some(SettingRow::SyncHistory)
                                 | Some(SettingRow::SponsorBlock)
                                 | Some(SettingRow::Category(_))
                                 | None,
@@ -946,7 +963,17 @@ impl Tube {
     fn handle_browse(&mut self, action: Action, ctx: Ctx) -> Vec<Effect> {
         let n_tabs = Section::ALL.len();
         if self.header {
+            // The list may have gone while its button had focus.
+            self.on_refresh &= self.can_refresh();
             match action {
+                Action::Right if self.on_refresh => self.on_refresh = false,
+                Action::Left if self.header_index == 0 => self.on_refresh = self.can_refresh(),
+                Action::Ok | Action::OkLong if self.on_refresh => {
+                    if std::mem::replace(&mut self.refreshing, true) {
+                        return vec![];
+                    }
+                    return vec![Effect::Refresh];
+                }
                 Action::Left => self.header_index = self.header_index.saturating_sub(1),
                 Action::Right => self.header_index = (self.header_index + 1).min(n_tabs),
                 Action::Down => {
@@ -1119,6 +1146,32 @@ impl Tube {
                 self.cols.resize(row + 1, 0);
             }
             self.cols[row] = col;
+        }
+    }
+
+    /// Home shows a list that can be swapped for a new one.
+    pub fn can_refresh(&self) -> bool {
+        self.section == Section::Home
+            && matches!(self.screen(), Some(Screen::Browse))
+            && matches!(self.current(), Some(Scan::Done(p)) if p.iter().any(|p| !p.shelves.is_empty()))
+    }
+
+    /// What the Refresh button asked for. The first new video gets the focus,
+    /// unless the viewer has moved on. `kept`: rows at the top that are not
+    /// recommendations.
+    pub fn on_refreshed(&mut self, page: Page, kept: usize) {
+        self.refreshing = false;
+        let waiting = self.header && self.on_refresh && self.can_refresh();
+        self.replace_page(feeds::HOME, Ok(page));
+        if waiting {
+            let rows = self
+                .current()
+                .and_then(|p| p.items().first())
+                .map_or(0, |p| p.shelves.len());
+            self.on_refresh = false;
+            self.header = rows == 0;
+            self.row = kept.min(rows.saturating_sub(1));
+            self.cols.clear();
         }
     }
 
@@ -1733,6 +1786,60 @@ mod tests {
         t.now_playing = true;
         t.replace_page("FEwhat_to_watch", ok(Page::default()));
         assert!(!t.header && t.now_playing);
+    }
+
+    #[test]
+    fn refresh_brings_new_videos_and_moves_to_the_first() {
+        let (mut t, _) = Tube::open(IN);
+        // Nothing to refresh yet.
+        t.header = true;
+        t.handle(Left, IN, &no);
+        assert!(!t.on_refresh);
+        t.on_page("FEwhat_to_watch", ok(page(&[&["a", "b"], &["c", "d"]])));
+        t.header = false;
+        t.handle(Down, IN, &no);
+        t.handle(Right, IN, &no);
+        t.handle(Back, IN, &no);
+        t.handle(Left, IN, &no);
+        assert!(t.header && t.on_refresh);
+        assert_eq!(t.handle(Ok, IN, &no), vec![Effect::Refresh]);
+        // The old list stays, and a second press asks for nothing.
+        assert!(t.refreshing && t.has_rows());
+        assert!(t.handle(Ok, IN, &no).is_empty());
+        t.on_refreshed(page(&[&["kept"], &["x", "y"]]), 1);
+        assert!(!t.refreshing && !t.header && !t.on_refresh);
+        assert_eq!(t.focused().unwrap().id, "x");
+
+        // Gone on to a video meanwhile: the focus is left alone.
+        t.handle(Right, IN, &no);
+        t.handle(Back, IN, &no);
+        t.handle(Left, IN, &no);
+        t.handle(Ok, IN, &no);
+        t.handle(Down, IN, &no);
+        assert_eq!(t.focused().unwrap().id, "y");
+        t.on_refreshed(page(&[&["new"], &["z", "y"]]), 0);
+        assert_eq!(t.focused().unwrap().id, "y");
+
+        // Right goes back to the Home tab.
+        t.handle(Back, IN, &no);
+        t.handle(Left, IN, &no);
+        t.handle(Right, IN, &no);
+        assert_eq!((t.on_refresh, t.header_index), (false, 0));
+        t.handle(Right, IN, &no);
+        assert_eq!(t.header_index, 1);
+    }
+
+    #[test]
+    fn history_loads_again_each_time_it_is_opened() {
+        let (mut t, _) = Tube::open(IN);
+        t.on_page("FEhistory", ok(page(&[&["a", "b"]])));
+        t.header = true;
+        t.header_index = 2;
+        assert_eq!(
+            t.handle(Ok, IN, &no),
+            vec![Effect::Load("FEhistory".into())]
+        );
+        assert!(!t.header && t.has_rows());
     }
 
     #[test]

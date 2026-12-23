@@ -50,6 +50,8 @@ pub struct Prefs {
     pub sub_lang: String,
     pub autoplay: Autoplay,
     pub sponsorblock: bool,
+    /// The account's history, not only this PC's: shown and added to.
+    pub sync_history: bool,
     /// Skip by itself, or show a button.
     pub skip: skip::Mode,
     pub sb_categories: Vec<String>,
@@ -70,6 +72,7 @@ impl Default for Prefs {
             sub_lang: "en".into(),
             autoplay: Autoplay::Next,
             sponsorblock: true,
+            sync_history: true,
             skip: skip::Mode::Auto,
             sb_categories: community::default_categories(),
             buffer: 256,
@@ -117,6 +120,7 @@ impl Prefs {
                         p.autoplay = a;
                     }
                 }
+                "sync_history" => p.sync_history = v != "false",
                 "sponsorblock" => p.sponsorblock = v != "false",
                 "sponsorblock_skip" => p.skip = skip::Mode::from_key(v),
                 "buffer" => {
@@ -149,7 +153,7 @@ impl Prefs {
 
     pub fn to_conf(&self) -> String {
         format!(
-            "# YouTube settings\nmax_height = {}\ncodec = {}\nhdr = {}\nspeed = {}\nsubtitles = {}\nsubtitle_language = {}\nautoplay = {}\nsponsorblock = {}\nsponsorblock_skip = {}\nsponsorblock_categories = {}\nbuffer = {}\nregion = {}\n",
+            "# YouTube settings\nmax_height = {}\ncodec = {}\nhdr = {}\nspeed = {}\nsubtitles = {}\nsubtitle_language = {}\nautoplay = {}\nsync_history = {}\nsponsorblock = {}\nsponsorblock_skip = {}\nsponsorblock_categories = {}\nbuffer = {}\nregion = {}\n",
             self.max_height,
             self.codec.key(),
             self.hdr,
@@ -157,6 +161,7 @@ impl Prefs {
             self.subs_on,
             self.sub_lang,
             self.autoplay.key(),
+            self.sync_history,
             self.sponsorblock,
             self.skip.key(),
             self.sb_categories.join(","),
@@ -207,6 +212,7 @@ mod tests {
             sub_lang: "de".into(),
             autoplay: Autoplay::Loop,
             sponsorblock: false,
+            sync_history: false,
             skip: skip::Mode::Manual,
             sb_categories: vec!["sponsor".into(), "intro".into()],
             buffer: 768,

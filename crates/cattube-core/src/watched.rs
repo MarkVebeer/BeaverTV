@@ -125,9 +125,88 @@ pub fn page(list: &[Tile]) -> Page {
     }
 }
 
+/// The account's history from YouTube, in the same rows of [`COLS`].
+pub fn in_rows(page: Page) -> Page {
+    let mut continuation = page.continuation;
+    let mut shelves = Vec::new();
+    for shelf in page.shelves {
+        // Rows of a fixed length do not grow: the page does.
+        continuation = continuation.or(shelf.continuation);
+        let tiles: Vec<Tile> = shelf.tiles.into_iter().filter(Tile::playable).collect();
+        shelves.extend(tiles.chunks(COLS).enumerate().map(|(i, c)| Shelf {
+            title: if i == 0 {
+                shelf.title.clone()
+            } else {
+                String::new()
+            },
+            tiles: c.to_vec(),
+            ..Shelf::default()
+        }));
+    }
+    Page {
+        title: "History".into(),
+        shelves,
+        continuation,
+    }
+}
+
+/// The history came anew. Rows further down that were loaded before stay, so
+/// a viewer who is there keeps their place.
+pub fn renewed(new: Page, old: &Page) -> Page {
+    if old.shelves.len() <= new.shelves.len() {
+        return new;
+    }
+    let known: std::collections::HashSet<String> = new.tiles().into_iter().map(|t| t.id).collect();
+    let mut page = new;
+    for shelf in &old.shelves {
+        let mut shelf = shelf.clone();
+        shelf.tiles.retain(|t| !known.contains(&t.id));
+        if !shelf.tiles.is_empty() {
+            page.shelves.push(shelf);
+        }
+    }
+    page.continuation.clone_from(&old.continuation);
+    page
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn long(ids: std::ops::Range<u32>, more: &str) -> Page {
+        in_rows(Page {
+            shelves: vec![Shelf {
+                title: "Today".into(),
+                tiles: ids
+                    .map(|i| Tile {
+                        id: i.to_string(),
+                        ..Tile::default()
+                    })
+                    .collect(),
+                continuation: Some(more.into()),
+                ..Shelf::default()
+            }],
+            ..Page::default()
+        })
+    }
+
+    #[test]
+    fn the_accounts_history_is_a_grid_that_keeps_its_place() {
+        let first = long(10..20, "A");
+        assert_eq!(first.shelves.len(), 3);
+        assert_eq!(first.continuation.as_deref(), Some("A"));
+        assert_eq!(
+            (&*first.shelves[0].title, &*first.shelves[1].title),
+            ("Today", "")
+        );
+        // Two more pages were loaded, then a video from further down plays.
+        let old = long(10..40, "C");
+        let new = renewed(long(9..19, "A"), &old);
+        let ids: Vec<u32> = new.tiles().iter().map(|t| t.id.parse().unwrap()).collect();
+        assert_eq!(ids, (9..40).collect::<Vec<_>>());
+        assert_eq!(new.continuation.as_deref(), Some("C"));
+        assert_eq!(renewed(first.clone(), &first), first);
+    }
 
     fn tile(id: &str) -> Tile {
         Tile {

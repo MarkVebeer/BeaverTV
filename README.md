@@ -37,6 +37,8 @@ TV kliens is a native Windows app written in Rust. It runs on top of your normal
 
 - No ads, and SponsorBlock for sponsors, intros and other segments. You choose the categories, and whether they are skipped by themselves or a **Skip** button asks first.
 - Continue watching on the home page, from the same second.
+- **Refresh**, the round arrow next to Home, brings other recommendations.
+- Your watch history is the one of your YouTube account, both ways: videos from your phone show up here, and videos you watch here show up there.
 - Changing the quality keeps your place, and the old quality plays on until the new one is ready.
 - A video that gets stuck is loaded again from the same place, in a lower quality if needed.
 - Sign in with a code on your phone. The app never sees your password. More than one account can be added.
@@ -109,6 +111,8 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 To sign out, go to **Settings › Accounts** and hold OK on your account.
 
 **Link a phone.** Go to **Settings › Link a phone** in the app. On your phone, open the YouTube app, go to **Settings › Watch on TV › Link with TV code** and enter the code. Videos you pick on the phone then play on the TV, as long as the app is running.
+
+**Watch history.** Signed in, the History tab shows your account's history, and the app tells YouTube which parts of a video you played. Videos go on where you left them on another device. YouTube has no official way to do this, so it may stop working when YouTube changes. Turn it off under **Settings › Playback › Sync watch history**: the app then sends nothing and shows only what was watched on this PC.
 
 **SponsorBlock.** Under **Settings**, choose the categories and **How to skip**: *Auto skip* jumps over them, *Manual skip* shows a button at the bottom right, and OK skips.
 
@@ -216,6 +220,7 @@ Some tests need more than the source code, so they only run when asked for:
 | `cargo test -p tv-player -- --ignored` | mpv and a desktop |
 | `cargo test -p tv-app stress -- --ignored` | mpv. Quality changes, broken streams and a crash, with a stand-in for YouTube |
 | `cargo test -p tv-app live -- --ignored` | Internet and mpv. Uses the real YouTube without signing in, and opens a small video window |
+| `cargo test -p tv-app with_account -- --ignored --nocapture` | A YouTube account signed in to the app. Puts one video into its watch history |
 | `cargo test -p tv-app stream_test::home -- --ignored` | A desktop. Opens windows and presses the Home button, with a stand-in for Moonlight |
 
 ## Project status

@@ -137,6 +137,7 @@ fn stage(name: &str, height: u32, faults: &[(&'static str, Fault)]) -> Stage {
         queue: Vec::new(),
         ctx: String::new(),
         refresh: None,
+        history_of: None,
         cache: data.clone(),
         data: data.clone(),
         autoplay: Autoplay::Off,

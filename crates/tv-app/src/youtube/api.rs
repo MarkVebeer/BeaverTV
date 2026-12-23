@@ -5,7 +5,14 @@ use super::auth::{bearer, token};
 use super::http::{As, fetch_many, request, request_as};
 use super::now;
 use cattube_core::youtube::{self as yt, Details, Page, Rating};
-use cattube_core::{community, mpv, subs};
+use cattube_core::{community, mpv, subs, sync};
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+/// A refreshed Home has at least this many videos that were not there before,
+/// if YouTube gives as many within `REFRESH_PAGES` answers.
+const FRESH: usize = 24;
+const REFRESH_PAGES: usize = 3;
 
 pub fn page(ctx: &str, browse_id: &str, refresh: Option<&str>) -> Result<Page, String> {
     if browse_id == yt::feeds::HOME && refresh.is_none() {
@@ -15,6 +22,65 @@ pub fn page(ctx: &str, browse_id: &str, refresh: Option<&str>) -> Result<Page, S
     let body = yt::browse_body(ctx, browse_id).ok_or("That can't be opened")?;
     let reply = request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
     yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+}
+
+/// Home anew, with the videos in `seen` behind the others. YouTube decides
+/// what it recommends, and often repeats itself: then more is fetched.
+pub fn refreshed_home(
+    ctx: &str,
+    refresh: Option<&str>,
+    seen: &HashSet<String>,
+) -> Result<Page, String> {
+    let mut home = page(ctx, yt::feeds::HOME, refresh)?;
+    yt::tidy_home(&mut home);
+    for _ in 1..REFRESH_PAGES {
+        let fresh = home
+            .tiles()
+            .iter()
+            .filter(|t| !seen.contains(&t.id))
+            .count();
+        let Some(token) = home.continuation.clone().filter(|_| fresh < FRESH) else {
+            break;
+        };
+        // The list so far is good enough when this fails.
+        let Ok(mut next) = more(ctx, &token, refresh) else {
+            break;
+        };
+        yt::tidy_home(&mut next);
+        home.shelves.append(&mut next.shelves);
+        home.continuation = next.continuation;
+    }
+    if home.shelves.is_empty() {
+        return Err("YouTube didn't answer properly".into());
+    }
+    yt::fresh_first(&mut home, seen);
+    Ok(home)
+}
+
+/// See [`sync::signature_timestamp`]. Asked for once a day: the script is
+/// large.
+pub fn player_timestamp() -> Result<u32, String> {
+    static KNOWN: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((stamp, since)) = *known
+        && now().saturating_sub(since) < 24 * 60 * 60
+    {
+        return Ok(stamp);
+    }
+    let changed = || "YouTube's player has changed".to_string();
+    let page = request(sync::PLAYER_PAGE, None, None)?;
+    let script = request(&sync::player_script(&page).ok_or_else(changed)?, None, None)?;
+    let stamp = sync::signature_timestamp(&script).ok_or_else(changed)?;
+    *known = Some((stamp, now()));
+    Ok(stamp)
+}
+
+/// Where to report that the account watches this video.
+pub fn tracking(ctx: &str, id: &str, refresh: &str) -> Result<sync::Tracking, String> {
+    let t = bearer(refresh)?;
+    let body = sync::player_body(ctx, id, player_timestamp()?).ok_or("not a video")?;
+    let reply = request(&yt::endpoint_url("player"), Some(&body), Some(&t))?;
+    sync::parse_tracking(&reply).ok_or_else(|| "YouTube gave no address for reports".into())
 }
 
 /// A page of a video's comments: the first (`token` empty) or the next.

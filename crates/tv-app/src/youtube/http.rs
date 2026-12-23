@@ -24,6 +24,8 @@ const MAX_REPLY: u64 = 32 * 1024 * 1024;
 
 pub const NO_INTERNET: &str = "No internet connection. Check the network";
 
+pub const TOO_SLOW: &str = "YouTube took too long to answer";
+
 type Reply = ureq::http::Response<ureq::Body>;
 
 /// Which of YouTube's own apps a request speaks as.
@@ -86,7 +88,7 @@ pub fn friendly(t: &str) -> String {
     {
         NO_INTERNET.into()
     } else if t.contains("timed out") || t.contains("timeout") {
-        "YouTube took too long to answer".into()
+        TOO_SLOW.into()
     } else if t.contains("401") || t.contains("403") {
         "YouTube said no (sign in again?)".into()
     } else if t.contains("429") {

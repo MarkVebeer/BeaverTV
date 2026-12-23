@@ -14,6 +14,7 @@ use super::extras::{self, CardPicture, Mpv, RelatedRequests};
 use super::http::request;
 use super::prefs::Autoplay;
 use super::rescue::{Remedy, Rescue, SeekWatch, Slowness, lower};
+use super::sync;
 use super::{api, links, tools};
 use crate::playback::{Exit, wait_for};
 use crate::skip::{self, Skipper, Step};
@@ -53,6 +54,8 @@ pub struct Session {
     pub queue: Vec<Tile>,
     pub ctx: String,
     pub refresh: Option<String>,
+    /// Who gets the video in their history, when that is wanted.
+    pub history_of: Option<sync::Account>,
     pub cache: PathBuf,
     pub data: PathBuf,
     pub autoplay: Autoplay,
@@ -451,6 +454,11 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             cur.title = mpv.text("media-title").unwrap_or_default();
         }
         watched::record(&s.data, &cur);
+        // Reports what was played when it goes, on every way out.
+        let mut report = s
+            .history_of
+            .as_ref()
+            .map(|a| sync::Reporter::start(a, &cur.id, start));
         related.begin();
 
         // Network jobs never hold up Back or the control bar.
@@ -527,6 +535,9 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 && let Some(p) = state.position
             {
                 place = (p, state.duration.filter(|d| *d > 0.0).or(place.1));
+                if let Some(report) = &mut report {
+                    report.at(place.0, place.1);
+                }
             }
             if let Some(exit) = leave {
                 ended.speed = mpv.number("speed").or(ended.speed);
