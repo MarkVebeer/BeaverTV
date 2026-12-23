@@ -110,14 +110,21 @@ def wrap(name, out, wrapdb):
     parser.read_string(text)
     about = parser["wrap-file"]
     to = out / about["source_filename"]
-    try:
-        download(about["source_url"], to)
-    except OSError:
-        download(about["source_fallback_url"], to)
-    if hashlib.sha256(to.read_bytes()).hexdigest() != about["source_hash"]:
-        raise RuntimeError(f"{to.name} is not the expected file")
+    # The first address may be gone, or answer with a page instead of the file.
+    for address in ("source_url", "source_fallback_url"):
+        url = about.get(address)
+        try:
+            if url:
+                download(url, to)
+                if hashlib.sha256(to.read_bytes()).hexdigest() == about["source_hash"]:
+                    break
+                print(f"{url} is not the expected file", flush=True)
+        except OSError as error:
+            print(f"{url}: {error}", flush=True)
+    else:
+        raise RuntimeError(f"no address has the expected {to.name}")
     print(to.name, flush=True)
-    return f"{name}: {about['source_url']}"
+    return f"{name}: {url}"
 
 
 def main():
