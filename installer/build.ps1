@@ -1,4 +1,4 @@
-# Builds the installer: target\installer\TV-kliens-<version>-setup.exe
+# Builds the installer: target\installer\BeaverTV-<version>-setup.exe
 # It needs Rust, Python, NSIS (makensis) and Visual Studio's C++ tools.
 param([string]$Version)
 $ErrorActionPreference = 'Stop'
@@ -23,7 +23,7 @@ $before = $env:RUSTFLAGS
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 Run { cargo build --release --locked -p tv-app --target x86_64-pc-windows-msvc }
 $env:RUSTFLAGS = $before
-Copy-Item target\x86_64-pc-windows-msvc\release\tv-kliens.exe, installer\tv-kliens.ico $files
+Copy-Item target\x86_64-pc-windows-msvc\release\BeaverTV.exe, installer\beavertv.ico $files
 
 # mpv needs the runtime beside it.
 & "$PSScriptRoot\get-mpv.ps1" -To "$files\mpv"
@@ -38,6 +38,6 @@ Run { python installer/licenses.py "$files\licenses" }
 
 $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
 if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
-$setup = "$out\TV-kliens-$Version-setup.exe"
-Run { & $makensis -V2 "-DVERSION=$Version" "-DFILES=$files" "-DOUT=$setup" installer\tv-kliens.nsi }
+$setup = "$out\BeaverTV-$Version-setup.exe"
+Run { & $makensis -V2 "-DVERSION=$Version" "-DFILES=$files" "-DOUT=$setup" installer\beavertv.nsi }
 "$setup ($([math]::Round((Get-Item $setup).Length / 1MB)) MB)"

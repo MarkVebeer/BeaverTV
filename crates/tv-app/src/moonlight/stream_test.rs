@@ -24,7 +24,7 @@ use windows_sys::core::PCWSTR;
 use windows_sys::w;
 
 /// How the stand-in behaves.
-const MODE: &str = "TV_KLIENS_STAND_IN";
+const MODE: &str = "BEAVERTV_STAND_IN";
 /// Its exit code when the Home button reached it.
 const SAW_HOME: i32 = 77;
 
@@ -110,7 +110,7 @@ fn start(mode: &str, app: isize) -> Stream {
 
 fn app_window() -> isize {
     let (send, handle) = channel();
-    std::thread::spawn(move || window(w!("TvKliensTest"), |w| send.send(w).unwrap()));
+    std::thread::spawn(move || window(w!("BeaverTvTest"), |w| send.send(w).unwrap()));
     handle.recv().unwrap()
 }
 

@@ -14,7 +14,7 @@ use tv_platform::{dirs, process, registry};
 /// Where Moonlight's settings are, below `HKEY_CURRENT_USER`.
 const KEY: &str = r"Software\Moonlight Game Streaming Project\Moonlight";
 /// The program to run instead of the installed Moonlight.
-const PROGRAM: &str = "TV_KLIENS_MOONLIGHT";
+const PROGRAM: &str = "BEAVERTV_MOONLIGHT";
 
 /// The port of Sunshine for requests without encryption.
 const PORT: u32 = 47989;

@@ -36,7 +36,7 @@ pub fn create(parent: isize) -> Option<isize> {
             lpfnWndProc: Some(messages),
             hInstance: instance,
             hbrBackground: GetStockObject(BLACK_BRUSH),
-            lpszClassName: w!("TvKliensVideo"),
+            lpszClassName: w!("BeaverTvVideo"),
             ..std::mem::zeroed()
         };
         RegisterClassW(&class);

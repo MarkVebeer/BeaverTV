@@ -3,7 +3,7 @@
 //! the Home and media buttons of remotes, hiding the mouse pointer.
 
 #[cfg(not(windows))]
-compile_error!("tv-kliens is for Windows only. Build with --target x86_64-pc-windows-gnu.");
+compile_error!("BeaverTV is for Windows only. Build with --target x86_64-pc-windows-gnu.");
 
 pub mod dirs;
 pub mod fs;

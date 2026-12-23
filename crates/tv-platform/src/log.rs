@@ -1,7 +1,7 @@
 //! The app's log: what went wrong, for looking it up afterwards.
 //!
-//! One text file in `%LOCALAPPDATA%\tv-kliens\logs`. The one before it is
-//! kept as `tv-kliens.old.log`. Use it through [`crate::log!`].
+//! One text file in `%LOCALAPPDATA%\BeaverTV\logs`. The one before it is
+//! kept as `beavertv.old.log`. Use it through [`crate::log!`].
 //!
 //! Everything goes through [`redact`] first, so sign-ins do not end up in
 //! the file, also when they are part of an address or of another program's
@@ -27,7 +27,7 @@ macro_rules! log {
 }
 
 pub fn folder() -> PathBuf {
-    let logs = crate::dirs::cache_dir("tv-kliens");
+    let logs = crate::dirs::cache_dir(crate::dirs::APP);
     logs.with_file_name("logs")
 }
 
@@ -36,7 +36,7 @@ pub fn folder() -> PathBuf {
 pub fn start() {
     let folder = folder();
     let _ = std::fs::create_dir_all(&folder);
-    let file = folder.join("tv-kliens.log");
+    let file = folder.join("beavertv.log");
     turn_over(&file);
     let _ = FILE.set(file);
     let usual = std::panic::take_hook();
@@ -55,7 +55,7 @@ fn turn_over(file: &Path) {
 
 pub fn line(text: &str) {
     let text = redact(text);
-    eprintln!("tv-kliens: {text}");
+    eprintln!("beavertv: {text}");
     let Some(file) = FILE.get() else { return };
     // One write per line: the program that answers mpv writes here too.
     let line = format!("{} {text}\r\n", now());
@@ -150,7 +150,7 @@ mod tests {
         for text in [
             "video aqz-KE-bpKQ stalled at 12.3 s",
             "curl: (7) Failed to connect to 192.168.1.20 port 8096",
-            r"no such file: C:\Users\new\tv-kliens\mpv.exe",
+            r"no such file: C:\Users\new\beavertv\mpv.exe",
             "is it on? yes",
         ] {
             assert_eq!(redact(text), text);

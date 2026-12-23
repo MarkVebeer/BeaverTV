@@ -1,12 +1,12 @@
 <div align="center">
 
-# TV kliens
+# BeaverTV
 
 **Turn a Windows PC into a TV box.**
 
 YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a controller.
 
-[![Build](https://github.com/MarkVebeer/tv-kliens/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MarkVebeer/tv-kliens/actions/workflows/build.yml)
+[![Build](https://github.com/MarkVebeer/beavertv/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MarkVebeer/beavertv/actions/workflows/build.yml)
 ![Platform: Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 ![Rust 1.95 or newer](https://img.shields.io/badge/rust-1.95%2B-B7410E?logo=rust)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22C55E)](LICENSE)
@@ -18,10 +18,10 @@ YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a c
 
 </div>
 
-TV kliens is a native Windows app written in Rust. It runs on top of your normal Windows, draws every menu itself, and never needs a mouse.
+BeaverTV is a native Windows app written in Rust. It runs on top of your normal Windows, draws every menu itself, and never needs a mouse.
 
 > [!NOTE]
-> The app is in active development, and "TV kliens" is a working title. See [Project status](#project-status).
+> The app is in active development. It was called "TV kliens" up to version 0.2.0. See [Project status](#project-status).
 
 ## Features
 
@@ -71,7 +71,7 @@ TV kliens is a native Windows app written in Rust. It runs on top of your normal
 
 ### Install
 
-1. Download `TV-kliens-…-setup.exe` from the [newest release](https://github.com/MarkVebeer/tv-kliens/releases/latest).
+1. Download `BeaverTV-…-setup.exe` from the [newest release](https://github.com/MarkVebeer/beavertv/releases/latest).
 2. Open it. It needs 64-bit Windows 10 or 11, and no administrator rights. The file is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 3. For games, also install [Moonlight](https://moonlight-stream.org) 6.2 on the same PC, and [Sunshine](https://github.com/LizardByte/Sunshine) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the gaming PC. The app finds Moonlight by itself.
 
@@ -81,11 +81,11 @@ Press <kbd>Alt</kbd>+<kbd>F4</kbd> to quit the app.
 
 ### Build from source
 
-You need [Rust](https://rustup.rs) 1.95 or newer, the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the C++ workload, and [mpv](https://mpv.io/installation/) 0.39 or newer on your `PATH` or in a folder named `mpv` next to `tv-kliens.exe`.
+You need [Rust](https://rustup.rs) 1.95 or newer, the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the C++ workload, and [mpv](https://mpv.io/installation/) 0.39 or newer on your `PATH` or in a folder named `mpv` next to `BeaverTV.exe`.
 
 ```powershell
-git clone https://github.com/MarkVebeer/tv-kliens
-cd tv-kliens
+git clone https://github.com/MarkVebeer/beavertv
+cd beavertv
 cargo run --release -p tv-app
 ```
 
@@ -155,21 +155,21 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%APPDATA%\cattube` | YouTube accounts and settings |
 | `%LOCALAPPDATA%\cattube\data` | yt-dlp, Deno, and which videos you watched and where you stopped |
 | `%APPDATA%\catfyn` | Jellyfin accounts and settings |
-| `%APPDATA%\tv-kliens` | Moonlight picture settings |
-| `%LOCALAPPDATA%\tv-kliens\logs` | The log |
+| `%APPDATA%\BeaverTV` | Moonlight picture settings |
+| `%LOCALAPPDATA%\BeaverTV\logs` | The log |
 
 Sign-ins are encrypted by Windows (DPAPI). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
 
 ## Troubleshooting
 
-The app keeps a log in `%LOCALAPPDATA%\tv-kliens\logs\tv-kliens.log`. Sign-in tokens are left out of it.
+The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in tokens are left out of it.
 
 | Problem | What to do |
 |---|---|
-| The window stays empty | The app falls back to OpenGL by itself on an error. To force it, set the environment variable `TV_KLIENS_RENDERER` to `glow`. |
+| The window stays empty | The app falls back to OpenGL by itself on an error. To force it, set the environment variable `BEAVERTV_RENDERER` to `glow`. |
 | YouTube videos stopped playing | YouTube may have changed something. The app gets a newer yt-dlp by itself. To do it now, choose **Settings › Update the player**. |
 | Videos don't start at all | With the installer: open it again, it puts mpv back. From source: run `mpv --version` in a new terminal. It should print 0.39 or newer. |
-| Moonlight is installed but not found | Set `TV_KLIENS_MOONLIGHT` to the full path of `Moonlight.exe`. |
+| Moonlight is installed but not found | Set `BEAVERTV_MOONLIGHT` to the full path of `Moonlight.exe`. |
 
 ## Architecture
 
@@ -247,7 +247,7 @@ Some tests need more than the source code, so they only run when asked for:
 
 ## Credits
 
-TV kliens stands on the work of others:
+BeaverTV stands on the work of others:
 
 | Project | Used for | Version | License |
 |---|---|---|---|
@@ -260,7 +260,7 @@ Thanks also to [mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
 ## License
 
-TV kliens is under the [MIT license](LICENSE).
+BeaverTV is under the [MIT license](LICENSE).
 
 The code taken from CatTube, Catfyn and CatOS TV is also under the MIT license, and stays under its authors' copyright. Their license texts are next to the code, in the crate folders and in [`assets`](assets/LICENSE). The Inter font has [its own license](crates/tv-ui/assets/fonts/LICENSE-Inter.txt), the SIL OFL 1.1.
 

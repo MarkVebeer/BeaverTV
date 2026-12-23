@@ -233,7 +233,7 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
 /// messages use it, and Windows does not have it. mpv reads the folder only
 /// once, before it draws its first text.
 fn font_args() -> std::io::Result<[String; 2]> {
-    let dir = tv_platform::dirs::cache_dir("tv-kliens").join("fonts");
+    let dir = tv_platform::dirs::cache_dir(tv_platform::dirs::APP).join("fonts");
     std::fs::create_dir_all(&dir)?;
     for (name, data) in tv_ui::theme::FONT_FILES {
         let path = dir.join(name);
@@ -291,7 +291,7 @@ const EXTRAS: (&str, &str) = (
 
 /// Put a control bar that is built into the program where mpv can read it.
 pub fn script(name: &str, text: &str) -> std::io::Result<PathBuf> {
-    let dir = tv_platform::dirs::cache_dir("tv-kliens");
+    let dir = tv_platform::dirs::cache_dir(tv_platform::dirs::APP);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(name);
     std::fs::write(&path, text.replace(EXTRAS.0, EXTRAS.1))?;

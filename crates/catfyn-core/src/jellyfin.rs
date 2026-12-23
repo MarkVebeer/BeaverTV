@@ -34,7 +34,7 @@ use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const CLIENT: &str = "Catfyn";
+pub const CLIENT: &str = "BeaverTV";
 /// The name Jellyfin shows for this device: the machine's hostname.
 pub fn device_name() -> String {
     tv_platform::system::hostname()
@@ -1674,7 +1674,7 @@ mod tests {
         assert!(body.contains("\"PositionTicks\":905000000") && body.contains("\"IsPaused\":true"));
         let auth = auth_value("dev", Some("tok"));
         assert!(
-            auth.starts_with("MediaBrowser Client=\"Catfyn\"") && auth.ends_with("Token=\"tok\"")
+            auth.starts_with("MediaBrowser Client=\"BeaverTV\"") && auth.ends_with("Token=\"tok\"")
         );
         // The token never appears in curl's argv.
         let cmd = request_cmd(&views_url(&a), Path::new("/run/h"), None);

@@ -1,6 +1,6 @@
 # Logos
 
-These logos belong to their owners. TV kliens uses them only to show which service a tile or a page belongs to. It is not affiliated with YouTube, Google, Jellyfin or Moonlight, and not endorsed by them. The MIT license of TV kliens does not cover them.
+These logos belong to their owners. BeaverTV uses them only to show which service a tile or a page belongs to. It is not affiliated with YouTube, Google, Jellyfin or Moonlight, and not endorsed by them. The MIT license of BeaverTV does not cover them.
 
 | Logo | Source | License |
 |---|---|---|

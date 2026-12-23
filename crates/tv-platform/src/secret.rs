@@ -13,7 +13,8 @@ use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 
-/// How an encrypted file begins. The rest is the data in hexadecimal.
+/// How an encrypted file begins. The rest is the data in hexadecimal. This
+/// has the app's first name, so that sign-ins from before BeaverTV stay.
 const MARK: &str = "tv-kliens encrypted 1\n";
 
 /// Write `text` encrypted, in one step through `tmp` (in the same folder).

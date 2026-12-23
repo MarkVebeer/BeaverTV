@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OWN = {
-    "TV kliens.txt": "LICENSE",
+    "BeaverTV.txt": "LICENSE",
     "CatTube.txt": "crates/cattube-core/LICENSE",
     "Catfyn.txt": "crates/catfyn-core/LICENSE",
     "CatOS TV.txt": "crates/tv-ui/LICENSE-CatOSTV.txt",
@@ -26,7 +26,7 @@ OWN = {
 }
 TARGET = "x86_64-pc-windows-msvc"
 LINE = "=" * 78
-INTRO = """The Rust libraries in TV kliens and their licenses. A few come without a text
+INTRO = """The Rust libraries in BeaverTV and their licenses. A few come without a text
 of their own. For those, the text of the same license further down counts.
 
 """
@@ -74,8 +74,8 @@ def main():
         f"mpv {version} is a separate program in the folder \"mpv\". It is the unchanged build of\n"
         f"the mpv project (https://mpv.io), under the GNU General Public License, version 2 or\n"
         f"later. Built into it are FFmpeg, also under the GPL, and other libraries.\n\n"
-        f"Its complete source is next to every download of TV kliens:\n"
-        f"mpv-{version}-source.tar on https://github.com/MarkVebeer/tv-kliens/releases\n\n"
+        f"Its complete source is next to every download of BeaverTV:\n"
+        f"mpv-{version}-source.tar on https://github.com/MarkVebeer/beavertv/releases\n\n"
         f"You may replace mpv.exe with another build.\n\n"
         f"The files msvcp140*.dll and vcruntime140*.dll beside it are the Microsoft Visual C++\n"
         f"runtime, under Microsoft's license for redistributable code.\n",

@@ -21,7 +21,7 @@ use tv_player::Client;
 /// A code works for about five minutes. A new one comes before that.
 pub const CODE_LIFE: Duration = Duration::from_secs(280);
 /// This TV's name on the phone.
-const NAME: &str = "TV kliens";
+const NAME: &str = "BeaverTV";
 /// The wait before trying again, doubled up to the limit.
 const RETRY: Duration = Duration::from_secs(5);
 const RETRY_LIMIT: Duration = Duration::from_secs(300);

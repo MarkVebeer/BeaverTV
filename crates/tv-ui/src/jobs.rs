@@ -46,7 +46,7 @@ impl<M: Send + 'static> Jobs<M> {
         }) {
             Ok(_) => true,
             Err(e) => {
-                eprintln!("tv-kliens: could not start background job: {e}");
+                eprintln!("beavertv: could not start background job: {e}");
                 false
             }
         }

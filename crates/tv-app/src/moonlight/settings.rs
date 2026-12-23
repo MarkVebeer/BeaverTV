@@ -131,13 +131,13 @@ impl Settings {
     }
 
     pub fn save(self) -> std::io::Result<()> {
-        std::fs::create_dir_all(dirs::config_dir("tv-kliens"))?;
+        std::fs::create_dir_all(dirs::config_dir(dirs::APP))?;
         std::fs::write(path(), self.to_conf())
     }
 }
 
 fn path() -> PathBuf {
-    dirs::config_dir("tv-kliens").join("moonlight.conf")
+    dirs::config_dir(dirs::APP).join("moonlight.conf")
 }
 
 #[cfg(test)]

@@ -136,7 +136,7 @@ def main():
                 file.result()
         (out / "README.txt").write_text(
             f"Source of mpv {VERSION} for Windows (x86_64-pc-windows-msvc), as built by the mpv\n"
-            f"project and shipped unchanged with TV kliens.\n\n"
+            f"project and shipped unchanged with BeaverTV.\n\n"
             f"The build is ci/build-win32.ps1 in mpv-{VERSION}.tar.gz.\n\n"
             + "\n".join([*found, *(f"{name}: {url}" for name, url in FILES.items())])
             + "\n",

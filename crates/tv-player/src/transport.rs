@@ -33,7 +33,7 @@ pub fn unique_address() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let name = format!(
-        "tv-kliens-mpv-{}-{}-{nanos:x}",
+        "beavertv-mpv-{}-{}-{nanos:x}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );

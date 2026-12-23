@@ -91,7 +91,7 @@ type Watching = JoinHandle<(Player, Session, Exit, Ended)>;
 
 /// A player with the fake yt-dlp and a server with these faults.
 fn stage(name: &str, height: u32, faults: &[(&'static str, Fault)]) -> Stage {
-    let data = std::env::temp_dir().join(format!("tv-kliens-stress-{name}"));
+    let data = std::env::temp_dir().join(format!("beavertv-stress-{name}"));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
     // How deep the test program lies in `target` depends on Cargo's version.

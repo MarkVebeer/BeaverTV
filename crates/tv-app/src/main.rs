@@ -33,9 +33,9 @@ use tv_ui::canvas::Canvas;
 use tv_ui::{motion, theme};
 use youtube::YouTube;
 
-const TITLE: &str = "TV kliens";
+const TITLE: &str = "BeaverTV";
 /// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
-const RENDERER: &str = "TV_KLIENS_RENDERER";
+const RENDERER: &str = "BEAVERTV_RENDERER";
 
 /// The home screen's tiles, from left to right. `window` is the app's own.
 fn apps(ctx: &egui::Context, window: isize) -> Vec<App> {
@@ -162,6 +162,7 @@ impl eframe::App for Window {
 }
 
 fn main() -> eframe::Result {
+    tv_platform::dirs::adopt_old();
     tv_platform::log::start();
     // mpv asks this program for a video's streams (`youtube::links`).
     if let Some(code) = youtube::links::answer() {

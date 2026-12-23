@@ -1,6 +1,6 @@
 ; The installer: one file for one Windows user, without administrator rights.
 ; build.ps1 gathers the files and runs it:
-;   makensis -DVERSION=1.2.3 -DFILES=<folder> -DOUT=<setup.exe> tv-kliens.nsi
+;   makensis -DVERSION=1.2.3 -DFILES=<folder> -DOUT=<setup.exe> beavertv.nsi
 ; Setup.exe /S installs without a window.
 
 Unicode true
@@ -13,8 +13,8 @@ ManifestDPIAware true
 !include WinVer.nsh
 !include FileFunc.nsh
 
-!define NAME "TV kliens"
-!define EXE "tv-kliens.exe"
+!define NAME "BeaverTV"
+!define EXE "BeaverTV.exe"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -30,8 +30,8 @@ VIAddVersionKey FileVersion "${VERSION}"
 VIAddVersionKey FileDescription "${NAME} setup"
 VIAddVersionKey LegalCopyright "MIT license, see the licenses folder"
 
-!define MUI_ICON "${FILES}\tv-kliens.ico"
-!define MUI_UNICON "${FILES}\tv-kliens.ico"
+!define MUI_ICON "${FILES}\beavertv.ico"
+!define MUI_UNICON "${FILES}\beavertv.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "welcome.bmp"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "welcome.bmp"
 !define MUI_ABORTWARNING
@@ -72,20 +72,20 @@ Section "${NAME}" MAIN
   !insertmacro WAIT_FOR_CLOSE
   SetOutPath "$INSTDIR"
   File "${FILES}\${EXE}"
-  File "${FILES}\tv-kliens.ico"
+  File "${FILES}\beavertv.ico"
   SetOutPath "$INSTDIR\mpv"
   File "${FILES}\mpv\*.*"
   SetOutPath "$INSTDIR\licenses"
   File "${FILES}\licenses\*.*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\tv-kliens.ico"
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\beavertv.ico"
 
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\tv-kliens.ico"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\beavertv.ico"
   WriteRegStr HKCU "${UNINSTALL}" "Publisher" "MarkVebeer"
-  WriteRegStr HKCU "${UNINSTALL}" "URLInfoAbout" "https://github.com/MarkVebeer/tv-kliens"
+  WriteRegStr HKCU "${UNINSTALL}" "URLInfoAbout" "https://github.com/MarkVebeer/beavertv"
   WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -97,7 +97,7 @@ Section "${NAME}" MAIN
 SectionEnd
 
 Section "Desktop shortcut" DESKTOP
-  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\tv-kliens.ico"
+  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\beavertv.ico"
 SectionEnd
 
 Section /o "Start with Windows" AUTOSTART
@@ -143,7 +143,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\mpv"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\${EXE}"
-  Delete "$INSTDIR\tv-kliens.ico"
+  Delete "$INSTDIR\beavertv.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"

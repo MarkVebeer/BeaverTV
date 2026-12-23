@@ -28,7 +28,7 @@ pub fn draw(c: &Canvas, shell: &Shell) {
 fn top_bar(c: &Canvas) {
     let (y, h) = (24.0, 52.0);
     let cy = y + h / 2.0;
-    let name_w = c.text_width("TV kliens", 18.0, Weight::Semibold);
+    let name_w = c.text_width("BeaverTV", 18.0, Weight::Semibold);
     c.glass(c.r(52.0, y, 56.0 + name_w + 22.0, h), h / 2.0);
     let mark = c.r(64.0, cy - 16.0, 32.0, 32.0);
     c.fill(mark, 9.6, theme::accent());
@@ -37,7 +37,7 @@ fn top_bar(c: &Canvas) {
         108.0,
         cy,
         Align2::LEFT_CENTER,
-        "TV kliens",
+        "BeaverTV",
         18.0,
         theme::text(),
         Weight::Semibold,
