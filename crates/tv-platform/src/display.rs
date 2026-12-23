@@ -10,13 +10,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
 };
-
 use windows_sys::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 
 /// `DM_INTERLACED`: half of the lines at a time.
 const INTERLACED: u32 = 2;
 
-/// `\\\\.\\DISPLAY1` and the like, with a zero at the end.
+/// `\\.\DISPLAY1` and the like, with a zero at the end.
 type Name = [u16; 32];
 
 /// A screen.
@@ -61,31 +60,26 @@ impl Screen {
             .find(|name| monitors(name).any(|m| m == monitor))
     }
 
-    fn mode(&self, number: u32) -> Option<DEVMODEW> {
-        let name = self.name()?;
-        let mut mode = DEVMODEW {
-            dmSize: size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        // SAFETY: the name ends with a zero, and `mode` says how big it is.
-        let ok = unsafe { EnumDisplaySettingsW(name.as_ptr(), number, &mut mode) };
-        (ok != 0).then_some(mode)
+    fn mode(&self) -> Option<DEVMODEW> {
+        mode(&self.name()?, ENUM_CURRENT_SETTINGS)
     }
 
     /// The rate now.
     pub fn rate(&self) -> Option<u32> {
-        self.mode(ENUM_CURRENT_SETTINGS)
-            .map(|m| m.dmDisplayFrequency)
+        self.mode().map(|m| m.dmDisplayFrequency)
     }
 
     /// Every rate that the screen has in the resolution of now.
     pub fn rates(&self) -> Vec<u32> {
-        let Some(now) = self.mode(ENUM_CURRENT_SETTINGS) else {
+        let Some(name) = self.name() else {
+            return Vec::new();
+        };
+        let Some(now) = mode(&name, ENUM_CURRENT_SETTINGS) else {
             return Vec::new();
         };
         let picture = |m: &DEVMODEW| (m.dmPelsWidth, m.dmPelsHeight, m.dmBitsPerPel);
         let mut rates: Vec<u32> = (0..)
-            .map_while(|number| self.mode(number))
+            .map_while(|number| mode(&name, number))
             // SAFETY: for a screen, Windows fills in this side of the union.
             .filter(|m| unsafe { m.Anonymous2.dmDisplayFlags } & INTERLACED == 0)
             .filter(|m| picture(m) == picture(&now))
@@ -99,7 +93,7 @@ impl Screen {
     /// Change the rate for now. Windows does not save it, and takes it back
     /// when this program ends. The screen can be black for a moment.
     pub fn set_rate(&self, rate: u32) -> bool {
-        let Some(mut mode) = self.mode(ENUM_CURRENT_SETTINGS) else {
+        let Some(mut mode) = self.mode() else {
             return false;
         };
         mode.dmDisplayFrequency = rate;
@@ -127,6 +121,17 @@ impl Screen {
         }
         answer == DISP_CHANGE_SUCCESSFUL
     }
+}
+
+/// One of the modes of the screen with this name.
+fn mode(name: &Name, number: u32) -> Option<DEVMODEW> {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: the name ends with a zero, and `mode` says how big it is.
+    let ok = unsafe { EnumDisplaySettingsW(name.as_ptr(), number, &mut mode) };
+    (ok != 0).then_some(mode)
 }
 
 /// The monitors that show the screen with this name.
