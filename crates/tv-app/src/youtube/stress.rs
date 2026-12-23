@@ -94,9 +94,13 @@ fn stage(name: &str, height: u32, faults: &[(&'static str, Fault)]) -> Stage {
     let data = std::env::temp_dir().join(format!("tv-kliens-stress-{name}"));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
+    // How deep the test program lies in `target` depends on Cargo's version.
     let fake = std::env::current_exe()
         .unwrap()
-        .with_file_name("../examples/fake-yt-dlp.exe");
+        .ancestors()
+        .map(|folder| folder.join("examples/fake-yt-dlp.exe"))
+        .find(|file| file.is_file())
+        .expect("Cargo builds the example with the tests");
     std::fs::copy(fake, data.join("yt-dlp.exe")).unwrap();
     // No download of the real one.
     std::fs::write(data.join("yt-dlp.checked"), "").unwrap();

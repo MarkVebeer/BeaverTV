@@ -268,6 +268,10 @@ impl Player {
                 (*name).into(),
             ])?;
         }
+        // From 0.42 on, mpv has a second way to load from the net. It ignores
+        // `stream-lavf-o`, so it gives up where the sections want it to try
+        // again. Older versions do not know the option.
+        let _ = client.set_property("curl-enabled", false);
         // Only for the log.
         let _ = client.command(&["request_log_messages".into(), "error".into()]);
         for (key, command) in KEYS {

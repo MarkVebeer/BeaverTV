@@ -1,0 +1,49 @@
+# A tag like v0.2.0 makes a release with the installer. The version comes from
+# the tag and must match crates/tv-app/Cargo.toml.
+# Started by hand, it only builds the installer and keeps it for a week.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          $version = [regex]::Match((Get-Content crates/tv-app/Cargo.toml -Raw), '(?m)^version = "(.+)"').Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+              throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version"
+          }
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - name: Get NSIS
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis --yes --no-progress }
+      - run: installer\build.ps1
+      - name: Try the installer
+        run: installer\test.ps1
+      - name: Get the source of mpv
+        run: python installer/mpv-sources.py target/installer/mpv-0.42.0-source.tar
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: target/installer/*-setup.exe
+          retention-days: 7
+          compression-level: 0
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-Item target\installer\*-setup.exe, target\installer\*-source.tar
+          gh release create $env:GITHUB_REF_NAME $files --title "TV kliens $env:GITHUB_REF_NAME" --generate-notes --notes-file installer\release-notes.md
+          exit $LASTEXITCODE

@@ -111,7 +111,7 @@ pub fn mpv_args(data: &Path, osd_script: &Path, accent: (u8, u8, u8)) -> Vec<Str
         "--ytdl=yes".into(),
         format!("--script={}", osd_script.display()),
         format!(
-            "--script-opts=ytdl_hook-ytdl_path={},ytdl_hook-try_ytdl_first=yes,cattube_osd-accent={r:02x}{g:02x}{b:02x},cattube_osd-position_dir={}",
+            "--script-opts=ytdl_hook-ytdl_path={},ytdl_hook-try_ytdl_first=yes,ytdl_hook-all_formats=no,cattube_osd-accent={r:02x}{g:02x}{b:02x},cattube_osd-position_dir={}",
             quoted(&links::program(data)),
             quoted(&data.join("positions")),
         ),
