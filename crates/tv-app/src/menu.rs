@@ -453,14 +453,16 @@ fn settings_path() -> PathBuf {
     dirs::config_dir(dirs::APP).join("app.conf")
 }
 
-/// `None`, the home screen, for anything unknown.
-fn parse_open_at(text: &str, apps: &[&str]) -> Option<usize> {
-    let name = text
-        .lines()
+/// The value of `key` in the settings file.
+fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
         .filter_map(|l| l.split_once('='))
-        .find(|(key, _)| key.trim() == "open_at")?
-        .1
-        .trim();
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim())
+}
+
+fn parse_open_at(text: &str, apps: &[&str]) -> Option<usize> {
+    let name = value(text, "open_at")?;
     apps.iter().position(|a| *a == name)
 }
 
