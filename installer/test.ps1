@@ -1,6 +1,7 @@
 # Updates TV kliens 0.2.0 to what build.ps1 made, looks at it, starts it and
-# removes it again. Only for a computer without either app, such as GitHub's.
-# It downloads 0.2.0 with gh, which needs GH_TOKEN and GITHUB_REPOSITORY.
+# removes it again. Only for a computer without either app, such as a virtual
+# machine: it stops when it finds one of them or their settings.
+# It downloads 0.2.0 with gh, which has to be signed in.
 $ErrorActionPreference = 'Stop'
 $setup = Get-Item "$PSScriptRoot\..\target\installer\*-setup.exe" | Select-Object -First 1
 $app = "$env:LOCALAPPDATA\Programs\BeaverTV"
@@ -33,7 +34,7 @@ function StartsWithWindows($name) {
 
 # Someone with 0.2.0, who starts it with Windows and has no desktop icon.
 $download = "$PSScriptRoot\..\target\old-setup"
-gh release download v0.2.0 --repo $env:GITHUB_REPOSITORY --pattern '*-setup.exe' --dir $download --clobber
+gh release download v0.2.0 --repo MarkVebeer/BeaverTV --pattern '*-setup.exe' --dir $download --clobber
 if ($LASTEXITCODE) { throw 'Could not download 0.2.0' }
 Install 'install 0.2.0' (Get-Item "$download\*-setup.exe").FullName
 Check '0.2.0 is there' (Test-Path "$old\tv-kliens.exe")
