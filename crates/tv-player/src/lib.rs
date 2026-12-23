@@ -12,4 +12,6 @@ mod process;
 pub mod transport;
 
 pub use client::{Client, Value};
-pub use player::{Config, EndReason, Event, Media, PlayOptions, Player, State, Subtitle};
+pub use player::{
+    Config, DOLBY_DTS, EndReason, Event, Media, PlayOptions, Player, State, Subtitle,
+};

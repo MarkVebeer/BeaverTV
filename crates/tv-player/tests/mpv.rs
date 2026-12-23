@@ -7,7 +7,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use tv_player::json::Json;
-use tv_player::{Config, EndReason, Event, Media, PlayOptions, Player, Subtitle};
+use tv_player::{Config, DOLBY_DTS, EndReason, Event, Media, PlayOptions, Player, Subtitle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -30,6 +30,9 @@ fn player() -> Player {
     player.start().unwrap();
     player
 }
+
+/// Six silent seconds with Dolby Digital 5.1.
+const DOLBY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dolby.mkv");
 
 fn wait_for(player: &Player, what: &str, matches: impl Fn(&Event) -> bool) -> Event {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -97,6 +100,47 @@ fn one_mpv_plays_video_after_video() {
 
     play(&mut player, &PlayOptions::default());
     assert_eq!(pid(&player), first_pid);
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn dolby_goes_on_undecoded_only_where_it_is_asked_for() {
+    let mut player = player();
+    let client = player.client().unwrap().clone();
+    let format = || {
+        let format = client.get_property("audio-out-params/format").ok();
+        format.and_then(|f| f.as_str().map(str::to_string))
+    };
+    let undecoded = || format().map(|f| f == "spdif-ac3");
+    let mut open = |codecs: &str| {
+        let options = PlayOptions {
+            options: vec![("audio-spdif".into(), codecs.into())],
+            ..PlayOptions::default()
+        };
+        let file = Media::File(Path::new(DOLBY));
+        let id = player.play(file, &options).unwrap();
+        wait_for(&player, "loaded", |e| *e == Event::Loaded { id });
+    };
+    open(DOLBY_DTS);
+    until("passthrough", || undecoded() == Some(true));
+
+    // Another speed needs decoded sound. The video goes on.
+    let set = |codecs: &str| {
+        let option = "file-local-options/audio-spdif";
+        client.set_property(option, codecs).unwrap();
+    };
+    set("");
+    client.set_property("speed", 2.0).unwrap();
+    until("decoded", || undecoded() == Some(false));
+    client.set_property("speed", 1.0).unwrap();
+    set(DOLBY_DTS);
+    until("passthrough again", || undecoded() == Some(true));
+    let place = || client.get_property("time-pos").ok()?.as_f64();
+    let before = place().unwrap();
+    until("the video goes on", || place().is_some_and(|p| p > before));
+
+    open("");
+    until("decoded in the next video", || undecoded() == Some(false));
 }
 
 #[test]

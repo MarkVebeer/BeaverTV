@@ -19,6 +19,11 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// prefix is newer than mpv 0.37.)
 const TOGGLE_PAUSE: &str = "ignore; cycle pause";
 
+/// For mpv's `audio-spdif`: every kind of Dolby and DTS that an amplifier may
+/// take as it is. mpv then has the sound device to itself. It decodes the
+/// sound as usual when the device refuses.
+pub const DOLBY_DTS: &str = "ac3,eac3,truehd,dts-hd";
+
 /// What mpv does with the keys it gets. Back and Home only report to
 /// the app, which decides what they mean on the current screen.
 const KEYS: &[(&str, &str)] = &[
