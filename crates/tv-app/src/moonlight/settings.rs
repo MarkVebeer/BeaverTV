@@ -91,6 +91,10 @@ impl Settings {
             "--display-mode".into(),
             "borderless".into(),
             if self.hdr { "--hdr" } else { "--no-hdr" }.into(),
+            // On the graphics card, and on the processor only where the card
+            // cannot, whatever Moonlight's own settings say.
+            "--video-decoder".into(),
+            "auto".into(),
             // Home leaves the game running; closing it is a button here.
             "--no-quit-after".into(),
         ];
