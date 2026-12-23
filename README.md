@@ -9,6 +9,7 @@ YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a c
 [![Build](https://github.com/MarkVebeer/tv-kliens/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MarkVebeer/tv-kliens/actions/workflows/build.yml)
 ![Platform: Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 ![Rust 1.95 or newer](https://img.shields.io/badge/rust-1.95%2B-B7410E?logo=rust)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22C55E)](LICENSE)
 ![Status: in development](https://img.shields.io/badge/status-in%20development-F59E0B)
 
 [Features](#features) · [Getting started](#getting-started) · [Controls](#controls) · [Setup](#setting-up-each-section) · [Architecture](#architecture) · [Development](#development)
@@ -238,7 +239,9 @@ Thanks also to [mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 
 ## License
 
-The code taken from CatTube, Catfyn and CatOS TV is under the MIT license. The license texts are next to the code, in the crate folders and in [`assets`](assets/LICENSE). The repository as a whole has no license file yet.
+TV kliens is under the [MIT license](LICENSE).
+
+The code taken from CatTube, Catfyn and CatOS TV is also under the MIT license, and stays under its authors' copyright. Their license texts are next to the code, in the crate folders and in [`assets`](assets/LICENSE). The Inter font has [its own license](crates/tv-ui/assets/fonts/LICENSE-Inter.txt), the SIL OFL 1.1.
 
 mpv is not included. It is under the GPL, and [the tv-player README](crates/tv-player/README.md#bundling-mpv) lists what applies if it is ever shipped with the app.
 
