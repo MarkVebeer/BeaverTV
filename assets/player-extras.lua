@@ -187,13 +187,12 @@ function subtitles.new_video()
     mp.set_property_number("sub-delay", 0)
 end
 
--- They move up above the controls while those show.
-local sub_margin = nil
+-- They move up above the controls while those show. `sub-pos` moves a line that
+-- is on screen already, `sub-margin-y` only the next one.
 function subtitles.lift(up)
-    if sub_margin == nil then sub_margin = mp.get_property_number("sub-margin-y", 22) end
-    local want = up and 190 or sub_margin
-    if mp.get_property_number("sub-margin-y", want) ~= want then
-        mp.set_property_number("sub-margin-y", want)
+    local want = up and 80 or 100
+    if mp.get_property_number("sub-pos", want) ~= want then
+        mp.set_property_number("sub-pos", want)
     end
 end
 
