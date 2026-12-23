@@ -123,3 +123,29 @@ fn a_silent_mpv_times_out_and_later_replies_do_not_mix() {
     drop(client);
     server.join().unwrap();
 }
+
+#[test]
+fn an_mpv_that_takes_nothing_holds_nobody_up() {
+    let address = unique_address();
+    let (done, wait) = channel::<()>();
+    let server = serve(&address, move |_pipe| {
+        let _ = wait.recv();
+    });
+    let client = Client::new(Stream::connect(&address).unwrap(), |_| {}).unwrap();
+    let started = Instant::now();
+    // Much more than the pipe holds.
+    let long = "x".repeat(1000);
+    for _ in 0..100 {
+        client
+            .send(&["keypress".into(), long.as_str().into()])
+            .unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_millis(500));
+    // Then the connection is given up, and that fails what waits.
+    assert!(client.get_property("pid").is_err());
+    assert!(client.send(&["keypress".into()]).is_err());
+    assert!(started.elapsed() < Duration::from_secs(3));
+    drop(client);
+    drop(done);
+    server.join().unwrap();
+}

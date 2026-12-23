@@ -5,7 +5,7 @@ use crate::transport::Stream;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -68,12 +68,21 @@ struct Shared {
     pending: Pending,
 }
 
-/// One connection. A thread reads it for as long as it is open.
+impl Shared {
+    fn is_closed(&self) -> bool {
+        self.pending.lock().unwrap().is_none()
+    }
+}
+
+/// One connection. A thread reads it for as long as it is open, and another
+/// one writes: an mpv that hangs takes nothing, and must not hold up the
+/// thread that draws.
 pub struct Client {
     shared: Arc<Shared>,
-    write: Mutex<()>,
+    /// `None` only while it is dropped.
+    lines: Option<Sender<String>>,
     next_id: AtomicU64,
-    reader: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Client {
@@ -97,12 +106,20 @@ impl Client {
                 *for_reader.pending.lock().unwrap() = None;
                 on_event(None);
             })?;
-        Ok(Self {
+        let mut client = Self {
             shared,
-            write: Mutex::new(()),
+            lines: None,
             next_id: AtomicU64::new(1),
-            reader: Some(reader),
-        })
+            threads: vec![reader],
+        };
+        let (lines, queue) = channel();
+        let shared = client.shared.clone();
+        let writer = std::thread::Builder::new()
+            .name("mpv-ipc-write".into())
+            .spawn(move || write_loop(&shared.stream, &queue))?;
+        client.lines = Some(lines);
+        client.threads.push(writer);
+        Ok(client)
     }
 
     /// Runs a command with positional arguments.
@@ -143,7 +160,6 @@ impl Client {
     }
 
     fn request(&self, command: &str) -> io::Result<Json> {
-        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "mpv is not running");
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (send, receive) = sync_channel(1);
         self.shared
@@ -169,28 +185,35 @@ impl Client {
             }
         }
     }
-}
 
-impl Client {
     fn write(&self, command: &str, id: u64) -> io::Result<()> {
         let line = format!("{{\"command\":{command},\"request_id\":{id}}}\n");
-        let written = {
-            let _one_line_at_a_time = self.write.lock().unwrap();
-            self.shared.stream.write_all(line.as_bytes())
-        };
-        if written.is_err() {
-            // Part of a line may be out, so the stream is of no more use.
-            self.shared.stream.close();
+        match &self.lines {
+            Some(lines) if !self.shared.is_closed() => lines.send(line).map_err(|_| closed()),
+            _ => Err(closed()),
         }
-        written
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.stream.close();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+        self.lines = None;
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn closed() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "mpv is not running")
+}
+
+fn write_loop(stream: &Stream, lines: &Receiver<String>) {
+    for line in lines {
+        if stream.write_all(line.as_bytes()).is_err() {
+            // Part of a line may be out, so the stream is of no more use.
+            return stream.close();
         }
     }
 }
