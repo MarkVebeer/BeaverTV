@@ -73,9 +73,12 @@ pub enum Exit {
     Home,
     /// It could not play. A sentence for the user.
     Failed(String),
+    /// mpv went away. The session wants to go on in a new one. Never comes
+    /// out of [`Playback::finished`].
+    Again,
 }
 
-type Session = Box<dyn FnOnce(&mut Player) -> Exit + Send>;
+type Session = Box<dyn FnMut(&mut Player) -> Exit + Send>;
 
 #[derive(Default)]
 struct Shared {
@@ -106,7 +109,7 @@ impl Playback {
     pub fn new(ctx: &egui::Context, mut config: Config) -> Self {
         match font_args() {
             Ok(args) => config.extra_args.extend(args),
-            Err(e) => eprintln!("tv-kliens: the player has no font ({e})"),
+            Err(e) => tv_platform::log!("the player has no font ({e})"),
         }
         let config = Config {
             window: WINDOW.get().copied(),
@@ -120,7 +123,7 @@ impl Playback {
     }
 
     /// Watch something. Ignored while another session runs.
-    pub fn run(&self, session: impl FnOnce(&mut Player) -> Exit + Send + 'static) {
+    pub fn run(&self, session: impl FnMut(&mut Player) -> Exit + Send + 'static) {
         if self.shared.active.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -193,25 +196,33 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
     let mut player = Player::new(config);
     let _ = shared.events.set(player.sender());
     start(&mut player, shared);
-    while let Ok(session) = queue.recv() {
+    while let Ok(mut session) = queue.recv() {
         // What the last video left behind.
         while player.poll_event().is_some() {}
-        // mpv may have gone since then. Home counts while it starts.
-        let error = start(&mut player, shared);
-        let mut home = false;
-        while let Some(event) = player.poll_event() {
-            home |= event == Event::Home;
-        }
-        let exit = match error {
-            _ if home => Exit::Home,
-            Some(e) => Exit::Failed(format!("The player did not start ({e})")),
-            None => {
-                set_playing(player.client().ok().cloned());
-                session(&mut player)
+        let exit = loop {
+            // mpv may have gone since then. Home counts while it starts.
+            let error = start(&mut player, shared);
+            let mut home = false;
+            while let Some(event) = player.poll_event() {
+                home |= event == Event::Home;
+            }
+            let exit = match error {
+                _ if home => Exit::Home,
+                Some(e) => Exit::Failed(format!("The player did not start ({e})")),
+                None => {
+                    set_playing(player.client().ok().cloned());
+                    session(&mut player)
+                }
+            };
+            if exit != Exit::Again {
+                break exit;
             }
         };
         set_playing(None);
         let _ = player.stop();
+        if let Exit::Failed(why) = &exit {
+            tv_platform::log!("playback failed: {why}");
+        }
         *shared.exit() = Some(exit);
         shared.active.store(false, Ordering::SeqCst);
         ctx.request_repaint();
@@ -272,11 +283,17 @@ pub fn wait_for<T: Send + 'static>(
     }
 }
 
-/// Put a script that is built into the program where mpv can read it.
+/// The part that both control bars have.
+const EXTRAS: (&str, &str) = (
+    "--@include player-extras.lua",
+    include_str!("../../../assets/player-extras.lua"),
+);
+
+/// Put a control bar that is built into the program where mpv can read it.
 pub fn script(name: &str, text: &str) -> std::io::Result<PathBuf> {
     let dir = tv_platform::dirs::cache_dir("tv-kliens");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(name);
-    std::fs::write(&path, text)?;
+    std::fs::write(&path, text.replace(EXTRAS.0, EXTRAS.1))?;
     Ok(path)
 }

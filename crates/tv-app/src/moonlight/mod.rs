@@ -58,6 +58,8 @@ enum Msg {
         ok: bool,
         then: Option<Game>,
     },
+    /// A sentence for the user.
+    Say(String),
 }
 
 pub struct Moonlight {
@@ -71,8 +73,9 @@ pub struct Moonlight {
     stream: Option<Stream>,
     /// Home has already closed this section for the running stream.
     left: bool,
-    /// The game on screen.
+    /// The game on screen, and the PC it runs on.
     title: String,
+    pc: String,
     /// The number of the last pairing, and how to end it.
     pairing: (u32, Arc<AtomicBool>),
     looked: Instant,
@@ -93,6 +96,7 @@ impl Moonlight {
             stream: None,
             left: false,
             title: String::new(),
+            pc: String::new(),
             pairing: (0, Arc::default()),
             looked: Instant::now(),
             fetched: Instant::now(),
@@ -217,8 +221,27 @@ impl Moonlight {
             .args(self.state.settings.args(screen));
         self.toast = None;
         self.title.clone_from(&game.name);
+        self.pc = uuid.into();
         self.left = false;
         self.stream = Some(Stream::start(ctx, self.window, command));
+    }
+
+    /// The stream ended before it began: say whether the PC is there at all.
+    fn find_out_why(&self) {
+        let (pc, game) = (self.pc.clone(), self.title.clone());
+        self.jobs.spawn(move || {
+            let host = hosts::known().into_iter().find(|h| h.uuid == pc);
+            let on = host
+                .as_ref()
+                .is_some_and(|h| hosts::look(&h.addresses).is_some());
+            let name = host.map_or_else(|| "The PC".into(), |h| h.name);
+            tv_platform::log!("Moonlight: no picture from {name}, answers: {on}");
+            Msg::Say(if on {
+                format!("{name} did not start {game}. Please try again")
+            } else {
+                format!("{name} does not answer. Is it turned on?")
+            })
+        });
     }
 
     fn close_game(&self, uuid: String, then: Option<Game>) {
@@ -239,6 +262,7 @@ impl Moonlight {
                 }
                 return;
             }
+            Msg::Say(text) => return self.say(text),
             Msg::Games(uuid, fetched) => return self.state.on_games(&uuid, fetched),
             Msg::Found(address, info) => self.state.on_found(&address, info),
             Msg::Paired(number, result) => {
@@ -296,9 +320,13 @@ impl Section for Moonlight {
         };
         let home = stream.home_pressed();
         if let Some(exit) = stream.exit().cloned() {
+            let never_came = stream.never_came();
             self.stream = None;
             if let Exit::Failed(why) = exit {
+                tv_platform::log!("Moonlight: {why}");
                 self.say(why);
+            } else if never_came {
+                self.find_out_why();
             }
             // A cover may have come, and the game still runs or not.
             self.refresh();

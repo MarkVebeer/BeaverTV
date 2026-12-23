@@ -22,6 +22,8 @@ const LISTEN: Duration = Duration::from_secs(330);
 /// No list or picture comes near this many bytes.
 const MAX_REPLY: u64 = 32 * 1024 * 1024;
 
+pub const NO_INTERNET: &str = "No internet connection. Check the network";
+
 type Reply = ureq::http::Response<ureq::Body>;
 
 /// Which of YouTube's own apps a request speaks as.
@@ -73,6 +75,7 @@ pub fn run(cmd: &Cmd) -> Result<String, String> {
 
 /// A request's failure in a sentence for the TV.
 pub fn friendly(t: &str) -> String {
+    tv_platform::log!("YouTube request failed: {t}");
     let t = t.to_ascii_lowercase();
     if t.contains("could not resolve")
         || t.contains("host not found")
@@ -81,11 +84,15 @@ pub fn friendly(t: &str) -> String {
         || t.contains("failed to connect")
         || t.contains("network is unreachable")
     {
-        "No internet connection".into()
+        NO_INTERNET.into()
     } else if t.contains("timed out") || t.contains("timeout") {
         "YouTube took too long to answer".into()
     } else if t.contains("401") || t.contains("403") {
         "YouTube said no (sign in again?)".into()
+    } else if t.contains("429") {
+        "YouTube wants a break. Try again in a few minutes".into()
+    } else if t.contains("error: 5") {
+        "YouTube has a problem right now. Try again later".into()
     } else {
         "YouTube didn't answer properly".into()
     }
@@ -355,10 +362,8 @@ mod tests {
 
     #[test]
     fn failures_read_as_sentences() {
-        assert_eq!(
-            friendly("curl: (6) Could not resolve host"),
-            "No internet connection"
-        );
+        assert_eq!(friendly("curl: (6) Could not resolve host"), NO_INTERNET);
+        assert!(friendly("error: 503").contains("has a problem"));
         assert_eq!(friendly("error: 401"), "YouTube said no (sign in again?)");
     }
 }

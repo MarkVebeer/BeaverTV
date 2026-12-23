@@ -14,6 +14,7 @@ mod pad;
 mod playback;
 mod section;
 mod shell;
+mod skip;
 mod youtube;
 
 use eframe::egui;
@@ -156,10 +157,12 @@ impl eframe::App for Window {
 }
 
 fn main() -> eframe::Result {
+    tv_platform::log::start();
     // mpv asks this program for a video's streams (`youtube::links`).
     if let Some(code) = youtube::links::answer() {
         std::process::exit(code);
     }
+    tv_platform::log!("version {} starts", env!("CARGO_PKG_VERSION"));
     let chosen = std::env::var(RENDERER).ok();
     let renderer = match chosen.as_deref() {
         Some("glow") => eframe::Renderer::Glow,
@@ -178,7 +181,7 @@ fn main() -> eframe::Result {
         && chosen.is_none()
     {
         // The event loop cannot start twice in one process.
-        eprintln!("tv-kliens: wgpu failed ({e}), trying OpenGL");
+        tv_platform::log!("wgpu failed ({e}), trying OpenGL");
         if let Ok(exe) = std::env::current_exe()
             && std::process::Command::new(exe)
                 .env(RENDERER, "glow")

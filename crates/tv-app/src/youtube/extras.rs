@@ -49,7 +49,7 @@ impl Mpv {
 
     pub fn set(&self, name: &str, value: &str) {
         if let Err(e) = self.0.set_property(name, value) {
-            eprintln!("youtube: mpv did not take {name} ({e})");
+            tv_platform::log!("mpv did not take {name} ({e})");
         }
     }
 
@@ -59,7 +59,7 @@ impl Mpv {
             .map(|(k, v)| (k, Value::Str(v)))
             .collect();
         if let Err(e) = self.0.set_property(name, Value::Map(entries)) {
-            eprintln!("youtube: mpv did not take {name} ({e})");
+            tv_platform::log!("mpv did not take {name} ({e})");
         }
     }
 

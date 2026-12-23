@@ -211,149 +211,6 @@ pub const REGIONS: [&str; 17] = [
 
 pub const SPEEDS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 
-// ------------------------------------------------------------------ mpv
-
-/// Everything that shapes one playback.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlayOptions {
-    /// How much to load ahead, in MiB (the Buffer setting).
-    pub buffer_mib: u32,
-    pub video_id: String,
-    pub title: String,
-    pub start: f64,
-    pub speed: f64,
-    pub max_height: u32,
-    pub codec: Codec,
-    pub hdr: bool,
-    /// Subtitle languages to fetch ("en"); empty = none.
-    pub sub_langs: String,
-    pub subs_on: bool,
-    /// `RRGGBB` for the control bar.
-    pub accent: String,
-    /// Back hides the video (it plays on behind CatTube's list) instead
-    /// of stopping it: on CatosTV, which can bring it back.
-    pub hide_on_back: bool,
-}
-
-/// mpv's command line for a video. `data` holds yt-dlp, `ui` the control
-/// bar script and key bindings, `js` the runtime for yt-dlp.
-pub fn mpv_argv(
-    o: &PlayOptions,
-    data: &Path,
-    ui: &Path,
-    socket: &Path,
-    js: Option<&str>,
-) -> Vec<String> {
-    let mut v: Vec<String> = [
-        "mpv",
-        "--fullscreen",
-        "--force-window=immediate",
-        // A video that fails to open leaves the player waiting, so the
-        // watcher can load it again; the watcher closes it when done.
-        "--idle=yes",
-        // Let the watcher check the last frame before deciding how playback ended.
-        "--keep-open=yes",
-        "--loop-file=no",
-        // CatTube keeps its own places; a system mpv.conf that saves and
-        // restores them (volume too) would fight the start time and the
-        // phone remote's volume.
-        "--save-position-on-quit=no",
-        "--resume-playback=no",
-        "--no-terminal",
-        "--osc=no",
-        "--cache=yes",
-        // YouTube's video addresses only work a few seconds after they are
-        // handed out (yt-dlp's "available_at"); until then they answer
-        // 403. Ask again for up to 12 s instead of giving up.
-        "--stream-lavf-o=reconnect=1,reconnect_on_http_error=403,reconnect_delay_max=12",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    v.push(format!(
-        "--demuxer-max-bytes={}MiB",
-        o.buffer_mib.clamp(16, 1024)
-    ));
-    v.push(format!(
-        "--demuxer-max-back-bytes={}MiB",
-        (o.buffer_mib / 4).clamp(8, 256)
-    ));
-    v.push(format!("--input-ipc-server={}", socket.display()));
-    v.push(format!(
-        "--input-conf={}",
-        ui.join("cattube-input.conf").display()
-    ));
-    v.push(format!("--script={}", ui.join("cattube-osd.lua").display()));
-    let accent: String = o
-        .accent
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .take(6)
-        .collect();
-    let mut opts = vec![
-        format!("ytdl_hook-ytdl_path={}", yt_dlp_path(data).display()),
-        "ytdl_hook-try_ytdl_first=yes".to_string(),
-    ];
-    if accent.len() == 6 {
-        opts.push(format!("cattube_osd-accent={accent}"));
-    }
-    if o.hide_on_back {
-        opts.push("cattube_osd-hide=yes".to_string());
-    }
-    opts.push(format!(
-        "cattube_osd-position_dir={}",
-        data.join("positions").display()
-    ));
-    v.push(format!(
-        "--ytdl-format={}",
-        format_string(o.max_height, o.codec, o.hdr)
-    ));
-    let mut raw: Vec<String> = Vec::new();
-    if let Some(js) = js {
-        raw.push(format!("js-runtimes={js}"));
-    }
-    let langs: String = o
-        .sub_langs
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(16)
-        .collect();
-    if !langs.is_empty() {
-        opts.push(format!("cattube_osd-auto_sub={langs}"));
-        v.push(format!("--slang={langs}"));
-    }
-    raw.push("sub-langs=\"all,-live_chat\"".into());
-    raw.push("write-subs=".into());
-    v.push(format!("--script-opts={}", opts.join(",")));
-    if !raw.is_empty() {
-        v.push(format!("--ytdl-raw-options={}", raw.join(",")));
-    }
-    v.push(if o.subs_on {
-        "--sid=auto".into()
-    } else {
-        "--sid=no".into()
-    });
-    v.push(format!("--speed={}", o.speed.clamp(0.25, 4.0)));
-    let title: String = o
-        .title
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect();
-    // No title known: yt-dlp's (the video's own) shows.
-    if !title.trim().is_empty() {
-        v.push(format!("--force-media-title={title}"));
-    }
-    if o.start.is_finite() && o.start > 0.0 {
-        v.push(format!("--start={:.3}", o.start));
-    }
-    v.push("--osd-duration=1500".into());
-    v.push("--osd-bar-align-y=0.86".into());
-    v.push("--".into());
-    v.push(crate::youtube::watch_url(&o.video_id));
-    v
-}
-
 // ------------------------------------------------------------- positions
 
 /// Where each video was left (seconds), for resuming: `positions.conf`,
@@ -400,14 +257,6 @@ pub fn position_clock(seconds: f64) -> String {
 /// Container durations can extend slightly past the last decodable frame.
 pub fn premature_eof(position: f64, duration: Option<f64>) -> bool {
     duration.is_some_and(|d| d - position > (d * 0.1).min(2.0))
-}
-
-/// Playback must get this far past the last reload before a cut-out or a
-/// stall is reloaded again, so one bad spot is not reloaded over and over.
-pub const RECOVERY_PROGRESS: f64 = 30.0;
-
-pub fn may_recover(position: f64, last_reload: Option<f64>) -> bool {
-    last_reload.is_none_or(|at| position >= at + RECOVERY_PROGRESS)
 }
 
 /// Written atomically by the player itself, including on pause, seek and exit.
@@ -521,17 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn reloads_again_only_after_playback_moved_on() {
-        assert!(may_recover(3562.4, None));
-        // The reload stopped at the same spot: no loop.
-        assert!(!may_recover(3562.4, Some(3562.4)));
-        assert!(!may_recover(3580.0, Some(3562.4)));
-        // Half a minute played since: a new cut-out gets a new reload.
-        assert!(may_recover(3592.4, Some(3562.4)));
-        assert!(may_recover(14676.0 + RECOVERY_PROGRESS, Some(14676.0)));
-    }
-
-    #[test]
     fn formats() {
         assert_eq!(
             format_string(1080, Codec::Avc, false),
@@ -545,85 +383,6 @@ mod tests {
         assert_eq!(Codec::from_key("?"), Codec::Vp9);
         assert_eq!(resolution_label(2160), "4K");
         assert_eq!(resolution_label(720), "720p");
-    }
-
-    #[test]
-    fn mpv_command_line() {
-        let o = PlayOptions {
-            buffer_mib: 256,
-            video_id: "WhWc3b3KhnY".into(),
-            title: "Spring\n".into(),
-            start: 61.4,
-            speed: 1.5,
-            max_height: 2160,
-            codec: Codec::Vp9,
-            hdr: true,
-            sub_langs: "en".into(),
-            subs_on: false,
-            accent: "7c6cf0".into(),
-            hide_on_back: false,
-        };
-        let v = mpv_argv(
-            &o,
-            Path::new("/d"),
-            Path::new("/ui"),
-            Path::new("/run/s.sock"),
-            Some("deno:/d/deno"),
-        );
-        // Waits for YouTube's address to become usable instead of failing.
-        assert!(v.iter().any(
-            |a| a.starts_with("--stream-lavf-o=") && a.contains("reconnect_on_http_error=403")
-        ));
-        assert_eq!(
-            v.last().unwrap(),
-            "https://www.youtube.com/watch?v=WhWc3b3KhnY"
-        );
-        assert!(v.contains(&"--start=61.400".to_string()));
-        let mut short = o.clone();
-        short.start = 0.5;
-        assert!(
-            mpv_argv(
-                &short,
-                Path::new("/d"),
-                Path::new("/ui"),
-                Path::new("/sock"),
-                None
-            )
-            .contains(&"--start=0.500".to_string())
-        );
-        assert!(v.contains(&"--resume-playback=no".to_string()));
-        // A failed open waits for the watcher's reload instead of closing.
-        assert!(v.contains(&"--idle=yes".to_string()));
-        assert!(v.contains(&"--speed=1.5".to_string()));
-        assert!(v.contains(&"--force-media-title=Spring".to_string()));
-        assert!(v.contains(&format!(
-            "--script-opts=ytdl_hook-ytdl_path={},ytdl_hook-try_ytdl_first=yes,cattube_osd-accent=7c6cf0,cattube_osd-position_dir={},cattube_osd-auto_sub=en",
-            yt_dlp_path(Path::new("/d")).display(),
-            Path::new("/d").join("positions").display()
-        )));
-        assert!(v.contains(
-            &"--ytdl-raw-options=js-runtimes=deno:/d/deno,sub-langs=\"all,-live_chat\",write-subs=".to_string()
-        ));
-        assert!(v.contains(&"--sid=no".to_string()));
-        assert!(v.contains(&"--demuxer-max-bytes=256MiB".to_string()));
-        assert!(v.contains(&"--input-ipc-server=/run/s.sock".to_string()));
-        // Zero starts normally; every positive saved position is passed.
-        let o2 = PlayOptions {
-            start: 0.0,
-            sub_langs: String::new(),
-            ..o
-        };
-        let v2 = mpv_argv(
-            &o2,
-            Path::new("/d"),
-            Path::new("/ui"),
-            Path::new("/s"),
-            None,
-        );
-        assert!(!v2.iter().any(|a| a.starts_with("--start")));
-        assert!(
-            v2.contains(&"--ytdl-raw-options=sub-langs=\"all,-live_chat\",write-subs=".to_string())
-        );
     }
 
     #[test]

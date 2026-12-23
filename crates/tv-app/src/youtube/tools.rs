@@ -81,6 +81,20 @@ pub fn update(data: &Path) -> Result<String, String> {
     ensure(data)
 }
 
+/// A video did not open: get a newer yt-dlp, unless the last look for one was
+/// just now. True when there is a new one.
+pub fn update_after_failure(data: &Path) -> bool {
+    if checked_within(&data.join("yt-dlp.checked"), 3600) {
+        return false;
+    }
+    let version = || std::fs::read_to_string(data.join("yt-dlp.version")).unwrap_or_default();
+    let before = version();
+    if let Err(e) = update(data) {
+        tv_platform::log!("yt-dlp update failed: {e}");
+    }
+    version() != before
+}
+
 fn version(data: &Path) -> String {
     SystemRunner
         .run(
@@ -100,10 +114,14 @@ fn touch(p: &Path) {
 }
 
 fn stale(p: &Path) -> bool {
+    !checked_within(p, player::UPDATE_EVERY.as_secs())
+}
+
+fn checked_within(p: &Path, seconds: u64) -> bool {
     std::fs::read_to_string(p)
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .is_none_or(|t| now().saturating_sub(t) > player::UPDATE_EVERY.as_secs())
+        .is_some_and(|t| now().saturating_sub(t) <= seconds)
 }
 
 #[cfg(test)]
@@ -115,7 +133,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("tv-checked-{}", std::process::id()));
         assert!(stale(&file));
         touch(&file);
-        assert!(!stale(&file));
+        assert!(!stale(&file) && checked_within(&file, 3600));
         std::fs::write(&file, "1000").unwrap();
         assert!(stale(&file));
         std::fs::remove_file(file).unwrap();

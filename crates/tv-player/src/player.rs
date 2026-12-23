@@ -268,6 +268,8 @@ impl Player {
                 (*name).into(),
             ])?;
         }
+        // Only for the log.
+        let _ = client.command(&["request_log_messages".into(), "error".into()]);
         for (key, command) in KEYS {
             // Key names differ between mpv versions. An unknown one is no
             // reason not to play.
@@ -597,7 +599,9 @@ impl Tracker {
                 let reason = match text("reason") {
                     Some("eof") => EndReason::Finished,
                     Some("error") => {
-                        EndReason::Failed(text("file_error").unwrap_or("unknown error").into())
+                        let why = text("file_error").unwrap_or("unknown error");
+                        tv_platform::log!("mpv could not play: {why}");
+                        EndReason::Failed(why.into())
                     }
                     _ => EndReason::Stopped,
                 };
@@ -642,6 +646,11 @@ impl Tracker {
                     "tv-home" => Some(Event::Home),
                     _ => Some(Event::Message(args)),
                 }
+            }
+            "log-message" => {
+                let (from, what) = (text("prefix")?, text("text")?);
+                tv_platform::log!("mpv {from}: {}", what.trim());
+                None
             }
             _ => None,
         }

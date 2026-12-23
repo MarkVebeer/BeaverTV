@@ -12,6 +12,7 @@
 //! | `phone` | the phone as a remote (Link with TV code) |
 //! | `pictures` | thumbnails and their cache |
 //! | `watch`, `extras` | a visit to the player, and its panels |
+//! | `rescue` | what to do when a video gets stuck |
 //! | `tools` | yt-dlp and Deno |
 //! | `prefs` | the settings file |
 
@@ -23,6 +24,7 @@ pub mod links;
 mod phone;
 mod pictures;
 mod prefs;
+mod rescue;
 mod screens;
 mod tools;
 mod watch;
@@ -52,6 +54,8 @@ use tv_ui::widgets;
 const OSD: &str = include_str!("../../../../assets/cattube-osd.lua");
 /// How long a message stays at the bottom of the screen.
 const TOAST: Duration = Duration::from_secs(4);
+/// How often a list that failed is asked for again.
+const TRY_AGAIN: Duration = Duration::from_secs(20);
 /// Pictures downloaded at the same time.
 const PICTURE_JOBS: usize = 12;
 
@@ -114,6 +118,8 @@ pub struct YouTube {
     /// The phone's video that plays now ([`phone::Ask::Play`]).
     cast_playing: Option<u64>,
     tv_code_at: Option<Instant>,
+    /// When a failed list was last asked for again.
+    tried_again: Instant,
 }
 
 struct Cast {
@@ -165,6 +171,7 @@ impl YouTube {
             cast: None,
             cast_playing: None,
             tv_code_at: None,
+            tried_again: Instant::now(),
             config,
             data,
             jobs,
@@ -386,7 +393,7 @@ impl YouTube {
                 if let Some(refresh) = self.accounts.list.get(i).map(|a| a.refresh_token.clone()) {
                     self.jobs.spawn(move || {
                         if !auth::revoke(&refresh) {
-                            eprintln!("cattube: Google did not confirm the sign-out");
+                            tv_platform::log!("Google did not confirm the sign-out");
                         }
                         Msg::Quiet
                     });
@@ -528,6 +535,7 @@ impl YouTube {
                 self.prefs.autoplay = prefs::cycle(&prefs::Autoplay::ALL, self.prefs.autoplay, d)
             }
             SettingRow::SponsorBlock => self.prefs.sponsorblock = !self.prefs.sponsorblock,
+            SettingRow::SkipMode => self.prefs.skip = self.prefs.skip.other(),
             SettingRow::Category(i) => {
                 let key = cattube_core::community::CATEGORIES[i].0.to_string();
                 if self.prefs.skips(&key) {
@@ -580,7 +588,7 @@ impl YouTube {
             self.toast("Getting the player ready, try again in a moment");
             return false;
         }
-        let session = watch::Session {
+        let mut session = watch::Session {
             first: tile,
             start,
             queue,
@@ -593,6 +601,8 @@ impl YouTube {
                 .prefs
                 .sponsorblock
                 .then(|| self.prefs.sb_categories.clone()),
+            skip: self.prefs.skip,
+            crashes: 0,
             max_height: self.prefs.max_height,
             codec: self.prefs.codec,
             hdr: self.prefs.hdr,
@@ -604,8 +614,11 @@ impl YouTube {
         };
         let (done, ctx) = self.jobs.sender();
         self.playback.run(move |player| {
-            let (exit, ended) = watch::watch(player, &session);
+            let (exit, ended) = watch::watch(player, &mut session);
             save_positions(&session.data, &ended.positions);
+            if exit == Exit::Again {
+                return exit;
+            }
             let _ = done.send(Msg::PlaybackDone(ended));
             ctx.request_repaint();
             exit
@@ -785,12 +798,21 @@ impl YouTube {
 
     fn played(&mut self, ended: &watch::Ended) {
         self.positions = player::load_positions(&self.data);
-        // The speed picked in the player is kept for the next video.
+        // What was picked in the player is kept for the next video.
+        let before = self.prefs.clone();
+        if let Some(height) = ended.quality.filter(|h| RESOLUTIONS.contains(h)) {
+            self.prefs.max_height = height;
+        }
+        if let Some(subtitles) = &ended.subtitles {
+            self.prefs.subs_on = subtitles.on;
+            self.prefs.sub_lang.clone_from(&subtitles.lang);
+        }
         if let Some(speed) = ended.speed
             && SPEEDS.iter().any(|x| (x - speed).abs() < 1e-6)
-            && (speed - self.prefs.speed).abs() > 1e-6
         {
             self.prefs.speed = speed;
+        }
+        if self.prefs != before {
             self.save_prefs();
         }
         // History is kept here, so it is up to date at once.
@@ -871,6 +893,21 @@ impl YouTube {
             .rest_on(links::Link::new(&self.data, &tile.id, &format), &self.data)
     }
 
+    /// The network may be back. The message stays until a list comes.
+    fn try_again(&mut self, ctx: &egui::Context) {
+        if !matches!(self.tube.current(), Some(Scan::Failed(_))) {
+            return;
+        }
+        let left = TRY_AGAIN.saturating_sub(self.tried_again.elapsed());
+        if left.is_zero() {
+            self.tried_again = Instant::now();
+            if let Some(id) = self.tube.section.browse_id() {
+                self.effect(Effect::Load(id.into()));
+            }
+        }
+        ctx.request_repaint_after(left.max(Duration::from_secs(1)));
+    }
+
     fn loading(&self) -> bool {
         matches!(self.tube.current(), Some(Scan::Busy))
             || matches!(self.tools, Scan::Busy)
@@ -927,6 +964,7 @@ impl AppSection for YouTube {
             self.message(msg);
         }
         self.fetch_pictures();
+        self.try_again(ctx);
         if !self.playback.active()
             && let Some(wait) = self.fetch_ahead()
         {
@@ -935,7 +973,7 @@ impl AppSection for YouTube {
         match self.playback.finished() {
             Some(Exit::Home) if self.cast.is_none() => return Flow::Leave,
             Some(Exit::Failed(e)) => self.toast(&e),
-            Some(Exit::Back | Exit::Home) | None => {}
+            Some(Exit::Back | Exit::Home | Exit::Again) | None => {}
         }
         if let (
             Some(at),
@@ -1006,7 +1044,7 @@ fn player_config(data: &Path, tint: Rgb) -> tv_player::Config {
     let extra_args = match playback::script("cattube-osd.lua", OSD) {
         Ok(script) => watch::mpv_args(data, &script, tint),
         Err(e) => {
-            eprintln!("youtube: no control bar ({e})");
+            tv_platform::log!("no control bar ({e})");
             Vec::new()
         }
     };
@@ -1168,7 +1206,7 @@ mod live {
         player.start().unwrap();
         let client = player.client().unwrap().clone();
         let prefs = prefs::Prefs::default();
-        let session = watch::Session {
+        let mut session = watch::Session {
             first: Tile {
                 id: "aqz-KE-bpKQ".into(),
                 title: "Big Buck Bunny".into(),
@@ -1182,6 +1220,8 @@ mod live {
             data: data(),
             autoplay: prefs.autoplay,
             sponsorblock: Some(prefs.sb_categories),
+            skip: prefs.skip,
+            crashes: 0,
             max_height: 720,
             codec: prefs.codec,
             hdr: false,
@@ -1207,7 +1247,7 @@ mod live {
             let key = |k: &str| client.command(&["keypress".into(), k.into()]).unwrap();
             key("ESC");
         });
-        let (exit, ended) = watch::watch(&mut player, &session);
+        let (exit, ended) = watch::watch(&mut player, &mut session);
         viewer.join().unwrap();
         assert_eq!(exit, Exit::Back);
         assert!(ended.positions[0].1 >= 33.0, "{ended:?}");

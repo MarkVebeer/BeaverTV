@@ -41,7 +41,7 @@ local options = require "mp.options"
 local assdraw = require "mp.assdraw"
 local utils = require "mp.utils"
 
-local opts = { accent = "7c6cf0", subs = "", position_dir = "", auto_sub = "" }
+local opts = { accent = "7c6cf0", subs = "", position_dir = "", auto_sub = "", subs_on = "no" }
 -- The empty function: a later change of script-opts lands in `opts` too.
 options.read_options(opts, "cattube_osd", function() end)
 
@@ -101,7 +101,9 @@ local function add_auto_caption()
                 local vtt = json and caption_cues(json)
                 if vtt then
                     local title = (track.name or lang):gsub(" %(Original%)$", "") .. " (auto-generated)"
-                    mp.commandv("sub-add", "memory://" .. vtt, "auto", title, lang)
+                    -- The video's own subtitles come first.
+                    local on = opts.subs_on == "yes" and mp.get_property("sid", "no") == "no"
+                    mp.commandv("sub-add", "memory://" .. vtt, on and "select" or "auto", title, lang)
                 end
             end)
             return
@@ -299,9 +301,29 @@ local function fit(t, size, width)
     return t:gsub("%s+$", "") .. "…"
 end
 
-local render_menu, render_card, render_chat, render_related, render_toast -- below
-local toast = nil -- { text, timer }: a line about what just happened
+local render, render_menu, render_card, render_chat, render_related -- below
 local related = nil -- related browser: { items, index, loading, request }
+
+local function clean(t)
+    t = (t or ""):gsub("[{}\\]", "")
+    return t
+end
+
+-- Show or take away a button; the focus stays on the one it was on.
+local function show_button(button, on)
+    local focused = visible_buttons()[focus]
+    button.hidden = not on
+    focus = pause_index()
+    for i, b in ipairs(visible_buttons()) do
+        if b == focused then focus = i end
+    end
+end
+
+local NAME = "cattube"
+local peek_timer = nil -- after a jump with the controls hidden, the bar alone shows
+local function bare() return not (shown or menu or card or related) end
+--@include player-extras.lua
+table.insert(buttons, 6, skip.button)
 
 -- Everything drawn goes through here, so the Up next card is drawn
 -- over whatever else shows.
@@ -322,9 +344,14 @@ local function set_osd(text)
         render_card(c)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
+    if skip.on_top() then
+        local c = assdraw.ass_new()
+        skip.render(c, peek_timer and 180 or 0)
+        text = (text ~= "" and (text .. "\n") or "") .. c.text
+    end
     if toast then
         local c = assdraw.ass_new()
-        render_toast(c)
+        render_toast(c, shown and 640 or 948)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
     -- The bold of the app is Inter SemiBold, a font of its own to mpv.
@@ -429,9 +456,6 @@ local function draw_timeline(a, pos, dur)
     a:append(string.format("{\\an9\\pos(1800,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
 end
 
--- After a jump with the controls hidden, the bar alone shows for a moment.
-local peek_timer = nil
-
 -- Subtitles move up above the controls while they show.
 local sub_margin = nil
 local function lift_subs()
@@ -442,7 +466,7 @@ local function lift_subs()
     end
 end
 
-local function render()
+render = function()
     lift_subs()
     if not shown and not menu then
         local a = assdraw.ass_new()
@@ -619,6 +643,7 @@ local function build_menu(kind)
                 label = track_label(t, external_n),
                 id = tostring(t.id),
                 selected = t.selected == true,
+                lang = t.lang,
             }
         end
     end
@@ -632,7 +657,7 @@ end
 open_menu = function(kind)
     menu = build_menu(kind)
     if #menu.items == 0 then
-        mp.osd_message(kind == "sub" and "No subtitles in this video" or "No audio tracks", 1.5)
+        show_toast(kind == "sub" and "No subtitles in this video" or "No audio tracks")
         menu = nil
         return
     end
@@ -650,10 +675,11 @@ local function menu_pick()
     elseif menu.kind == "sub" then
         mp.set_property("sid", it.id)
         if it.id ~= "no" then mp.set_property("sub-visibility", "yes") end
-        mp.osd_message(it.id == "no" and "Subtitles off" or ("Subtitles: " .. it.label), 1.5)
+        mp.commandv("script-message", "cattube-subtitle", it.id == "no" and "no" or "yes", it.lang or "")
+        show_toast(it.id == "no" and "Subtitles off" or ("Subtitles: " .. it.label))
     else
         mp.set_property("aid", it.id)
-        mp.osd_message("Audio: " .. it.label, 1.5)
+        show_toast("Audio: " .. it.label)
     end
     menu = nil
     render()
@@ -922,11 +948,6 @@ local function card_box()
     return x, y
 end
 
-local function clean(t)
-    t = (t or ""):gsub("[{}\\]", "")
-    return t
-end
-
 local function pill(a, x, y, w, h, label, focused)
     a:new_event()
     if focused then
@@ -1040,13 +1061,8 @@ end)
 -- The player loop says which episode buttons apply:
 -- `cattube-episodes PREV NEXT`, each "yes" or "no".
 mp.register_script_message("cattube-episodes", function(has_prev, has_next)
-    local focused = visible_buttons()[focus]
-    buttons[1].hidden = has_prev ~= "yes"
-    buttons[2].hidden = has_next ~= "yes"
-    focus = pause_index()
-    for i, b in ipairs(visible_buttons()) do
-        if b == focused then focus = i end
-    end
+    show_button(buttons[1], has_prev == "yes")
+    show_button(buttons[2], has_next == "yes")
     if shown then render() end
 end)
 
@@ -1131,35 +1147,6 @@ local function show()
     end
     arm_hide()
 end
-
-
--- A line about what just happened, like the app's own.
-render_toast = function(a)
-    local w = math.min(1500, text_width(toast.text, 27) + 96)
-    local x, y, h = (W - w) / 2, shown and 640 or 948, 72
-    a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord1.5\\shad0\\3c&HFFFFFF&\\3a&HDB&\\1c&H2A1E1C&\\1a&H0F&}")
-    a:draw_start()
-    rect(a, x, y, w, h, h / 2)
-    a:draw_stop()
-    a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" .. ACCENT .. "\\1a&H00&}")
-    a:draw_start()
-    rect(a, x + 33, y + h / 2 - 6, 12, 12, 6)
-    a:draw_stop()
-    a:new_event()
-    a:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs27\\1c&HFFFFFF&\\1a&H08&}%s",
-        x + 60, y + h / 2, fit(clean(toast.text), 27, w - 84)))
-end
-
-mp.register_script_message("cattube-toast", function(text)
-    if toast then toast.timer:kill() end
-    toast = { text = text or "", timer = mp.add_timeout(2.5, function()
-        toast = nil
-        render()
-    end) }
-    render()
-end)
 
 -- Related videos sit below the playback controls. Playback continues while
 -- the viewer browses; only OK changes the video. They look and move like the
@@ -1449,6 +1436,7 @@ end
 local function on_ok()
     notify()
     if card then card_ok(); return end
+    if skip.on_top() then skip.now(); return end
     if related_key("ok") then return end
     if menu then menu_pick(); return end
     if not shown then
@@ -1566,6 +1554,7 @@ local function on_back()
     notify()
     checkpoint(true, false)
     if card then card_result("cancel"); return end
+    if skip.on_top() then skip.close(); render(); return end
     if related_key("back") then return end
     if menu then menu = nil; render(); return end
     if shown then
@@ -1577,7 +1566,7 @@ end
 
 -- The menu button opens the control bar, and closes what is open.
 local function on_menu()
-    if card or related or menu or shown then on_back() else on_ok() end
+    if card or related or menu or shown then on_back() else show() end
 end
 
 for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do
@@ -1684,6 +1673,7 @@ mp.observe_property("idle-active", "bool", function(_, idle)
     if not idle then return end
     if related then related_close() end
     card_hide()
+    skip.hide()
     hide()
     loading(false)
     last_point = nil

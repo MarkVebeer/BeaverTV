@@ -94,7 +94,7 @@ pub fn watch(window: isize, callback: impl FnMut(RemoteKey) -> bool + 'static) {
     // SAFETY: the function has the signature Windows asks for and lives as
     // long as the program. A bad window handle only makes the call fail.
     if unsafe { SetWindowSubclass(window as HWND, Some(messages), 1, 0) } == 0 {
-        eprintln!("tv-kliens: cannot watch the buttons of remotes");
+        crate::log!("cannot watch the buttons of remotes");
     }
 }
 

@@ -133,6 +133,8 @@ pub enum SettingRow {
     /// The country recommendations are for.
     Region,
     SponsorBlock,
+    /// Skip by itself, or show a button.
+    SkipMode,
     /// One SponsorBlock category (index into `community::CATEGORIES`).
     Category(usize),
     /// The phone remote: shows the "Link with TV code" code.
@@ -187,7 +189,9 @@ pub fn group_of(row: SettingRow) -> SettingGroup {
         | SettingRow::Autoplay
         | SettingRow::Buffer
         | SettingRow::Region => SettingGroup::Playback,
-        SettingRow::SponsorBlock | SettingRow::Category(_) => SettingGroup::SponsorBlock,
+        SettingRow::SponsorBlock | SettingRow::SkipMode | SettingRow::Category(_) => {
+            SettingGroup::SponsorBlock
+        }
         SettingRow::LinkPhone => SettingGroup::Phone,
         SettingRow::UpdateYtDlp => SettingGroup::About,
     }
@@ -223,6 +227,7 @@ pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
         SettingRow::SponsorBlock,
     ]);
     if sponsorblock {
+        v.push(SettingRow::SkipMode);
         v.extend((0..crate::community::CATEGORIES.len()).map(SettingRow::Category));
     }
     v.push(SettingRow::LinkPhone);

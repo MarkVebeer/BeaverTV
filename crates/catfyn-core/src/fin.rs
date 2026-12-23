@@ -152,6 +152,8 @@ pub enum FinEffect {
     ToggleAutoplay,
     /// Settings: the next-episode countdown one step shorter (-1) / longer.
     CountdownStep(i8),
+    /// Settings: the way intros are skipped, the one before (-1) / the next.
+    SkipStep(i8),
     /// Leave Catfyn.
     Close,
     Toast(String),
@@ -343,7 +345,7 @@ pub enum Screen {
     },
     /// Catfyn's settings: the
     /// accounts, "Add account", then playback (the [`SETTINGS_AUTOPLAY`]
-    /// and [`SETTINGS_COUNTDOWN`] rows after the accounts).
+    /// to [`SETTINGS_SKIP`] rows after the accounts).
     Settings {
         index: usize,
         /// Options of account `i` open: (i, focused option).
@@ -388,8 +390,9 @@ pub const ACCOUNT_OPTIONS: [&str; 3] = ["Use this account", "Incognito", "Sign o
 pub const SETTINGS_ADD: usize = 0;
 pub const SETTINGS_AUTOPLAY: usize = 1;
 pub const SETTINGS_COUNTDOWN: usize = 2;
+pub const SETTINGS_SKIP: usize = 3;
 /// Rows after the accounts.
-pub const SETTINGS_EXTRA: usize = 3;
+pub const SETTINGS_EXTRA: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct Fin {
@@ -920,6 +923,12 @@ impl Fin {
                     }
                     Action::Right | Action::Ok if *index == accs + SETTINGS_COUNTDOWN => {
                         return vec![FinEffect::CountdownStep(1)];
+                    }
+                    Action::Left if *index == accs + SETTINGS_SKIP => {
+                        return vec![FinEffect::SkipStep(-1)];
+                    }
+                    Action::Right | Action::Ok if *index == accs + SETTINGS_SKIP => {
+                        return vec![FinEffect::SkipStep(1)];
                     }
                     Action::Ok | Action::OkLong | Action::Options if *index < accs => {
                         *menu = Some((*index, 0));
@@ -1952,7 +1961,10 @@ mod tests {
         f.handle(Down, &a);
         assert_eq!(f.handle(Left, &a), vec![FinEffect::CountdownStep(-1)]);
         assert_eq!(f.handle(Right, &a), vec![FinEffect::CountdownStep(1)]);
-        assert_eq!(f.handle(Down, &a), vec![], "Countdown is the last row");
+        assert_eq!(f.handle(Down, &a), vec![]);
+        assert_eq!(f.handle(Ok, &a), vec![FinEffect::SkipStep(1)]);
+        assert_eq!(f.handle(Down, &a), vec![], "it is the last row");
+        f.handle(Up, &a);
         f.handle(Up, &a);
         f.handle(Up, &a);
         assert_eq!(f.handle(Ok, &a), vec![FinEffect::Discover]);

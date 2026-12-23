@@ -7,6 +7,7 @@
 //! cards that lift and glow under focus, fading up one after another.
 
 use super::settings::Settings;
+use crate::skip::Mode;
 use catfyn_core::fin::{self, Fin, Screen, SignInStep};
 use catfyn_core::jellyfin::{self as jf, Accounts, Item, Kind};
 use catfyn_core::scan::Scan;
@@ -1199,6 +1200,23 @@ fn draw_settings(
             kind: Some(RowKind::Choice),
             icon: Some("refresh"),
             disabled: !settings.autoplay,
+        },
+    );
+    y += step;
+    item(
+        y,
+        accs + fin::SETTINGS_SKIP,
+        &ListRow {
+            title: "Skip intros and recaps",
+            subtitle: match settings.skip {
+                Some(Mode::Auto) => "Jumps over them by itself",
+                Some(Mode::Manual) => "Shows a button at the bottom right, OK skips",
+                None => "Intros play in full",
+            },
+            value: settings.skip.map_or("Off", Mode::label),
+            kind: Some(RowKind::Choice),
+            icon: Some("play"),
+            disabled: false,
         },
     );
     if let Some((i, opt)) = menu {

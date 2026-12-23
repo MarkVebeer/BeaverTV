@@ -65,7 +65,7 @@ pub fn listen(ctx: egui::Context, tx: Sender<InputEvent>) {
         let mut gilrs = match Gilrs::new() {
             Ok(gilrs) => gilrs,
             Err(e) => {
-                eprintln!("tv-kliens: controllers are not available: {e}");
+                tv_platform::log!("controllers are not available: {e}");
                 return;
             }
         };

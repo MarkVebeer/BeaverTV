@@ -73,12 +73,30 @@ impl Link {
         if std::fs::write(&part, json).is_err() || std::fs::rename(&part, &self.file).is_err() {
             let _ = std::fs::remove_file(&part);
         }
+        let _ = std::fs::remove_file(self.file.with_file_name(reason_file(&self.id)));
     }
 
-    /// Run yt-dlp, unless the answer is there or on its way.
-    fn fetch(&self, data: &Path) {
-        if self.read().is_some() || fresh(&self.busy(), TIMEOUT) {
-            return;
+    /// Have the answer at hand. False when there is none.
+    pub fn prepare(&self, data: &Path) -> bool {
+        if fresh(&self.busy(), TIMEOUT) {
+            return self.wait().is_some();
+        }
+        self.fetch(data)
+    }
+
+    /// Do not use this answer again.
+    pub fn discard(&self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+
+    /// Run yt-dlp, unless the answer is there or on its way. True when there
+    /// is one now; a live stream's is not kept.
+    fn fetch(&self, data: &Path) -> bool {
+        if self.read().is_some() {
+            return true;
+        }
+        if fresh(&self.busy(), TIMEOUT) {
+            return false;
         }
         let _ = std::fs::create_dir_all(folder(data));
         let _ = std::fs::write(self.busy(), "");
@@ -101,12 +119,29 @@ impl Link {
             }
         }
         args.extend(["--".into(), yt::watch_url(&self.id)]);
-        if let Ok(o) = yt_dlp(data, &args)
-            && o.success()
-        {
-            self.save(&o.stdout);
-        }
+        let found = match yt_dlp(data, &args) {
+            Ok(o) if o.success() => {
+                self.save(&o.stdout);
+                true
+            }
+            Ok(o) => {
+                self.save_reason(&o.stderr);
+                false
+            }
+            Err(e) => {
+                self.save_reason(&e.to_string());
+                false
+            }
+        };
         let _ = std::fs::remove_file(self.busy());
+        found
+    }
+
+    /// Keep why yt-dlp found nothing, for [`reason`].
+    fn save_reason(&self, said: &str) {
+        tv_platform::log!("yt-dlp failed on {}: {said}", self.id);
+        let _ = std::fs::create_dir_all(self.file.parent().unwrap_or(Path::new(".")));
+        let _ = std::fs::write(self.file.with_file_name(reason_file(&self.id)), said);
     }
 
     /// The kept answer. Waits for one that is on its way.
@@ -193,6 +228,61 @@ fn folder(data: &Path) -> PathBuf {
 /// Windows file names ignore case, video ids do not.
 fn name(id: &str) -> String {
     id.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn reason_file(id: &str) -> String {
+    format!("{}.why", name(id))
+}
+
+/// Why yt-dlp found nothing for this video lately, in a sentence.
+pub fn reason(data: &Path, id: &str) -> Option<&'static str> {
+    let file = folder(data).join(reason_file(id));
+    fresh(&file, Duration::from_secs(300))
+        .then(|| std::fs::read_to_string(&file).ok())
+        .flatten()
+        .and_then(|said| explain(&said))
+}
+
+/// What yt-dlp said, for the TV. `None`: nothing the viewer can use.
+fn explain(said: &str) -> Option<&'static str> {
+    let said = said.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
+    Some(if has(&["private video", "video is private"]) {
+        "This video is private"
+    } else if has(&["members-only", "join this channel"]) {
+        "This video is for channel members only"
+    } else if has(&[
+        "confirm your age",
+        "age-restricted",
+        "inappropriate for some users",
+    ]) {
+        "YouTube asks for your age for this video, so it can't play here"
+    } else if has(&[
+        "not available in your country",
+        "from your location",
+        "blocked it in your",
+    ]) {
+        "This video is not available in your country"
+    } else if has(&["premieres in", "live event will begin", "not yet started"]) {
+        "This video has not started yet"
+    } else if has(&["not a bot", "too many requests", "error 429"]) {
+        "YouTube wants a break. Try again in a few minutes"
+    } else if has(&[
+        "getaddrinfo",
+        "failed to resolve",
+        "network is unreachable",
+        "timed out",
+    ]) {
+        http::NO_INTERNET
+    } else if has(&[
+        "video unavailable",
+        "has been removed",
+        "no longer available",
+    ]) {
+        "This video is not available any more"
+    } else {
+        return None;
+    })
 }
 
 /// The addresses of this video did not work: ask yt-dlp again next time.
@@ -305,17 +395,17 @@ pub fn answer() -> Option<i32> {
     }
     match yt_dlp(&data, &args) {
         Ok(o) => {
-            if o.success()
-                && let Some(link) = &link
-            {
-                link.save(&o.stdout);
+            match &link {
+                Some(link) if o.success() => link.save(&o.stdout),
+                Some(link) => link.save_reason(&o.stderr),
+                None => {}
             }
             let _ = say(&o.stdout);
             eprint!("{}", o.stderr);
             Some(i32::from(!o.success()))
         }
         Err(e) => {
-            eprintln!("{e}");
+            tv_platform::log!("yt-dlp did not run: {e}");
             Some(1)
         }
     }
@@ -389,6 +479,21 @@ mod tests {
         assert!(!whole(r#"{"protocol": "m3u8_native+https"}"#));
         let json = r#"{"url": "x", "requested_formats": [{"url": "v"}, {"url": "a"}]}"#;
         assert_eq!(addresses(json), ["v", "a"]);
+    }
+
+    #[test]
+    fn a_failure_is_explained() {
+        let data = data("why");
+        let link = Link::new(&data, ID, "best").unwrap();
+        assert_eq!(reason(&data, ID), None);
+        link.save_reason("ERROR: [youtube] x: Private video. Sign in if you've been granted");
+        assert_eq!(reason(&data, ID), Some("This video is private"));
+        assert_eq!(explain("ERROR: unable to extract player"), None);
+        assert_eq!(
+            explain("Failed to resolve 'www.youtube.com' ([Errno 11001] getaddrinfo failed)"),
+            Some(http::NO_INTERNET)
+        );
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

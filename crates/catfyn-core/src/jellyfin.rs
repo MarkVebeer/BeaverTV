@@ -583,13 +583,17 @@ pub fn friendly_error(status_text: &str) -> String {
     let t = status_text.to_ascii_lowercase();
     if t.contains("401") || t.contains("unauthor") || t.contains("invalid user") {
         "Wrong user name or password".into()
-    } else if t.contains("could not resolve")
-        || t.contains("couldn't connect")
+    } else if t.contains("could not resolve") {
+        "Can't find the Jellyfin server. Check its address and the network".into()
+    } else if t.contains("couldn't connect")
+        || t.contains("could not connect")
         || t.contains("failed to connect")
     {
-        "Can't reach the server".into()
+        "Can't reach the Jellyfin server. Is it turned on?".into()
     } else if t.contains("timed out") || t.contains("timeout") {
-        "The server took too long to answer".into()
+        "The Jellyfin server took too long to answer".into()
+    } else if t.contains("error: 5") {
+        "The Jellyfin server is starting or has a problem. Try again soon".into()
     } else {
         "The server did not accept that".into()
     }
@@ -775,7 +779,7 @@ pub fn playback_info_body(a: &Account) -> String {
 }
 
 /// A subtitle track the server serves as its own file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExternalSub {
     pub url: String,
     pub title: String,
@@ -908,6 +912,36 @@ pub fn series_episodes_url(a: &Account, series_id: &str) -> String {
 /// by plugins such as intro-skipper).
 pub fn segments_url(a: &Account, item_id: &str) -> String {
     format!("{}/MediaSegments/{}", a.server, q(item_id))
+}
+
+/// A marked part of a video, in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaSegment {
+    /// `Intro`, `Outro`, `Recap`, `Preview`, `Commercial` or `Unknown`.
+    pub kind: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// The answer to [`segments_url`].
+pub fn parse_media_segments(body: &str) -> Vec<MediaSegment> {
+    const TICKS: f64 = 10_000_000.0;
+    let Some(reply) = parse_json(body.trim()) else {
+        return Vec::new();
+    };
+    let list = reply.get("Items").and_then(Json::as_arr);
+    list.unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let ticks = |name| Some(s.get(name)?.as_f64()? / TICKS);
+            Some(MediaSegment {
+                kind: s.get("Type")?.as_str()?.to_string(),
+                start: ticks("StartTicks")?,
+                end: ticks("EndTicks")?,
+            })
+        })
+        .filter(|s| s.end > s.start)
+        .collect()
 }
 
 /// Mark an item watched for the user (`POST`).
@@ -1617,6 +1651,21 @@ mod tests {
     }
 
     #[test]
+    fn media_segments_are_read() {
+        let body = r#"{"Items":[
+            {"Id":"a","ItemId":"b","Type":"Intro","StartTicks":605000000,"EndTicks":1505000000},
+            {"Type":"Outro","StartTicks":9,"EndTicks":9},{"Type":"Recap"}],
+            "TotalRecordCount":3,"StartIndex":0}"#;
+        let intro = MediaSegment {
+            kind: "Intro".into(),
+            start: 60.5,
+            end: 150.5,
+        };
+        assert_eq!(parse_media_segments(body), [intro]);
+        assert!(parse_media_segments("Not Found").is_empty());
+    }
+
+    #[test]
     fn login_and_errors() {
         let body = login_body("o\"k", "p");
         assert_eq!(body, r#"{"Username":"o\"k","Pw":"p"}"#);
@@ -1632,7 +1681,7 @@ mod tests {
         );
         assert_eq!(
             friendly_error("curl: (7) Failed to connect"),
-            "Can't reach the server"
+            "Can't reach the Jellyfin server. Is it turned on?"
         );
     }
 

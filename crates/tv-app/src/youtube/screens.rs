@@ -8,6 +8,7 @@
 //! focus, the title under each (as on YouTube).
 
 use super::prefs::Prefs;
+use crate::skip::Mode;
 use cattube_core::account::Accounts;
 use cattube_core::community;
 use cattube_core::player;
@@ -1427,6 +1428,16 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
                 String::new(),
                 RowKind::Toggle(Some(p.sponsorblock)),
                 "check",
+            ),
+            SettingRow::SkipMode => (
+                "How to skip".into(),
+                match p.skip {
+                    Mode::Auto => "Jumps over them by itself".into(),
+                    Mode::Manual => "Shows a button at the bottom right, OK skips".into(),
+                },
+                p.skip.label().into(),
+                RowKind::Choice,
+                "play",
             ),
             SettingRow::Category(ci) => {
                 let (key, label, _) = community::CATEGORIES[*ci];

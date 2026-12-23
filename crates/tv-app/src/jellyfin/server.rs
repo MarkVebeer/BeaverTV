@@ -19,11 +19,13 @@ const QUICK_POLL: Duration = Duration::from_secs(3);
 const EXPIRED: &str = "The code has expired";
 
 fn run(cmd: &Cmd) -> Result<String, String> {
-    match SystemRunner.run(cmd) {
-        Ok(o) if o.success() => Ok(o.stdout),
-        Ok(o) => Err(jf::friendly_error(&format!("{} {}", o.stderr, o.stdout))),
-        Err(e) => Err(jf::friendly_error(&e.to_string())),
-    }
+    let failed = match SystemRunner.run(cmd) {
+        Ok(o) if o.success() => return Ok(o.stdout),
+        Ok(o) => format!("{} {}", o.stderr, o.stdout),
+        Err(e) => e.to_string(),
+    };
+    tv_platform::log!("Jellyfin request failed: {failed}");
+    Err(jf::friendly_error(&failed))
 }
 
 /// GET (or POST `body`) with the account's token.
@@ -222,6 +224,8 @@ pub struct Stream {
     pub item: Item,
     pub url: String,
     pub subs: Vec<jf::ExternalSub>,
+    /// Why the server did not answer, if it did not.
+    pub trouble: Option<String>,
 }
 
 /// Look an item up for playing. Without an answer it still plays, from what
@@ -237,12 +241,13 @@ pub fn stream(device: &str, a: &Account, item: &Item) -> Stream {
             &jf::playback_info_url(a, &item.id),
             Some(&jf::playback_info_body(a)),
         )
-        .map(|body| jf::parse_external_subs(a, &body))
-        .unwrap_or_default();
+        .map(|body| jf::parse_external_subs(a, &body));
+        let trouble = subs.as_ref().err().cloned();
         Stream {
             item: fresh.join().ok().flatten().unwrap_or_else(|| item.clone()),
             url: jf::stream_url(a, &item.id),
-            subs,
+            subs: subs.unwrap_or_default(),
+            trouble,
         }
     })
 }

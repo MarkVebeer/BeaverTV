@@ -38,6 +38,8 @@ const DISCOVERY: Duration = Duration::from_millis(2500);
 /// Pictures loading at the same time.
 const DOWNLOADS: usize = 6;
 const TOAST: Duration = Duration::from_secs(3);
+/// How often to try again while the server cannot be reached.
+const TRY_AGAIN: Duration = Duration::from_secs(20);
 
 /// Answers from background threads. `bool`: loaded again after watching, so
 /// the focus stays and an error changes nothing.
@@ -54,6 +56,8 @@ enum Msg {
     Picture(String, Option<String>),
     /// The server knows where the last video stopped.
     Watched,
+    /// A track was picked in the player.
+    Picked(watch::Track),
 }
 
 enum QuickMsg {
@@ -80,6 +84,8 @@ pub struct Jellyfin {
     /// Set to true to end the running wait for a Quick Connect approval.
     quick_stop: Arc<AtomicBool>,
     toast: Option<(String, Instant)>,
+    /// When the server was last asked for the first screen.
+    asked: Instant,
 }
 
 impl Jellyfin {
@@ -102,6 +108,7 @@ impl Jellyfin {
             loading: HashSet::new(),
             quick_stop: Arc::default(),
             toast: None,
+            asked: Instant::now(),
         };
         section.carry_out(effects, false);
         section
@@ -149,10 +156,13 @@ impl Jellyfin {
             }
             FinEffect::QuickConnect(server) => self.quick_connect(device, server),
             FinEffect::QuickConnectStop => self.stop_quick_connect(),
-            FinEffect::LoadHome => self.load(move |a| {
-                let home = server::home(&device, &a);
-                Msg::Home(a, home, again)
-            }),
+            FinEffect::LoadHome => {
+                self.asked = Instant::now();
+                self.load(move |a| {
+                    let home = server::home(&device, &a);
+                    Msg::Home(a, home, again)
+                });
+            }
             FinEffect::LoadLibrary(lib) => self.load(move |a| {
                 let list = server::library(&device, &a, &lib);
                 Msg::Library(lib, list, again)
@@ -197,6 +207,10 @@ impl Jellyfin {
             FinEffect::CountdownStep(step) => {
                 self.settings.countdown =
                     settings::cycle_countdown(self.settings.countdown, step.into());
+                self.save_settings();
+            }
+            FinEffect::SkipStep(step) => {
+                self.settings.cycle_skip(step.into());
                 self.save_settings();
             }
             FinEffect::Toast(text) => self.say(text),
@@ -253,18 +267,24 @@ impl Jellyfin {
         let Some(account) = self.accounts.active().cloned() else {
             return;
         };
-        let watch = watch::Watch {
+        let (messages, ctx) = self.jobs.sender();
+        let picks = messages.clone();
+        let mut watch = watch::Watch {
             device: self.accounts.device_id.clone(),
             account,
             item,
             from_start,
-            autoplay: self.settings.autoplay,
-            countdown: self.settings.countdown,
+            place: None,
+            crashes: 0,
+            settings: self.settings.clone(),
+            picked: Box::new(move |track| {
+                let _ = picks.send(Msg::Picked(track));
+            }),
             cache: self.cache.clone(),
         };
         self.toast = None;
-        let (messages, ctx) = self.jobs.sender();
         self.playback.run(move |player| {
+            let (messages, ctx) = (messages.clone(), ctx.clone());
             watch.run(player, move || {
                 let _ = messages.send(Msg::Watched);
                 ctx.request_repaint();
@@ -314,6 +334,10 @@ impl Jellyfin {
             Msg::Picture(url, path) => {
                 self.loading.remove(&url);
                 self.pictures.insert(url, path);
+            }
+            Msg::Picked(track) => {
+                track.keep(&mut self.settings);
+                self.save_settings();
             }
             Msg::Watched => {
                 let effects = self.fin.after_watching();
@@ -409,12 +433,20 @@ impl Section for Jellyfin {
         for msg in self.jobs.drain() {
             self.message(msg);
         }
+        if matches!(self.fin.home, Scan::Failed(_)) {
+            // The server may be on by now. The message stays until then.
+            let left = TRY_AGAIN.saturating_sub(self.asked.elapsed());
+            if left.is_zero() {
+                self.effect(FinEffect::LoadHome, false);
+            }
+            ctx.request_repaint_after(left.max(Duration::from_secs(1)));
+        }
         let Some(exit) = self.playback.finished() else {
             return Flow::Stay;
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         match exit {
-            Exit::Back => Flow::Stay,
+            Exit::Back | Exit::Again => Flow::Stay,
             Exit::Home => Flow::Leave,
             Exit::Failed(why) => {
                 self.say(why);
@@ -467,7 +499,7 @@ fn player_config((r, g, b): theme::Rgb) -> tv_player::Config {
     match playback::script("catfyn-osd.lua", OSD) {
         Ok(path) => args.push(format!("--script={}", path.display())),
         // The plain buttons of tv-player still work.
-        Err(e) => eprintln!("tv-kliens: no player controls: {e}"),
+        Err(e) => tv_platform::log!("no player controls: {e}"),
     }
     tv_player::Config {
         extra_args: args,

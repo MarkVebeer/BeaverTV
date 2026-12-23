@@ -1,7 +1,8 @@
 //! The Jellyfin part's own settings (`settings.conf` in the engine's config
-//! folder): whether the next episode plays by itself, and how long its card
-//! counts down. From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
+//! folder): whether the next episode plays by itself, how long its card
+//! counts down, how intros are skipped, and the languages picked last. From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
+use crate::skip::Mode;
 use std::path::{Path, PathBuf};
 
 /// Countdown lengths offered, in seconds.
@@ -11,6 +12,18 @@ pub const COUNTDOWNS: [u32; 3] = [5, 10, 15];
 pub struct Settings {
     pub autoplay: bool,
     pub countdown: u32,
+    /// `None`: intros are not skipped.
+    pub skip: Option<Mode>,
+    /// What the user last picked in the player. `None`: as the server says.
+    pub subtitles: Option<Subtitles>,
+    pub audio: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subtitles {
+    Off,
+    /// In this language ("hun").
+    On(String),
 }
 
 impl Default for Settings {
@@ -18,6 +31,9 @@ impl Default for Settings {
         Settings {
             autoplay: true,
             countdown: 10,
+            skip: Some(Mode::Manual),
+            subtitles: None,
+            audio: None,
         }
     }
 }
@@ -38,6 +54,11 @@ impl Settings {
                         p.countdown = n;
                     }
                 }
+                ("skip_intros", "off") => p.skip = None,
+                ("skip_intros", v) => p.skip = Some(Mode::from_key(v)),
+                ("subtitles", "off") => p.subtitles = Some(Subtitles::Off),
+                ("subtitles", v) => p.subtitles = language(v).map(Subtitles::On),
+                ("audio", v) => p.audio = language(v),
                 _ => {}
             }
         }
@@ -45,11 +66,35 @@ impl Settings {
     }
 
     pub fn to_conf(&self) -> String {
-        format!(
-            "# Jellyfin settings\nautoplay = {}\ncountdown = {}\n",
-            self.autoplay, self.countdown
-        )
+        let mut text = format!(
+            "# Jellyfin settings\nautoplay = {}\ncountdown = {}\nskip_intros = {}\n",
+            self.autoplay,
+            self.countdown,
+            self.skip.map_or("off", Mode::key),
+        );
+        match &self.subtitles {
+            Some(Subtitles::Off) => text.push_str("subtitles = off\n"),
+            Some(Subtitles::On(lang)) => text.push_str(&format!("subtitles = {lang}\n")),
+            None => {}
+        }
+        if let Some(lang) = &self.audio {
+            text.push_str(&format!("audio = {lang}\n"));
+        }
+        text
     }
+
+    /// The next way to skip intros, in `delta`'s direction.
+    pub fn cycle_skip(&mut self, delta: i32) {
+        const WAYS: [Option<Mode>; 3] = [Some(Mode::Auto), Some(Mode::Manual), None];
+        let i = WAYS.iter().position(|w| *w == self.skip).unwrap_or(0) as i32;
+        self.skip = WAYS[(i + delta).rem_euclid(3) as usize];
+    }
+}
+
+/// A language code as in the files ("hun", "pt-BR").
+pub fn language(code: &str) -> Option<String> {
+    let fine = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    ((2..=12).contains(&code.len()) && code.bytes().all(fine)).then(|| code.to_string())
 }
 
 fn path(config: &Path) -> PathBuf {
@@ -86,8 +131,26 @@ mod tests {
         let p = Settings {
             autoplay: false,
             countdown: 15,
+            skip: Some(Mode::Auto),
+            subtitles: Some(Subtitles::On("hun".into())),
+            audio: Some("eng".into()),
         };
         assert_eq!(Settings::parse(&p.to_conf()), p);
+        let mut p = Settings {
+            skip: None,
+            subtitles: Some(Subtitles::Off),
+            ..p
+        };
+        assert_eq!(Settings::parse(&p.to_conf()), p);
+        let ways = [1, 1, -1].map(|step| {
+            p.cycle_skip(step);
+            p.skip
+        });
+        assert_eq!(
+            ways,
+            [Some(Mode::Auto), Some(Mode::Manual), Some(Mode::Auto)]
+        );
+        assert_eq!(language("x\ny"), None);
         assert_eq!(Settings::parse("countdown = 7"), Settings::default());
         assert_eq!(cycle_countdown(10, 1), 15);
         assert_eq!(cycle_countdown(15, 1), 15);

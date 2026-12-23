@@ -29,6 +29,8 @@ struct Shared {
     stop: AtomicBool,
     /// The picture is on screen.
     showing: AtomicBool,
+    /// It has been.
+    shown: AtomicBool,
     exit: OnceLock<Exit>,
 }
 
@@ -66,6 +68,12 @@ impl Stream {
 
     pub fn showing(&self) -> bool {
         self.shared.showing.load(Ordering::SeqCst)
+    }
+
+    /// Moonlight gave up by itself before there was a picture.
+    pub fn never_came(&self) -> bool {
+        let is = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
+        !is(&self.shared.shown) && !is(&self.shared.stop)
     }
 
     /// How it ended, once Moonlight is gone.
@@ -138,6 +146,9 @@ fn wait(
             }
         }
         let showing = open.iter().any(|w| w.class == PICTURE);
+        if showing {
+            shared.shown.store(true, Ordering::SeqCst);
+        }
         if shared.showing.swap(showing, Ordering::SeqCst) != showing {
             ctx.request_repaint();
         }

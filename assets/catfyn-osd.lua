@@ -163,8 +163,28 @@ local function fit(t, size, width)
     return t:gsub("%s+$", "") .. "…"
 end
 
-local render_menu, render_card, render_volume -- below
-local vol = nil
+local render, render_menu, render_card -- below
+
+local function clean(t)
+    t = (t or ""):gsub("[{}\\]", "")
+    return t
+end
+
+-- Show or take away a button; the focus stays on the one it was on.
+local function show_button(button, on)
+    local focused = visible_buttons()[focus]
+    button.hidden = not on
+    focus = pause_index()
+    for i, b in ipairs(visible_buttons()) do
+        if b == focused then focus = i end
+    end
+end
+
+local NAME = "catfyn"
+local peek_timer = nil -- after a jump with the controls hidden, the bar alone shows
+local function bare() return not (shown or menu or card) end
+--@include player-extras.lua
+table.insert(buttons, 6, skip.button)
 
 -- Everything drawn goes through here, so the Next episode card is drawn
 -- over whatever else shows.
@@ -174,10 +194,15 @@ local function set_osd(text)
         render_card(c)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
-    if vol and render_volume then
-        local a = assdraw.ass_new()
-        render_volume(a)
-        text = (text ~= "" and (text .. "\n") or "") .. a.text
+    if skip.on_top() then
+        local c = assdraw.ass_new()
+        skip.render(c, peek_timer and 120 or 0)
+        text = (text ~= "" and (text .. "\n") or "") .. c.text
+    end
+    if toast then
+        local c = assdraw.ass_new()
+        render_toast(c, shown and 700 or 948)
+        text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
     -- The bold of the app is Inter SemiBold, a font of its own to mpv.
     text = text:gsub("\\b1", "\\fnInter SemiBold"):gsub("\\b0", "\\fnInter")
@@ -228,10 +253,7 @@ local function draw_timeline(a, pos, dur)
     a:append(string.format("{\\an9\\pos(1800,950)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
 end
 
--- After a jump with the controls hidden, the bar alone shows for a moment.
-local peek_timer = nil
-
-local function render()
+render = function()
     if not shown and not menu then
         local a = assdraw.ass_new()
         if peek_timer then
@@ -338,6 +360,7 @@ local function build_menu(kind)
                 label = track_label(t, external_n),
                 id = tostring(t.id),
                 selected = t.selected == true,
+                lang = t.lang,
             }
         end
     end
@@ -351,7 +374,7 @@ end
 open_menu = function(kind)
     menu = build_menu(kind)
     if #menu.items == 0 then
-        mp.osd_message(kind == "sub" and "No subtitles in this video" or "No audio tracks", 1.5)
+        show_toast(kind == "sub" and "No subtitles in this video" or "No audio tracks")
         menu = nil
         return
     end
@@ -364,10 +387,12 @@ local function menu_pick()
     if menu.kind == "sub" then
         mp.set_property("sid", it.id)
         if it.id ~= "no" then mp.set_property("sub-visibility", "yes") end
-        mp.osd_message(it.id == "no" and "Subtitles off" or ("Subtitles: " .. it.label), 1.5)
+        mp.commandv("script-message", "catfyn-track", "sub", it.id == "no" and "no" or "yes", it.lang or "")
+        show_toast(it.id == "no" and "Subtitles off" or ("Subtitles: " .. it.label))
     else
         mp.set_property("aid", it.id)
-        mp.osd_message("Audio: " .. it.label, 1.5)
+        mp.commandv("script-message", "catfyn-track", "audio", "yes", it.lang or "")
+        show_toast("Audio: " .. it.label)
     end
     menu = nil
     render()
@@ -434,11 +459,6 @@ local function card_box()
     local y = H - 56 - CH
     if shown then y = y - 250 end
     return x, y
-end
-
-local function clean(t)
-    t = (t or ""):gsub("[{}\\]", "")
-    return t
 end
 
 local function pill(a, x, y, w, h, label, focused)
@@ -551,13 +571,8 @@ end)
 -- The player loop says which episode buttons apply:
 -- `catfyn-episodes PREV NEXT`, each "yes" or "no".
 mp.register_script_message("catfyn-episodes", function(has_prev, has_next)
-    local focused = visible_buttons()[focus]
-    buttons[1].hidden = has_prev ~= "yes"
-    buttons[2].hidden = has_next ~= "yes"
-    focus = pause_index()
-    for i, b in ipairs(visible_buttons()) do
-        if b == focused then focus = i end
-    end
+    show_button(buttons[1], has_prev == "yes")
+    show_button(buttons[2], has_next == "yes")
     if shown then render() end
 end)
 
@@ -568,147 +583,6 @@ mp.register_script_message("catfyn-subs", function(names)
         sub_names[#sub_names + 1] = name
     end
 end)
-
-render_volume = function(a)
-    local flat = vol.style == "flat"
-    local accent = vol.accent or ACCENT
-    local w, h = 96, 420
-    local x, y = W - 42 - w, 330
-    local cx = x + w / 2
-    a:new_event()
-    a:append(flat and "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H242424&\\1a&H00&}"
-        or "{\\an7\\pos(0,0)\\bord3\\shad0\\1c&H101018&\\1a&H28&\\3c&HFFFFFF&\\3a&H69&}")
-    a:draw_start()
-    rect(a, x, y, w, h, w / 2)
-    a:draw_stop()
-    -- Mute: lit while muted.
-    local my = y + 54
-    a:new_event()
-    if vol.muted then
-        a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" .. accent .. "\\1a&H00&}")
-    else
-        a:append(flat and "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H343434&\\1a&H00&}" or "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&HED&}")
-    end
-    a:draw_start()
-    rect(a, cx - 33, my - 33, 66, 66, 33)
-    a:draw_stop()
-    -- A speaker; struck through while muted.
-    local ink = vol.muted and "101018" or "FFFFFF"
-    a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H" .. ink .. "&\\1a&H00&}")
-    a:draw_start()
-    a:move_to(cx - 15, my - 7)
-    a:line_to(cx - 7, my - 7)
-    a:line_to(cx + 3, my - 15)
-    a:line_to(cx + 3, my + 15)
-    a:line_to(cx - 7, my + 7)
-    a:line_to(cx - 15, my + 7)
-    if vol.muted then
-        a:move_to(cx + 7, my - 9)
-        a:line_to(cx + 10, my - 9)
-        a:line_to(cx + 19, my + 9)
-        a:line_to(cx + 16, my + 9)
-    else
-        rect(a, cx + 8, my - 7, 4, 14, 2)
-        rect(a, cx + 15, my - 12, 4, 24, 2)
-    end
-    a:draw_stop()
-    -- The level.
-    local tw, ty, th = 42, y + 105, 240
-    a:new_event()
-    a:append(flat and "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H505050&\\1a&H00&}" or "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&HE9&}")
-    a:draw_start()
-    rect(a, cx - tw / 2, ty, tw, th, tw / 2)
-    a:draw_stop()
-    if vol.pct > 0 then
-        local fh = math.max(th * math.min(vol.pct, 100) / 100, tw)
-        a:new_event()
-        a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c" ..
-            (vol.muted and "&H8C8C8C&" or accent) .. "\\1a&H00&}")
-        a:draw_start()
-        rect(a, cx - tw / 2, ty + th - fh, tw, fh, tw / 2)
-        a:draw_stop()
-    end
-    a:new_event()
-    a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs26\\b1\\1c&H%s&\\1a&H00&}%d",
-        cx, y + h - 39, vol.muted and "8C8C8C" or "FFFFFF", vol.pct))
-    -- The output.
-    if vol.output ~= "" then
-        local name = fit(clean(vol.output), 22, 340)
-        local cw = (vol.more and 76 or 48) + text_width(name, 22)
-        local left = x - 18 - cw
-        local ly = y + h - 37
-        a:new_event()
-        a:append(flat and "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H242424&\\1a&H00&}" or "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H101018&\\1a&H28&}")
-        a:draw_start()
-        rect(a, left, y + h - 75, cw, 75, 37)
-        a:draw_stop()
-        local tx = left + 26
-        if vol.more then
-            a:new_event()
-            a:append(string.format("{\\an4\\pos(%.1f,%.1f)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H70&}‹", tx, ly))
-            tx = tx + 30
-        end
-        a:new_event()
-        a:append(string.format("{\\an4\\pos(%.1f,%.1f)\\bord0\\shad0\\fs22\\1c&HFFFFFF&\\1a&H30&}%s", tx, ly, name))
-    end
-end
-
-
-local vol_timer = nil
-local function vol_hide()
-    if vol_timer then vol_timer:kill(); vol_timer = nil end
-    vol = nil
-    render()
-end
-
-local function vol_arm()
-    if vol_timer then vol_timer:kill() end
-    vol_timer = mp.add_timeout(3, vol_hide)
-end
-
-local function volume_message(pct, muted, output, more, style, accent)
-    vol = {
-        pct = math.floor(math.max(0, math.min(100, tonumber(pct) or 0)) + 0.5),
-        style = style or "glassy",
-        accent = accent and ass_rgb(accent) or ACCENT,
-        muted = muted == "yes",
-        output = output or "",
-        more = more == "yes",
-    }
-    vol_arm()
-    render()
-end
-mp.register_script_message("catfyn-volume", volume_message)
-mp.register_script_message("catostv-volume", volume_message)
-mp.set_property("user-data/catostv/volume-osd", "yes")
-
--- The shell changes the volume (and answers with `catfyn-volume`).
-local function ctl(cmd)
-    mp.command_native_async({ name = "subprocess", args = { "catostv-ctl", cmd },
-        playback_only = false }, function() end)
-end
-
--- A key while the volume panel shows: it is the panel's.
-local function vol_key(k)
-    if k == "up" then
-        ctl("volume-up")
-    elseif k == "down" then
-        ctl("volume-down")
-    elseif k == "ok" then
-        ctl("mute")
-    elseif k == "left" then
-        if vol.more then
-            vol_hide()
-            ctl("volume-outputs")
-        end
-        return
-    elseif k == "back" then
-        vol_hide()
-        return
-    end
-    vol_arm()
-end
 
 local function card_ok()
     if card.kind == "still" then
@@ -785,9 +659,9 @@ local function show()
 end
 
 local function on_ok()
-    if vol then vol_key("ok"); return end
     notify()
     if card then card_ok(); return end
+    if skip.on_top() then skip.now(); return end
     if menu then menu_pick(); return end
     if not shown then
         focus = pause_index()
@@ -813,7 +687,6 @@ local function scrub(dir)
 end
 
 local function on_left()
-    if vol then vol_key("left"); return end
     notify()
     if card then card_move(-1); return end
     if menu then return end
@@ -829,7 +702,6 @@ local function on_left()
 end
 
 local function on_right()
-    if vol then vol_key("right"); return end
     notify()
     if card then card_move(1); return end
     if menu then return end
@@ -845,7 +717,6 @@ local function on_right()
 end
 
 local function on_up()
-    if vol then vol_key("up"); return end
     notify()
     if card then return end
     if menu then
@@ -867,7 +738,6 @@ local function on_up()
 end
 
 local function on_down()
-    if vol then vol_key("down"); return end
     notify()
     if card then return end
     if menu then
@@ -888,16 +758,16 @@ local function on_down()
 end
 
 local function on_back()
-    if vol then vol_key("back"); return end
     notify()
     if card then card_result("cancel"); return end
+    if skip.on_top() then skip.close(); render(); return end
     if menu then menu = nil; render(); return end
     if shown then hide() else mp.commandv("script-message", "tv-back") end
 end
 
 -- The menu button opens the control bar, and closes what is open.
 local function on_menu()
-    if vol or card or menu or shown then on_back() else on_ok() end
+    if card or menu or shown then on_back() else show() end
 end
 
 for _, k in ipairs({ "ENTER", "KP_ENTER", "SPACE" }) do

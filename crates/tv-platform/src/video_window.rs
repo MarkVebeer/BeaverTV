@@ -55,7 +55,7 @@ pub fn create(parent: isize) -> Option<isize> {
         );
         if window.is_null() {
             let error = std::io::Error::last_os_error();
-            eprintln!("tv-kliens: no window for videos: {error}");
+            crate::log!("no window for videos: {error}");
             return None;
         }
         place(parent, window);

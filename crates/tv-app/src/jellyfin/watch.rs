@@ -3,10 +3,14 @@
 //! the next episode plays in the same window; after three episodes without a
 //! button press it asks "Are you still watching?". The rules are in
 //! `catfyn_core::upnext`, the card is drawn by `assets/catfyn-osd.lua`.
+//! Intros and recaps that the server or the file has marked can be skipped
+//! ([`crate::skip`]).
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
 use super::server::{self, Stream};
+use super::settings::{Settings, Subtitles, language};
 use crate::playback::{Exit, wait_for};
+use crate::skip::{Part, Skipper, Step};
 use catfyn_core::jellyfin::{self as jf, Account, Item, Kind, Report};
 use catfyn_core::upnext::{self, UpNext};
 use std::path::{Path, PathBuf};
@@ -22,22 +26,57 @@ const TICK: Duration = Duration::from_millis(250);
 const OSD: &str = "catfyn_osd";
 /// More subtitle files than this do not fit the list.
 const MAX_SUBS: usize = 12;
+/// How often the player may crash in one visit.
+const CRASHES: u32 = 3;
 
 pub struct Watch {
     pub device: String,
     pub account: Account,
     pub item: Item,
     pub from_start: bool,
-    /// Play the next episode by itself, and the seconds its card counts down.
-    pub autoplay: bool,
-    pub countdown: u32,
+    /// Where to go on, when it is not the server's position.
+    pub place: Option<f64>,
+    /// How often mpv has gone away by itself in this visit.
+    pub crashes: u32,
+    pub settings: Settings,
+    /// Called when a track is picked, to keep the choice.
+    pub picked: Box<dyn Fn(Track) + Send>,
     /// Where pictures are kept.
     pub cache: PathBuf,
+}
+
+/// A subtitle or audio track that was picked in the player.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Track {
+    Subtitles(Subtitles),
+    Audio(String),
+}
+
+impl Track {
+    pub fn keep(self, settings: &mut Settings) {
+        match self {
+            Self::Subtitles(s) => settings.subtitles = Some(s),
+            Self::Audio(lang) => settings.audio = Some(lang),
+        }
+    }
+
+    /// From the control bar: `sub|audio`, `yes|no`, language. A track
+    /// without a language says nothing about the next video.
+    fn picked(args: &[&str]) -> Option<Self> {
+        Some(match args {
+            ["sub", "no", ..] => Self::Subtitles(Subtitles::Off),
+            ["sub", _, lang] => Self::Subtitles(Subtitles::On(language(lang)?)),
+            ["audio", _, lang] => Self::Audio(language(lang)?),
+            _ => return None,
+        })
+    }
 }
 
 /// Why an episode is over.
 enum After {
     Leave(Exit),
+    /// mpv went away at this place.
+    Crashed(f64),
     Play {
         item: Box<Item>,
         from_start: bool,
@@ -48,19 +87,35 @@ enum After {
 impl Watch {
     /// Runs until the user leaves. `reported` is called once the server knows
     /// the last position, which can be a little after this returns.
-    pub fn run(self, player: &mut Player, reported: impl FnOnce() + Send + 'static) -> Exit {
+    /// After [`Exit::Again`] it can be called again, with a new mpv.
+    pub fn run(&mut self, player: &mut Player, reported: impl FnOnce() + Send + 'static) -> Exit {
         let reports = Reporter::start(self.device.clone(), self.account.clone(), reported);
         let (device, account) = (self.device.clone(), self.account.clone());
-        let prefs = match wait_for(player, move || server::play_prefs(&device, &account)) {
+        let mut prefs = match wait_for(player, move || server::play_prefs(&device, &account)) {
             Ok(prefs) => prefs,
             Err(exit) => return exit,
         };
+        if let Ok(client) = player.client() {
+            // A graphics driver is what most likely ends mpv.
+            let decoder = if self.crashes > 1 { "no" } else { "auto-safe" };
+            let _ = client.set_property("hwdec", decoder);
+        }
         let mut item = self.item.clone();
         let mut from_start = self.from_start;
         let mut streak = 0;
         loop {
+            remembered(&mut prefs, &self.settings);
             match self.episode(player, &reports, &prefs, &item, from_start, streak) {
                 After::Leave(exit) => return exit,
+                After::Crashed(place) => {
+                    self.crashes += 1;
+                    tv_platform::log!("mpv went away in {} at {place:.0} s", item.id);
+                    if self.crashes >= CRASHES {
+                        return Exit::Failed("The player closed by itself".into());
+                    }
+                    (self.item, self.place) = (item, Some(place));
+                    return Exit::Again;
+                }
                 After::Play {
                     item: next,
                     from_start: f,
@@ -71,7 +126,7 @@ impl Watch {
     }
 
     fn episode(
-        &self,
+        &mut self,
         player: &mut Player,
         reports: &Reporter,
         prefs: &jf::PlayPrefs,
@@ -90,13 +145,18 @@ impl Watch {
         };
         // Until mpv knows the position, it is where the video was opened. A
         // zero here would make the server forget where the user was.
-        let opened_at = if from_start { 0.0 } else { item.position };
+        let opened_at = self
+            .place
+            .take()
+            .unwrap_or(if from_start { 0.0 } else { item.position });
         let mut last = player.state().position.unwrap_or(opened_at);
         reports.send(item, Report::Start, last, false);
         osd(&client, &["catfyn-episodes", "no", "no"]);
 
         let mut plan = Plan::look_up(self, item);
         let mut card: Option<UpNext> = None;
+        let mut skipper = Skipper::default();
+        let mut credits_offered = false;
         let clock = Instant::now();
         let mut last_report = Instant::now();
         let leave = |last: f64, exit: Exit| {
@@ -105,25 +165,38 @@ impl Watch {
         };
         loop {
             let mut moves = Vec::new();
+            let mut skip_now = false;
             let mut happened = player.wait_event(TICK);
             while let Some(event) = happened {
                 match event {
                     Event::Back => return leave(last, Exit::Back),
                     Event::Home => return leave(last, Exit::Home),
                     Event::Exited => {
-                        return leave(last, Exit::Failed("The player stopped".into()));
+                        reports.send(item, Report::Stopped, last, false);
+                        return After::Crashed(last);
                     }
                     Event::Ended {
                         reason, position, ..
                     } => {
                         let exit = match reason {
-                            EndReason::Failed(_) => Exit::Failed("The video stopped".into()),
+                            EndReason::Failed(_) => Exit::Failed(
+                                "Lost the connection to the server. Your place is saved".into(),
+                            ),
                             _ => Exit::Back,
                         };
                         return leave(position.unwrap_or(last), exit);
                     }
                     Event::Message(args) => {
                         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                        if let ["catfyn-track", rest @ ..] = args.as_slice()
+                            && let Some(track) = Track::picked(rest)
+                        {
+                            track.clone().keep(&mut self.settings);
+                            (self.picked)(track);
+                        }
+                        if args.first() == Some(&"catfyn-skip-now") {
+                            skip_now = true;
+                        }
                         let jump = match args[..] {
                             ["catfyn-episode", "prev"] => plan.previous.clone().map(|p| (p, true)),
                             ["catfyn-episode", "next"] => plan.next.clone().map(|n| (n, false)),
@@ -153,6 +226,45 @@ impl Watch {
                 reports.send(item, Report::Progress, last, state.paused);
                 last_report = Instant::now();
             }
+            if plan.marked()
+                && let Some(mode) = self.settings.skip
+            {
+                let mut parts = plan.parts();
+                if item.kind() == Kind::Episode && !parts.iter().any(|p| p.name == "Intro") {
+                    parts.extend(from_chapters(&client));
+                }
+                skipper = Skipper::new(mode, parts);
+            }
+            // The card for the next episode takes care of the credits.
+            let has_card = self.settings.autoplay && (plan.lookup.is_some() || plan.next.is_some());
+            if !credits_offered
+                && !has_card
+                && self.settings.skip.is_some()
+                && let Some(credits) = plan.credits()
+            {
+                credits_offered = true;
+                skipper.add(credits);
+            }
+            let step = if skip_now {
+                skipper.accept(state.duration)
+            } else if client
+                .get_property("seeking")
+                .is_ok_and(|v| v.as_bool() == Some(false))
+            {
+                skipper.look(last, state.duration)
+            } else {
+                None
+            };
+            match step {
+                Some(Step::Jump { to, name }) => {
+                    let _ = player.seek_to(to);
+                    osd(&client, &["catfyn-skip", "hide"]);
+                    osd(&client, &["catfyn-toast", &format!("Skipped: {name}")]);
+                }
+                Some(Step::Offer(label)) => osd(&client, &["catfyn-skip", "offer", &label]),
+                Some(Step::Withdraw) => osd(&client, &["catfyn-skip", "hide"]),
+                None => {}
+            }
             if plan.arrived(self, &client) {
                 let yes_no = |e: &Option<Item>| if e.is_some() { "yes" } else { "no" };
                 osd(
@@ -163,25 +275,25 @@ impl Watch {
                         yes_no(&plan.next),
                     ],
                 );
-                if self.autoplay && plan.next.is_some() {
+                if self.settings.autoplay && plan.next.is_some() {
                     // Stay on the last frame at the end: the card decides.
                     let _ = client.set_property("file-local-options/keep-open", "yes");
                 }
             }
             if card.is_none()
-                && self.autoplay
+                && self.settings.autoplay
                 && plan.next.is_some()
                 && let Some(segments) = &plan.segments
                 && let Some(runtime) = state.duration.filter(|d| *d > 0.0).or(item.runtime)
             {
                 let credits = upnext::credits_start(segments.as_deref(), Some(runtime));
-                card = Some(UpNext::new(credits, self.countdown, streak));
+                card = Some(UpNext::new(credits, self.settings.countdown, streak));
             }
             if let Some(card) = &mut card {
                 let now = clock.elapsed().as_secs_f64();
                 moves.extend(card.handle(upnext::Event::Tick { pos: last, now }));
             }
-            let at_end = self.autoplay
+            let at_end = self.settings.autoplay
                 && plan.next.is_some()
                 && client
                     .get_property("eof-reached")
@@ -248,16 +360,16 @@ impl Watch {
         let (device, account, wanted) = (self.device.clone(), self.account.clone(), item.clone());
         let mut stream = wait_for(player, move || server::stream(&device, &account, &wanted))?;
         stream.subs.truncate(MAX_SUBS);
-        let start = if from_start {
+        let start = self.place.unwrap_or(if from_start {
             0.0
         } else {
             stream.item.position
-        };
+        });
         let options = PlayOptions {
             start: if start > 1.0 { start } else { 0.0 },
             title: Some(title(&stream.item)),
             options: options(&self.device, &self.account.token, prefs),
-            subtitles: stream.subs.iter().map(subtitle).collect(),
+            subtitles: subtitles(&stream.subs, self.settings.subtitles.as_ref()),
         };
         let failed = |_| Exit::Failed("The player could not open this".into());
         let id = player
@@ -267,7 +379,10 @@ impl Watch {
             match player.wait_event(Duration::from_secs(1)) {
                 Some(Event::Loaded { id: loaded }) if loaded == id => return Ok(stream),
                 Some(Event::Ended { id: ended, .. }) if ended == id => {
-                    return Err(Exit::Failed("The server could not play this".into()));
+                    let why = stream.trouble.take();
+                    return Err(Exit::Failed(
+                        why.unwrap_or_else(|| "The server could not play this".into()),
+                    ));
                 }
                 Some(Event::Exited) => return Err(Exit::Failed("The player stopped".into())),
                 Some(Event::Back) => return Err(Exit::Back),
@@ -303,6 +418,80 @@ fn subtitle(sub: &jf::ExternalSub) -> Subtitle {
         lang: sub.language.clone(),
         select: sub.chosen,
     }
+}
+
+/// The files for the player. What was picked last counts more than what the
+/// server chose.
+fn subtitles(files: &[jf::ExternalSub], picked: Option<&Subtitles>) -> Vec<Subtitle> {
+    let wanted = match picked {
+        None => files.iter().position(|s| s.chosen),
+        Some(Subtitles::Off) => None,
+        Some(Subtitles::On(lang)) => files.iter().position(|s| same_language(&s.language, lang)),
+    };
+    let mut list: Vec<Subtitle> = files.iter().map(subtitle).collect();
+    for (i, s) in list.iter_mut().enumerate() {
+        s.select = Some(i) == wanted;
+    }
+    list
+}
+
+/// Files say "hu" or "hun", for the same language.
+fn same_language(a: &str, b: &str) -> bool {
+    let start = |s: &str| s.get(..2).map(str::to_ascii_lowercase);
+    start(a).is_some() && start(a) == start(b)
+}
+
+/// The languages picked last go before the user's settings on the server.
+fn remembered(prefs: &mut jf::PlayPrefs, settings: &Settings) {
+    match &settings.subtitles {
+        Some(Subtitles::Off) => prefs.sub_mode = jf::SubMode::None,
+        Some(Subtitles::On(lang)) => {
+            prefs.sub_mode = jf::SubMode::Always;
+            prefs.sub_lang.clone_from(lang);
+        }
+        None => {}
+    }
+    if let Some(lang) = &settings.audio {
+        prefs.audio_lang.clone_from(lang);
+    }
+}
+
+/// Intros by the names of the chapters, for a server that marks none.
+fn from_chapters(client: &Client) -> Vec<Part> {
+    let list = client.get_property("chapter-list").ok();
+    let chapters: Vec<(String, f64)> = list
+        .as_ref()
+        .and_then(|l| l.as_arr())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let title = c.get("title").and_then(|t| t.as_str()).unwrap_or("");
+            Some((title.trim().to_lowercase(), c.get("time")?.as_f64()?))
+        })
+        .collect();
+    named_chapters(&chapters)
+}
+
+fn named_chapters(chapters: &[(String, f64)]) -> Vec<Part> {
+    // Longer than this, the name means something else.
+    const LONGEST: f64 = 240.0;
+    chapters
+        .windows(2)
+        .filter_map(|pair| {
+            let name = match pair[0].0.as_str() {
+                "intro" | "opening" | "op" | "opening credits" | "opening titles" => "Intro",
+                "recap" | "previously" | "previously on" => "Recap",
+                _ => return None,
+            };
+            let (start, end) = (pair[0].1, pair[1].1);
+            (end - start < LONGEST).then(|| Part {
+                start,
+                end,
+                name: name.into(),
+                ask: false,
+            })
+        })
+        .collect()
 }
 
 /// "Series · S1 · E3 · Episode name", or the movie's name.
@@ -343,6 +532,7 @@ struct Plan {
     next: Option<Item>,
     /// `None` until the server answered.
     segments: Option<Option<String>>,
+    marks: Option<Receiver<Option<String>>>,
     lookup: Option<Receiver<Neighbours>>,
     picture: Option<Receiver<Option<Thumbnail>>>,
     thumbnail: Option<Thumbnail>,
@@ -351,7 +541,6 @@ struct Plan {
 struct Neighbours {
     previous: Option<Item>,
     next: Option<Item>,
-    segments: Option<String>,
 }
 
 /// Raw BGRA pixels in a file, for mpv's `overlay-add`.
@@ -367,10 +556,13 @@ impl Plan {
             previous: None,
             next: None,
             segments: None,
+            marks: None,
             lookup: None,
             picture: None,
             thumbnail: None,
         };
+        let (device, account, id) = (watch.device.clone(), watch.account.clone(), item.id.clone());
+        plan.marks = Some(background(move || server::segments(&device, &account, &id)));
         if item.kind() != Kind::Episode || item.series_id.is_empty() {
             return plan;
         }
@@ -383,10 +575,55 @@ impl Plan {
             Neighbours {
                 previous: upnext::prev_in_order(&list, &item.id),
                 next: upnext::next_in_order(&list, &item.id),
-                segments: server::segments(&device, &account, &item.id),
             }
         }));
         plan
+    }
+
+    /// True once, when the server's markers are in.
+    fn marked(&mut self) -> bool {
+        let Some(found) = self.marks.as_ref().and_then(|m| m.try_recv().ok()) else {
+            return false;
+        };
+        self.marks = None;
+        self.segments = Some(found);
+        true
+    }
+
+    fn segments(&self) -> Vec<jf::MediaSegment> {
+        let body = self.segments.as_ref().and_then(|s| s.as_deref());
+        body.map(jf::parse_media_segments).unwrap_or_default()
+    }
+
+    /// What can be skipped, without the credits.
+    fn parts(&self) -> Vec<Part> {
+        let part = |s: jf::MediaSegment| {
+            let name = match s.kind.as_str() {
+                "Intro" => "Intro",
+                "Recap" => "Recap",
+                "Commercial" => "Ad break",
+                _ => return None,
+            };
+            Some(Part {
+                start: s.start,
+                end: s.end,
+                name: name.into(),
+                ask: false,
+            })
+        };
+        self.segments().into_iter().filter_map(part).collect()
+    }
+
+    /// The end credits. There can be a scene after them, so they are never
+    /// skipped without asking.
+    fn credits(&self) -> Option<Part> {
+        let outro = self.segments().into_iter().find(|s| s.kind == "Outro")?;
+        Some(Part {
+            start: outro.start,
+            end: outro.end,
+            name: "Credits".into(),
+            ask: true,
+        })
     }
 
     /// True once, when the answer is in.
@@ -397,7 +634,6 @@ impl Plan {
         self.lookup = None;
         self.previous = found.previous;
         self.next = found.next;
-        self.segments = Some(found.segments);
         if let Some(next) = self.next.clone() {
             let width = client
                 .get_property("osd-width")
@@ -524,6 +760,52 @@ mod tests {
                 .ends_with("Token=\"secret\"")
         );
         assert_eq!((get("slang"), get("alang")), (Some("hun"), Some("eng")));
+    }
+
+    #[test]
+    fn picked_tracks_go_before_the_servers_choice() {
+        let mut settings = Settings::default();
+        let mut prefs = jf::PlayPrefs {
+            audio_lang: "eng".into(),
+            ..jf::PlayPrefs::default()
+        };
+        remembered(&mut prefs, &settings);
+        assert_eq!(prefs.audio_lang, "eng");
+        for args in [["sub", "yes", "hun"], ["audio", "yes", "jpn"]] {
+            Track::picked(&args).unwrap().keep(&mut settings);
+        }
+        remembered(&mut prefs, &settings);
+        assert_eq!((&*prefs.sub_lang, &*prefs.audio_lang), ("hun", "jpn"));
+        assert_eq!(prefs.sub_mode, jf::SubMode::Always);
+        assert_eq!(Track::picked(&["sub", "yes", ""]), None);
+
+        let file = |language: &str, chosen| jf::ExternalSub {
+            language: language.into(),
+            chosen,
+            ..jf::ExternalSub::default()
+        };
+        let files = [file("eng", true), file("hu", false)];
+        let on = |picked: Option<&Subtitles>| {
+            let list = subtitles(&files, picked);
+            list.iter().position(|s| s.select)
+        };
+        assert_eq!(on(None), Some(0));
+        assert_eq!(on(settings.subtitles.as_ref()), Some(1));
+        assert_eq!(on(Some(&Subtitles::Off)), None);
+    }
+
+    #[test]
+    fn chapters_can_name_an_intro() {
+        let chapters = [
+            ("cold open", 0.0),
+            ("op", 60.0),
+            ("part a", 150.0),
+            ("intro", 900.0),
+        ];
+        let chapters = chapters.map(|(name, at)| (name.to_string(), at));
+        let found = named_chapters(&chapters);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].start, found[0].end), (60.0, 150.0));
     }
 
     #[test]

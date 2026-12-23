@@ -97,25 +97,6 @@ pub fn parse_segments(body: &str) -> Vec<Segment> {
     v
 }
 
-/// Where to jump to at `pos`: the end of a segment that `pos` is in and
-/// that was not skipped before (`done` holds their starts). A segment that
-/// ends with the video is left to play out (nothing to jump to).
-pub fn skip_at(
-    segs: &[Segment],
-    pos: f64,
-    duration: Option<f64>,
-    done: &[f64],
-) -> Option<(f64, String)> {
-    segs.iter()
-        .find(|s| {
-            pos >= s.start
-                && pos < s.end - 0.5
-                && !done.iter().any(|d| (d - s.start).abs() < 0.01)
-                && duration.is_none_or(|d| s.end < d - 1.0)
-        })
-        .map(|s| (s.end, s.category.clone()))
-}
-
 pub fn votes_url(video_id: &str) -> String {
     format!("https://returnyoutubedislikeapi.com/votes?videoId={video_id}")
 }
@@ -171,15 +152,6 @@ mod tests {
         );
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].category, "intro");
-        assert_eq!(skip_at(&s, 3.0, Some(600.0), &[]), None);
-        assert_eq!(
-            skip_at(&s, 6.0, Some(600.0), &[]),
-            Some((20.0, "intro".into()))
-        );
-        // Skipped once (the viewer may go back into it on purpose).
-        assert_eq!(skip_at(&s, 6.0, Some(600.0), &[5.0]), None);
-        // A segment running to the end is not jumped over.
-        assert_eq!(skip_at(&s, 70.0, Some(90.5), &[]), None);
         assert!(parse_segments("Not Found").is_empty());
         assert_eq!(category_label("selfpromo"), "Unpaid or self promotion");
     }

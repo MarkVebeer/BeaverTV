@@ -1,5 +1,5 @@
 //! What the app and the engines need from Windows: folders, private files,
-//! random bytes, the registry, finding and starting programs and their windows,
+//! the log, random bytes, the registry, finding and starting programs and their windows,
 //! the Home and media buttons of remotes.
 
 #[cfg(not(windows))]
@@ -8,6 +8,7 @@ compile_error!("tv-kliens is for Windows only. Build with --target x86_64-pc-win
 pub mod dirs;
 pub mod fs;
 pub mod home_hook;
+pub mod log;
 pub mod process;
 pub mod registry;
 pub mod remote_keys;
