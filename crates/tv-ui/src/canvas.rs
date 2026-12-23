@@ -767,6 +767,32 @@ impl Canvas {
             tint,
         );
     }
+
+    /// The picture behind a screen: the one `wanted`, fading in from the last
+    /// one, or out when there is none. `alpha` is how strongly it shows.
+    pub fn backdrop(
+        &self,
+        id: impl std::hash::Hash + std::fmt::Debug,
+        rect: Rect,
+        alpha: u8,
+        wanted: Option<&str>,
+        load: impl Fn(&str) -> Option<egui::TextureId>,
+    ) {
+        let id = egui::Id::new(id);
+        let now = self.ctx.input(|i| i.time);
+        // Not inside `remember`: loading a picture needs the context too.
+        let mut fade = self.remember(id, |old| old.unwrap_or_default());
+        let (pictures, moving) =
+            motion::Crossfade::sample(&mut fade, wanted, now, f32::from(alpha) / 255.0, load);
+        self.remember(id, |_| fade);
+        for (picture, alpha) in pictures {
+            let tint = Color32::from_white_alpha((alpha * 255.0).round() as u8);
+            self.image(rect, picture, tint);
+        }
+        if moving {
+            self.ctx.request_repaint();
+        }
+    }
 }
 
 /// The blurred rounded-rect texture behind [`Canvas::soft_shadow`]: white

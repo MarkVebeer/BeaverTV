@@ -203,7 +203,7 @@ fn draw_under(c: &C, v: &View) {
 // ------------------------------------------------------------- backdrop
 
 /// The focused video's picture across the screen, cross-faded when it
-/// changes and darkened so the text reads.
+/// changes, faded out when there is none, and darkened so the text reads.
 fn backdrop(c: &C, v: &View, tile: Option<&Tile>) {
     let dark = theme::BG_BOTTOM;
     // Blurred, so the text over it reads and the eye stays on the cards.
@@ -211,38 +211,9 @@ fn backdrop(c: &C, v: &View, tile: Option<&Tile>) {
         .map(|t| t.thumb.clone())
         .filter(|u| !u.is_empty())
         .map(|u| format!("{u}#blur"));
-    let tex = url.as_deref().and_then(|u| v.pics.get(c, u));
-    let now = c.ctx.input(|i| i.time);
-    let shown: (Option<String>, Option<String>, f64) = c.remember("tube-bd", |old| {
-        let (cur, prev, since) = old.unwrap_or((None, None, now));
-        match (&url, tex) {
-            (Some(u), Some(_)) if cur.as_deref() != Some(u.as_str()) => (Some(u.clone()), cur, now),
-            (None, _) if cur.is_some() => (None, cur, now),
-            _ => (cur, prev, since),
-        }
-    });
-    let k = ((now - shown.2) / 0.6).clamp(0.0, 1.0) as f32;
-    let k = 1.0 - (1.0 - k).powi(2);
-    if k < 1.0 {
-        c.ctx.request_repaint();
-    }
-    let full = c.r(-20.0, -12.0, 1320.0, 744.0);
-    if let Some(t) = shown
-        .1
-        .as_deref()
-        .filter(|_| k < 1.0)
-        .and_then(|p| v.pics.get(c, p))
-    {
-        c.image(full, t, Color32::from_white_alpha(150));
-    }
-    if let Some(t) = shown.0.as_deref().and_then(|p| v.pics.get(c, p)) {
-        let drift = ((now * 0.08).sin() * 6.0) as f32;
-        c.image(
-            c.r(-20.0 + drift, -12.0, 1320.0, 744.0),
-            t,
-            Color32::from_white_alpha((150.0 * k) as u8),
-        );
-    }
+    let drift = ((c.ctx.input(|i| i.time) * 0.08).sin() * 6.0) as f32;
+    let place = c.r(-20.0 + drift, -12.0, 1320.0, 744.0);
+    c.backdrop("tube", place, 150, url.as_deref(), |u| v.pics.get(c, u));
     // Dark on the left where the text is, clearing towards the right. It
     // runs to the screen's edge and ends fully clear (it stopped at 900
     // while still a little dark, which left a faint vertical line there).

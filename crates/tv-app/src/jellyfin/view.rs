@@ -104,42 +104,12 @@ fn focus_t(c: &C, id: impl std::hash::Hash + std::fmt::Debug, focused: bool) -> 
 fn backdrop(c: &C, pics: &FinPics, server: &str, it: Option<&Item>) {
     let dark = theme::BG_BOTTOM;
     let url = it.and_then(|i| backdrop_url(server, i));
-    let tex = url.as_deref().and_then(|u| pics.get_full(c, u));
-    // Remember the last art that was actually drawn, to fade from it.
-    let now = c.ctx.input(|i| i.time);
-    let shown: (Option<String>, Option<String>, f64) = c.remember("fin-bd", |old| {
-        let (cur, prev, since) = old.unwrap_or((None, None, now));
-        match (&url, tex) {
-            (Some(u), Some(_)) if cur.as_deref() != Some(u.as_str()) => (Some(u.clone()), cur, now),
-            // Nothing to show for this one (no art): fade the last one out
-            // rather than keep another film's picture behind it.
-            (None, _) if cur.is_some() => (None, cur, now),
-            _ => (cur, prev, since),
-        }
-    });
-    let k = ((now - shown.2) / 0.6).clamp(0.0, 1.0) as f32;
-    let k = 1.0 - (1.0 - k).powi(2);
-    if k < 1.0 {
-        c.ctx.request_repaint();
-    }
-    let full = c.r(0.0, 0.0, 1280.0, 720.0);
-    if let Some(t) = shown
-        .1
-        .as_deref()
-        .filter(|_| k < 1.0)
-        .and_then(|prev| pics.get_full(c, prev))
-    {
-        c.image(full, t, Color32::WHITE);
-    }
-    if let Some(t) = shown.0.as_deref().and_then(|cur| pics.get_full(c, cur)) {
-        // A slow, barely-there drift so the picture breathes.
-        let drift = ((now * 0.08).sin() * 6.0) as f32;
-        c.image(
-            c.r(-8.0 + drift, -6.0, 1296.0, 732.0),
-            t,
-            Color32::from_white_alpha((255.0 * k) as u8),
-        );
-    }
+    // A slow, barely-there drift so the picture breathes.
+    let drift = ((c.ctx.input(|i| i.time) * 0.08).sin() * 6.0) as f32;
+    let place = c.r(-8.0 + drift, -6.0, 1296.0, 732.0);
+    // Without art for this one the last picture fades out, rather than stay
+    // behind another film.
+    c.backdrop("fin", place, 255, url.as_deref(), |u| pics.get_full(c, u));
     // Reading light: dark on the left, dark at the bottom, a veil over all.
     c.hgradient(
         c.r(0.0, 0.0, 880.0, 720.0),
