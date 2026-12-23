@@ -470,6 +470,10 @@ fn arguments(config: &Config, address: &str) -> Vec<String> {
         // The graphics card decodes what it can. mpv leaves this off, and a
         // processor alone rarely keeps up with 4K.
         "--hwdec=auto-safe",
+        // Pictures change together with the screen, and the sound follows by
+        // an amount that nobody hears. mpv goes back to its usual way where
+        // this does not work.
+        "--video-sync=display-resample",
         // Only our keys. The on-screen controller needs a mouse.
         "--input-default-bindings=no",
         "--osc=no",
