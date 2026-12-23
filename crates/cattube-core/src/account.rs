@@ -242,10 +242,6 @@ impl Accounts {
         self.list.get(self.active)
     }
 
-    pub fn active_mut(&mut self) -> Option<&mut Account> {
-        self.list.get_mut(self.active)
-    }
-
     /// Add (or replace the same account) and make it the one in use.
     pub fn add(&mut self, a: Account) {
         if let Some(i) = self.list.iter().position(|x| {

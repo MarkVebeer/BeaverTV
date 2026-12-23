@@ -14,7 +14,7 @@
 //! Anything else is drawn as a monogram.
 
 use crate::canvas::Canvas;
-use crate::theme::{self, Weight};
+use crate::theme::Weight;
 use egui::{Align2, Color32};
 use std::f32::consts::PI;
 
@@ -657,34 +657,4 @@ pub fn draw(c: &Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color32)
             );
         }
     }
-}
-
-/// Wi-Fi signal strength as 1–4 bars.
-pub fn signal_bars(c: &Canvas, x: f32, y: f32, signal: u8, color: Color32, dim: Color32) {
-    let bars = match signal {
-        0..=24 => 1,
-        25..=49 => 2,
-        50..=74 => 3,
-        _ => 4,
-    };
-    for i in 0..4 {
-        let h = 5.0 + i as f32 * 4.0;
-        let col = if i < bars { color } else { dim };
-        c.fill(c.r(x + i as f32 * 6.0, y + 18.0 - h, 4.0, h), 1.0, col);
-    }
-}
-
-/// The brand mark: accent rounded square with the cat-TV glyph.
-pub fn logo(c: &Canvas, x: f32, y: f32, size: f32) {
-    let r = c.r(x, y, size, size);
-    c.shadow(r, size * 0.3, 4.0, 18.0, theme::accent_a(90));
-    c.fill(r, size * 0.3, theme::accent());
-    draw(
-        c,
-        "cat",
-        x + size / 2.0,
-        y + size / 2.0 + size * 0.06,
-        size * 0.62,
-        theme::on_accent(),
-    );
 }

@@ -263,15 +263,6 @@ impl Accounts {
             .collect()
     }
 
-    /// The account an item was loaded from (its server and kind).
-    pub fn for_item(&self, item: &Item) -> Option<&Account> {
-        let mine = |a: &&Account| a.server == item.server && a.backend == item.backend;
-        self.home_accounts()
-            .into_iter()
-            .find(mine)
-            .or_else(|| self.list.iter().find(mine))
-    }
-
     /// Kinds of server that have an account (for the Jellyfin | Plex
     /// switch).
     pub fn backends(&self) -> Vec<Backend> {

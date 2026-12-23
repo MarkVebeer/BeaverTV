@@ -180,27 +180,6 @@ pub fn format_code(code: &str) -> String {
         .join(" ")
 }
 
-pub fn register_code_url() -> String {
-    format!("{BASE}/pairing/register_pairing_code")
-}
-
-/// A cast (DIAL) brings a pairing code; registering it pairs that phone.
-pub fn register_code_body(screen: &Screen, code: &str) -> Option<String> {
-    is_token(code).then(|| {
-        let mut fields = vec![
-            ("access_type", "permanent"),
-            ("app", APP),
-            ("pairing_code", code),
-            ("screen_id", &screen.id),
-            ("screen_name", &screen.name),
-            ("device_id", &screen.device_id),
-            ("screenId", &screen.id),
-        ];
-        fields.extend(screen.secret_fields());
-        form(&fields)
-    })
-}
-
 // ---------------------------------------------------------------------------
 // The session ("bind")
 // ---------------------------------------------------------------------------
@@ -730,7 +709,6 @@ mod tests {
                 && b.contains("lounge_token=TOK")
                 && b.contains("app=cattube")
         );
-        assert!(register_code_body(&screen(), "a&b").is_none());
         let t = parse_token(
             "{\"screens\":[{\"screenId\":\"abc123\",\"loungeToken\":\"AGdO5p_x\",\"refreshIntervalInMillis\":1123200000,\"expiration\":1}]}",
             1000,

@@ -21,7 +21,7 @@ YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a c
 TV kliens is a native Windows app written in Rust. It runs on top of your normal Windows, draws every menu itself, and never needs a mouse.
 
 > [!NOTE]
-> The app is in active development, and "TV kliens" is a working title. There is no installer yet, so you build it from source. See [Project status](#project-status).
+> The app is in active development, and "TV kliens" is a working title. See [Project status](#project-status).
 
 ## Features
 
@@ -35,7 +35,10 @@ TV kliens is a native Windows app written in Rust. It runs on top of your normal
 
 **YouTube**
 
-- No ads, and SponsorBlock can skip sponsors, intros and other segments. You choose the categories.
+- No ads, and SponsorBlock for sponsors, intros and other segments. You choose the categories, and whether they are skipped by themselves or a **Skip** button asks first.
+- Continue watching on the home page, from the same second.
+- Changing the quality keeps your place, and the old quality plays on until the new one is ready.
+- A video that gets stuck is loaded again from the same place, in a lower quality if needed.
 - Sign in with a code on your phone. The app never sees your password. More than one account can be added.
 - Home, Subscriptions, History, Playlists, Channels and Search.
 - Like, subscribe and save to Watch later from the video menu.
@@ -49,7 +52,9 @@ TV kliens is a native Windows app written in Rust. It runs on top of your normal
 - Continue watching, Next up and your libraries.
 - Direct play through mpv, with no transcoding on the server.
 - Your position is synced with the server, so you can continue on another device.
+- Skips intros, recaps and commercials with one press, or by itself.
 - Offers the next episode when the credits start.
+- Remembers the subtitle and audio language you picked.
 
 **Moonlight**
 
@@ -60,28 +65,25 @@ TV kliens is a native Windows app written in Rust. It runs on top of your normal
 
 ## Getting started
 
-### Requirements
+### Install
 
-| What | Needed for |
-|---|---|
-| Windows 10 or 11 | Everything |
-| [Rust](https://rustup.rs) 1.95 or newer | Building |
-| [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the C++ workload | Building |
-| [mpv](https://mpv.io/installation/) 0.39 or newer | YouTube and Jellyfin |
-| [Moonlight](https://moonlight-stream.org) 6.2 | Moonlight only |
-| [Sunshine](https://github.com/LizardByte/Sunshine) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the gaming PC | Moonlight only |
+1. Download `TV-kliens-…-setup.exe` from the [newest release](https://github.com/MarkVebeer/tv-kliens/releases/latest).
+2. Open it. It needs 64-bit Windows 10 or 11, and no administrator rights. The file is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
+3. For games, also install [Moonlight](https://moonlight-stream.org) 6.2 on the same PC, and [Sunshine](https://github.com/LizardByte/Sunshine) or [Apollo](https://github.com/ClassicOldSong/Apollo) on the gaming PC. The app finds Moonlight by itself.
 
-mpv has to be on your `PATH`, or in a folder named `mpv` next to `tv-kliens.exe`.
+The video player [mpv](https://mpv.io) comes with the installer. **Start with Windows** is an option in it. To update, open a newer installer. Sign-ins and settings stay, also when you uninstall.
 
-### Build and run
+Press <kbd>Alt</kbd>+<kbd>F4</kbd> to quit the app.
+
+### Build from source
+
+You need [Rust](https://rustup.rs) 1.95 or newer, the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the C++ workload, and [mpv](https://mpv.io/installation/) 0.39 or newer on your `PATH` or in a folder named `mpv` next to `tv-kliens.exe`.
 
 ```powershell
 git clone https://github.com/MarkVebeer/tv-kliens
 cd tv-kliens
 cargo run --release -p tv-app
 ```
-
-The finished program is `target\release\tv-kliens.exe`. Press <kbd>Alt</kbd>+<kbd>F4</kbd> to quit.
 
 ## Controls
 
@@ -108,6 +110,8 @@ To sign out, go to **Settings › Accounts** and hold OK on your account.
 
 **Link a phone.** Go to **Settings › Link a phone** in the app. On your phone, open the YouTube app, go to **Settings › Watch on TV › Link with TV code** and enter the code. Videos you pick on the phone then play on the TV, as long as the app is running.
 
+**SponsorBlock.** Under **Settings**, choose the categories and **How to skip**: *Auto skip* jumps over them, *Manual skip* shows a button at the bottom right, and OK skips.
+
 **First start.** The app downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com), which it needs to play videos. It looks for a newer yt-dlp once a day.
 
 </details>
@@ -120,6 +124,8 @@ To sign out, go to **Settings › Accounts** and hold OK on your account.
 3. To sign in with your password instead, choose **Use a password**. The app asks for it right away if Quick Connect is turned off on the server.
 
 The password is never stored, only the token that the server returns.
+
+**Skip intros.** The app uses the markers of the server. Jellyfin 10.10 or newer has them when a plugin such as [Intro Skipper](https://github.com/intro-skipper/intro-skipper) finds the intros. Without markers, chapters with names like "Intro" work too. Under **Settings**, choose *Manual skip* (a button, OK skips), *Auto skip* or off.
 
 </details>
 
@@ -144,17 +150,19 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%LOCALAPPDATA%\cattube\data` | yt-dlp, Deno, and which videos you watched and where you stopped |
 | `%APPDATA%\catfyn` | Jellyfin accounts and settings |
 | `%APPDATA%\tv-kliens` | Moonlight picture settings |
+| `%LOCALAPPDATA%\tv-kliens\logs` | The log |
 
-> [!IMPORTANT]
-> Sign-in tokens are stored in your user folder without encryption. Don't share these folders.
+Sign-ins are encrypted by Windows (DPAPI). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
 
 ## Troubleshooting
+
+The app keeps a log in `%LOCALAPPDATA%\tv-kliens\logs\tv-kliens.log`. Sign-in tokens are left out of it.
 
 | Problem | What to do |
 |---|---|
 | The window stays empty | The app falls back to OpenGL by itself on an error. To force it, set the environment variable `TV_KLIENS_RENDERER` to `glow`. |
-| YouTube videos stopped playing | YouTube may have changed something. Choose **Settings › Update the player** to get the newest yt-dlp. |
-| Videos don't start at all | Run `mpv --version` in a new terminal. It should print 0.39 or newer. |
+| YouTube videos stopped playing | YouTube may have changed something. The app gets a newer yt-dlp by itself. To do it now, choose **Settings › Update the player**. |
+| Videos don't start at all | With the installer: open it again, it puts mpv back. From source: run `mpv --version` in a new terminal. It should print 0.39 or newer. |
 | Moonlight is installed but not found | Set `TV_KLIENS_MOONLIGHT` to the full path of `Moonlight.exe`. |
 
 ## Architecture
@@ -182,7 +190,8 @@ flowchart TD
 | [`crates/tv-platform`](crates/tv-platform) | Windows helpers: folders, processes, the Home button, the video window |
 | [`crates/cattube-core`](crates/cattube-core) | YouTube engine, from CatTube |
 | [`crates/catfyn-core`](crates/catfyn-core) | Jellyfin engine, from Catfyn |
-| [`assets`](assets) | Control bars and key bindings for mpv |
+| [`assets`](assets) | Control bars for mpv |
+| [`installer`](installer) | The installer and what goes into it |
 | [`probak/moonlight-home`](probak/moonlight-home) | Standalone experiment with Moonlight and the Home button (in Hungarian) |
 
 - YouTube and Jellyfin each have their own mpv process. It waits between videos, so the next one doesn't have to start a program.
@@ -196,13 +205,16 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-GitHub Actions builds and tests every push to `main` on Windows.
+GitHub Actions builds and tests every push to `main` on Windows, and runs the player tests with the mpv of the installer.
+
+**Releases.** Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, push, and then push a tag with the same version (`git tag v0.2.0`, `git push origin v0.2.0`). GitHub builds the installer, tries it and publishes it. `installer\build.ps1` builds it on your own PC. It needs Python and [NSIS](https://nsis.sourceforge.io).
 
 Some tests need more than the source code, so they only run when asked for:
 
 | Command | What it needs |
 |---|---|
 | `cargo test -p tv-player -- --ignored` | mpv and a desktop |
+| `cargo test -p tv-app stress -- --ignored` | mpv. Quality changes, broken streams and a crash, with a stand-in for YouTube |
 | `cargo test -p tv-app live -- --ignored` | Internet and mpv. Uses the real YouTube without signing in, and opens a small video window |
 | `cargo test -p tv-app stream_test::home -- --ignored` | A desktop. Opens windows and presses the Home button, with a stand-in for Moonlight |
 
@@ -214,7 +226,7 @@ Some tests need more than the source code, so they only run when asked for:
 | YouTube | Working. Linking a phone has not been tried with a real phone yet |
 | Jellyfin | Working |
 | Moonlight | Working |
-| Installer | Not started |
+| Installer | Working, built by GitHub for every release |
 
 ### Known limitations
 
@@ -222,6 +234,8 @@ Some tests need more than the source code, so they only run when asked for:
 - During a stream, the controller's Home button goes to Moonlight and not to the app.
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
 - The on-screen keyboard has no accented letters. A real keyboard can type them.
+- Skipping intros depends on the markers of the Jellyfin server. The app does not look for intros itself.
+- The installer is not signed, so Windows warns about an unknown publisher.
 - Plex support from Catfyn is still in the engine, but it is turned off and has no place in the app.
 
 ## Credits
@@ -243,6 +257,6 @@ TV kliens is under the [MIT license](LICENSE).
 
 The code taken from CatTube, Catfyn and CatOS TV is also under the MIT license, and stays under its authors' copyright. Their license texts are next to the code, in the crate folders and in [`assets`](assets/LICENSE). The Inter font has [its own license](crates/tv-ui/assets/fonts/LICENSE-Inter.txt), the SIL OFL 1.1.
 
-mpv is not included. It is under the GPL, and [the tv-player README](crates/tv-player/README.md#bundling-mpv) lists what applies if it is ever shipped with the app.
+The installer brings the unchanged [mpv](https://mpv.io) as a separate program. It is under the GPL, and its source is next to every release. See [the tv-player README](crates/tv-player/README.md#bundling-mpv). The license texts of everything in the installer are in its `licenses` folder.
 
 This project is not affiliated with YouTube, Google, Jellyfin, Moonlight or Plex.

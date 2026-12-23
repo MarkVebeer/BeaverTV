@@ -101,10 +101,8 @@ pub fn bar_pill(c: &Canvas, rect: Rect, radius: f32, t: f32) {
     focus_ring(c, rect, radius, t);
 }
 
-/// How much a focused tile grows in lists, and on the home screen, where the
-/// focused tile is the one thing to look at.
+/// How much a focused tile grows.
 pub const LIFT: f32 = 0.08;
-pub const HOME_LIFT: f32 = 0.14;
 
 /// A focused tile's rect: scaled up 8 % and lifted.
 pub fn lifted(c: &Canvas, rect: Rect, t: f32) -> Rect {

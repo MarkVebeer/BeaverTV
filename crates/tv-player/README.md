@@ -50,14 +50,15 @@ mpv is looked for in the `mpv` folder next to the program, then on the PATH. The
 
 mpv is a separate program in its own process, and only a named pipe connects it to the app. The GPL calls this an "aggregate", so the app's own code doesn't have to be under the GPL. This is our reading, not legal advice.
 
-- mpv is under GPLv2 or later by default ([Copyright](https://github.com/mpv-player/mpv/blob/master/Copyright)).
-- The shinchiro build that mpv.io recommends compiles FFmpeg with `--enable-gpl --enable-version3` ([ffmpeg.cmake](https://github.com/shinchiro/mpv-winbuild-cmake/blob/master/packages/ffmpeg.cmake)). GPLv3 therefore applies to the whole package.
+The installer brings the build of the mpv project itself (`mpv-v…-x86_64-pc-windows-msvc.zip`). It is under GPLv2 or later, because mpv and its FFmpeg are built with their GPL parts. This is what the license asks for, and where it is done:
 
-If mpv goes into the installer, this is needed:
+| What | Where |
+|---|---|
+| mpv stays a separate, unchanged file | [`get-mpv.ps1`](../../installer/get-mpv.ps1) checks the hash |
+| Its license texts, version and origin are named | [`licenses.py`](../../installer/licenses.py), in the `licenses` folder of the app |
+| The matching source is next to the download | [`mpv-sources.py`](../../installer/mpv-sources.py), `mpv-…-source.tar` in every release |
+| Nothing forbids replacing or modifying mpv | The app is under the MIT license |
 
-1. mpv stays a separate, unchanged file with its own license texts (GPLv3 and mpv's `Copyright` file).
-2. The app's license page names mpv, its exact version and its license.
-3. The complete matching source is available next to the download: mpv, FFmpeg, the other libraries and the build scripts, in exactly that version. Section 6d of the GPLv3 also allows a link to another server, but it is up to us to make sure the source stays available. Uploading our own copy is safer.
-4. The app's terms must not forbid replacing or modifying mpv.
+The mpv project builds most libraries from their newest source and does not publish which commit that was. The source archive holds the exact mpv and FFmpeg. The others are what was newest at the time of the build.
 
-If the app downloads mpv from its maker's site on the first start, we are not the ones distributing it. None of these points apply to personal use.
+mpv 0.42 can load from the net with libcurl instead of FFmpeg. The app turns that off, because its settings for trying again only work with FFmpeg.

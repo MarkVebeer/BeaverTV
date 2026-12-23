@@ -46,54 +46,6 @@ impl Media {
     }
 }
 
-/// Home rows from several servers in one: rows with the same
-/// title become one, taking an item from each server in turn (so neither
-/// server's newest drown the other's), in the first server's row order.
-pub fn merge_rows(per_server: Vec<Vec<Row>>) -> Vec<Row> {
-    let mut titles: Vec<String> = Vec::new();
-    for rows in &per_server {
-        for r in rows {
-            if !titles.contains(&r.title) {
-                titles.push(r.title.clone());
-            }
-        }
-    }
-    titles
-        .into_iter()
-        .filter_map(|title| {
-            let lists: Vec<&Vec<Item>> = per_server
-                .iter()
-                .filter_map(|rows| rows.iter().find(|r| r.title == title).map(|r| &r.items))
-                .collect();
-            let longest = lists.iter().map(|l| l.len()).max().unwrap_or(0);
-            let mut items = Vec::new();
-            for i in 0..longest {
-                for l in &lists {
-                    if let Some(it) = l.get(i) {
-                        items.push(it.clone());
-                    }
-                }
-            }
-            items.truncate(24);
-            (!items.is_empty()).then_some(Row {
-                title,
-                items,
-                libraries: false,
-            })
-        })
-        .collect()
-}
-
-/// No accounts, nothing to continue (tests, previews).
-pub static NO_MEDIA: Media = Media {
-    accounts: Accounts {
-        device_id: String::new(),
-        list: Vec::new(),
-        active: 0,
-    },
-    home: Vec::new(),
-};
-
 /// Poster grid columns in a library.
 pub const GRID_COLS: usize = 6;
 
@@ -224,38 +176,6 @@ impl HomeData {
                 v.push(Row {
                     title: format!("Latest in {lib}"),
                     items: items.clone(),
-                    libraries: false,
-                });
-            }
-        }
-        v
-    }
-
-    /// A launcher's rows: Continue watching, then the latest movies and TV
-    /// shows (from the libraries of those kinds). Empty rows are left out.
-    pub fn home_rows(&self) -> Vec<Row> {
-        let mut v = Vec::new();
-        let cont = self.continue_items();
-        if !cont.is_empty() {
-            v.push(Row {
-                title: "Continue watching".into(),
-                items: cont,
-                libraries: false,
-            });
-        }
-        for (title, kind) in [("Movies", "movies"), ("TV shows", "tvshows")] {
-            let items: Vec<Item> = self
-                .libraries
-                .iter()
-                .filter(|l| l.collection == kind)
-                .filter_map(|l| self.latest.iter().find(|(n, _)| *n == l.name))
-                .flat_map(|(_, items)| items.iter().cloned())
-                .take(16)
-                .collect();
-            if !items.is_empty() {
-                v.push(Row {
-                    title: title.into(),
-                    items,
                     libraries: false,
                 });
             }
@@ -1820,29 +1740,6 @@ mod tests {
     }
 
     #[test]
-    fn home_rows_from_two_servers_take_turns() {
-        let row = |title: &str, ids: &[&str]| Row {
-            title: title.into(),
-            items: ids.iter().map(|i| item(i, "Movie")).collect(),
-            libraries: false,
-        };
-        let merged = merge_rows(vec![
-            vec![
-                row("Continue watching", &["j1", "j2", "j3"]),
-                row("Movies", &["jm"]),
-            ],
-            vec![row("Movies", &["pm1", "pm2"]), row("TV shows", &["ps"])],
-        ]);
-        let ids = |r: &Row| r.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
-        assert_eq!(
-            merged.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
-            ["Continue watching", "Movies", "TV shows"]
-        );
-        assert_eq!(ids(&merged[0]), ["j1", "j2", "j3"]);
-        assert_eq!(ids(&merged[1]), ["jm", "pm1", "pm2"]);
-    }
-
-    #[test]
     fn browse_rows_play_and_open() {
         let a = signed_in();
         let (mut f, eff) = Fin::open(&a);
@@ -2011,18 +1908,6 @@ mod tests {
         assert_eq!(ids, ["s1e3", "film", "x2", "y1"]);
         let ids: Vec<String> = d.rows()[0].items.iter().map(|i| i.id.clone()).collect();
         assert_eq!(ids, ["s1e3", "film", "x2"]);
-        let mut lib = item("l1", "CollectionFolder");
-        lib.name = "Films".into();
-        lib.collection = "movies".into();
-        let d = HomeData {
-            libraries: vec![lib],
-            latest: vec![("Films".into(), vec![item("m", "Movie")])],
-            ..Default::default()
-        };
-        let rows = d.home_rows();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].title, "Movies");
-        assert!(HomeData::default().home_rows().is_empty());
     }
 
     #[test]

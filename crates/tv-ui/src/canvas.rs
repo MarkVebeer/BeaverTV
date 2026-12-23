@@ -428,35 +428,6 @@ impl Canvas {
         value
     }
 
-    /// [`Self::anim`] over `secs`: cubic ease-out from wherever the value
-    /// is when the target changes.
-    pub fn anim_ease(
-        &self,
-        id: impl std::hash::Hash + std::fmt::Debug,
-        target: f32,
-        secs: f32,
-    ) -> f32 {
-        let id = egui::Id::new(("ease", id));
-        let now = self.ctx.input(|i| i.time);
-        let secs = secs.max(0.001) as f64;
-        let value = self.ctx.data_mut(|d| {
-            let e: &mut (f32, f32, f64) =
-                d.get_temp_mut_or_insert_with(id, || (target, target, now - secs));
-            let at = |e: &(f32, f32, f64)| {
-                let t = ((now - e.2) / secs).clamp(0.0, 1.0) as f32;
-                e.0 + (e.1 - e.0) * motion::ease_out(t)
-            };
-            if (target - e.1).abs() > 1e-4 {
-                *e = (at(e), target, now);
-            }
-            (at(e), now - e.2 < secs)
-        });
-        if value.1 {
-            self.ctx.request_repaint();
-        }
-        value.0
-    }
-
     /// A damped spring towards `target`, keyed by `id`: `(value, velocity)`.
     /// `response` is roughly how long it takes to get there (seconds);
     /// `damping` 1.0 lands without overshoot, lower values overshoot a

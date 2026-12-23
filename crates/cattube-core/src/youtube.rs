@@ -841,9 +841,6 @@ pub mod feeds {
     pub const HISTORY: &str = "FEhistory";
     pub const LIBRARY: &str = "FElibrary";
     pub const CHANNELS: &str = "FEchannels";
-    pub const WATCH_LATER: &str = "VLWL";
-    pub const LIKED: &str = "VLLL";
-    pub const SHORTS: &str = "FEshorts";
     /// YouTube's own topic channels (Live, Gaming, News and Sports); they
     /// answer signed out too.
     pub const TOPICS: [(&str, &str); 4] = [

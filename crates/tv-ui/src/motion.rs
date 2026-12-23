@@ -3,7 +3,6 @@
 pub const FOCUS: f32 = 0.24;
 pub const PAGE: f32 = 0.24;
 pub const SHEET: f32 = 0.22;
-pub const CONTROL: f32 = 0.16;
 
 pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
