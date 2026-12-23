@@ -26,6 +26,8 @@ mod pictures;
 mod prefs;
 mod rescue;
 mod screens;
+#[cfg(test)]
+mod stress;
 mod tools;
 mod watch;
 

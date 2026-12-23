@@ -21,5 +21,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable build --workspace --locked
       - run: cargo +stable test --workspace --locked --no-fail-fast
+      # The player tests, with the mpv that goes into the installer.
+      - run: installer\get-mpv.ps1 -To "$env:RUNNER_TEMP\mpv"
+      - run: |
+          cargo +stable test --locked -p tv-player -- --ignored
+          $failed = $LASTEXITCODE
+          cargo +stable test --locked -p tv-app stress -- --ignored
+          exit ($failed -bor $LASTEXITCODE)
+        env:
+          TV_PLAYER_MPV: ${{ runner.temp }}\mpv\mpv.exe
       # The probe is its own workspace, so the steps above leave it out.
       - run: cargo +stable build --locked --manifest-path probak/moonlight-home/Cargo.toml
