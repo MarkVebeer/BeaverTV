@@ -32,7 +32,7 @@ mod watch;
 use crate::playback::{self, Exit, Playback};
 use crate::section::{Flow, Section as AppSection};
 use cattube_core::account::{self, Accounts};
-use cattube_core::player::{self, Codec, RESOLUTIONS, SPEEDS};
+use cattube_core::player::{self, Checkpoint, Codec, RESOLUTIONS, SPEEDS};
 use cattube_core::scan::Scan;
 use cattube_core::tube::{Ctx, Effect, Screen, SettingRow, Tube};
 use cattube_core::youtube::{self as ytc, Details, Page, Tile};
@@ -56,6 +56,9 @@ const OSD: &str = include_str!("../../../../assets/cattube-osd.lua");
 const TOAST: Duration = Duration::from_secs(4);
 /// How often a list that failed is asked for again.
 const TRY_AGAIN: Duration = Duration::from_secs(20);
+/// The row on Home with videos to go on with, and how many it has.
+const CONTINUE_TITLE: &str = "Continue watching";
+const CONTINUE: usize = 12;
 /// Pictures downloaded at the same time.
 const PICTURE_JOBS: usize = 12;
 
@@ -120,6 +123,8 @@ pub struct YouTube {
     tv_code_at: Option<Instant>,
     /// When a failed list was last asked for again.
     tried_again: Instant,
+    /// When a newer yt-dlp was last looked for.
+    tools_checked: Instant,
 }
 
 struct Cast {
@@ -172,6 +177,7 @@ impl YouTube {
             cast_playing: None,
             tv_code_at: None,
             tried_again: Instant::now(),
+            tools_checked: Instant::now(),
             config,
             data,
             jobs,
@@ -238,23 +244,7 @@ impl YouTube {
                 let mut list = self.watched();
                 for tile in &mut list {
                     if let Some(point) = player::checkpoint(&self.data, &tile.id) {
-                        tile.progress = if point.finished {
-                            Some(1.0)
-                        } else {
-                            point
-                                .duration
-                                .map(|d| (point.position / d).clamp(0.0, 1.0) as f32)
-                        };
-                        tile.meta = if point.finished {
-                            "Watched".into()
-                        } else {
-                            format!("Resume at {}", player::position_clock(point.position))
-                        };
-                        if tile.badge.is_empty()
-                            && let Some(d) = point.duration
-                        {
-                            tile.badge = player::position_clock(d);
-                        }
+                        show_progress(tile, point);
                     }
                 }
                 self.tube
@@ -558,6 +548,14 @@ impl YouTube {
         self.save_prefs();
     }
 
+    fn unfinished(&self) -> Vec<Tile> {
+        let place = |tile: Tile| {
+            let point = player::checkpoint(&self.data, &tile.id)?;
+            Some((tile, point))
+        };
+        unfinished(self.watched().into_iter().filter_map(place))
+    }
+
     fn watched(&self) -> Vec<Tile> {
         std::fs::read_to_string(self.data.join("watched.conf"))
             .map(|t| cattube_core::watched::parse(&t))
@@ -632,6 +630,12 @@ impl YouTube {
             Msg::Page(generation, id, r) => {
                 if generation == self.account_generation {
                     self.page_requests.remove(&(id.clone(), String::new()));
+                    let r = r.map(|mut page| {
+                        if id == ytc::feeds::HOME {
+                            set_continue_row(&mut page, self.unfinished());
+                        }
+                        page
+                    });
                     self.tube.replace_page(&id, r);
                     if id == ytc::feeds::HOME {
                         self.prefetch_home();
@@ -819,6 +823,12 @@ impl YouTube {
         if self.tube.pages.contains_key(ytc::feeds::HISTORY) {
             self.effect(Effect::Load(ytc::feeds::HISTORY.into()));
         }
+        let home = ytc::feeds::HOME;
+        if let Some(page) = self.tube.pages.get(home).and_then(|p| p.items().first()) {
+            let mut page = page.clone();
+            set_continue_row(&mut page, self.unfinished());
+            self.tube.replace_page(home, Ok(page));
+        }
     }
 
     fn reset_requests(&mut self) {
@@ -965,6 +975,12 @@ impl AppSection for YouTube {
         }
         self.fetch_pictures();
         self.try_again(ctx);
+        // The app may run for weeks. yt-dlp must not be in use then.
+        if !self.playback.active() && self.tools_checked.elapsed() > player::UPDATE_EVERY {
+            self.tools_checked = Instant::now();
+            let data = self.data.clone();
+            self.jobs.spawn(move || Msg::Tools(tools::ensure(&data)));
+        }
         if !self.playback.active()
             && let Some(wait) = self.fetch_ahead()
         {
@@ -1054,6 +1070,57 @@ fn player_config(data: &Path, tint: Rgb) -> tv_player::Config {
     }
 }
 
+/// How far a video was watched, on its tile.
+fn show_progress(tile: &mut Tile, point: Checkpoint) {
+    if point.finished {
+        tile.progress = Some(1.0);
+        tile.meta = "Watched".into();
+    } else {
+        tile.progress = point
+            .duration
+            .map(|d| (point.position / d).clamp(0.0, 1.0) as f32);
+        tile.meta = format!("Resume at {}", player::position_clock(point.position));
+    }
+    if tile.badge.is_empty()
+        && let Some(d) = point.duration
+    {
+        tile.badge = player::position_clock(d);
+    }
+}
+
+/// The videos to go on with, newest first: watched for a while, and not
+/// nearly to the end. `watched` gives every video with its place.
+fn unfinished(watched: impl Iterator<Item = (Tile, Checkpoint)>) -> Vec<Tile> {
+    watched
+        .filter(|(tile, point)| {
+            tile.kind == ytc::Kind::Video
+                && !point.finished
+                && point.position >= 30.0
+                && point.duration.is_some_and(|d| point.position < d * 0.95)
+        })
+        .map(|(mut tile, point)| {
+            show_progress(&mut tile, point);
+            tile
+        })
+        .take(CONTINUE)
+        .collect()
+}
+
+/// Put `tiles` in the first row of Home, in place of the one that is there.
+fn set_continue_row(page: &mut Page, tiles: Vec<Tile>) {
+    page.shelves.retain(|s| s.title != CONTINUE_TITLE);
+    if !tiles.is_empty() {
+        page.shelves.insert(
+            0,
+            ytc::Shelf {
+                title: CONTINUE_TITLE.into(),
+                tiles,
+                ..ytc::Shelf::default()
+            },
+        );
+    }
+}
+
 /// Unix time in seconds.
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -1098,6 +1165,42 @@ fn save_positions(data: &std::path::Path, ended: &[(String, f64, Option<f64>)]) 
 mod tests {
     use super::*;
     use cattube_core::tube::Section;
+
+    #[test]
+    fn unfinished_videos_come_first_on_home() {
+        let seen = |id: &str, position, finished| {
+            let tile = Tile {
+                id: id.into(),
+                ..Tile::default()
+            };
+            let point = Checkpoint {
+                position,
+                duration: Some(600.0),
+                finished,
+            };
+            (tile, point)
+        };
+        let list = [
+            seen("going", 300.0, false),
+            seen("just opened", 5.0, false),
+            seen("nearly over", 590.0, false),
+            seen("over", 300.0, true),
+        ];
+        let tiles = unfinished(list.into_iter());
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].meta, "Resume at 5:00");
+        assert_eq!((tiles[0].progress, &*tiles[0].badge), (Some(0.5), "10:00"));
+        let mut page = Page {
+            shelves: vec![ytc::Shelf::default()],
+            ..Page::default()
+        };
+        set_continue_row(&mut page, tiles.clone());
+        set_continue_row(&mut page, tiles);
+        assert_eq!(page.shelves.len(), 2);
+        assert_eq!(page.shelves[0].title, CONTINUE_TITLE);
+        set_continue_row(&mut page, Vec::new());
+        assert_eq!(page.shelves.len(), 1);
+    }
 
     #[test]
     fn search_replies_follow_the_current_query_and_request() {

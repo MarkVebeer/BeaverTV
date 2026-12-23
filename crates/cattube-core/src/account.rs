@@ -325,7 +325,8 @@ pub fn accounts_path(config: &Path) -> PathBuf {
 }
 
 pub fn load(config: &Path) -> Accounts {
-    let mut a = std::fs::read_to_string(accounts_path(config))
+    let path = accounts_path(config);
+    let mut a = tv_platform::secret::load(&path, &path.with_extension("conf.tmp"))
         .map(|t| Accounts::from_conf(&t))
         .unwrap_or_default();
     if a.device_id.is_empty() {
@@ -334,11 +335,11 @@ pub fn load(config: &Path) -> Accounts {
     a
 }
 
-/// Save atomically, in a file only its owner can read (tokens).
+/// Save atomically, encrypted for this Windows user (tokens).
 pub fn save(config: &Path, a: &Accounts) -> std::io::Result<()> {
     std::fs::create_dir_all(config)?;
     let path = accounts_path(config);
-    tv_platform::fs::write_private(&path, &path.with_extension("conf.tmp"), &a.to_conf())
+    tv_platform::secret::write(&path, &path.with_extension("conf.tmp"), &a.to_conf())
 }
 
 /// A UUID-shaped device id from 16 random hex bytes.

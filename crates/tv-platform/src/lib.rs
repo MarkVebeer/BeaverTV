@@ -1,4 +1,4 @@
-//! What the app and the engines need from Windows: folders, private files,
+//! What the app and the engines need from Windows: folders, private and encrypted files,
 //! the log, random bytes, the registry, finding and starting programs and their windows,
 //! the Home and media buttons of remotes.
 
@@ -12,6 +12,7 @@ pub mod log;
 pub mod process;
 pub mod registry;
 pub mod remote_keys;
+pub mod secret;
 pub mod system;
 pub mod video_window;
 pub mod windows;

@@ -395,7 +395,8 @@ pub fn accounts_path(config: &Path) -> PathBuf {
 }
 
 pub fn load_accounts(config: &Path) -> Accounts {
-    let mut a = std::fs::read_to_string(accounts_path(config))
+    let path = accounts_path(config);
+    let mut a = tv_platform::secret::load(&path, &path.with_extension("conf.tmp"))
         .map(|t| Accounts::from_conf(&t))
         .unwrap_or_default();
     if a.device_id.is_empty() {
@@ -404,13 +405,13 @@ pub fn load_accounts(config: &Path) -> Accounts {
     a
 }
 
-/// Save atomically, in a file only its owner can read (tokens).
+/// Save atomically, encrypted for this Windows user (tokens).
 pub fn save_accounts(config: &Path, a: &Accounts) -> std::io::Result<()> {
     let path = accounts_path(config);
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    tv_platform::fs::write_private(&path, &path.with_extension("conf.tmp"), &a.to_conf())
+    tv_platform::secret::write(&path, &path.with_extension("conf.tmp"), &a.to_conf())
 }
 
 // ------------------------------------------------------------------ requests
@@ -1275,163 +1276,6 @@ pub fn image_cmd(url: &str, out: &Path) -> Result<Cmd> {
 
 // --------------------------------------------------------------------- mpv
 
-/// mpv config file carrying the auth header (private), so the token is not on
-/// mpv's command line.
-pub fn player_config(device_id: &str, token: &str) -> Result<PathBuf> {
-    player_config_with(Some(&format!(
-        "Authorization: {}",
-        auth_value(device_id, Some(token))
-    )))
-}
-
-/// The player's config file with one HTTP header for the stream and
-/// subtitle files (`None`: no header, a server that needs no sign-in).
-pub fn player_config_with(header: Option<&str>) -> Result<PathBuf> {
-    let path = crate::env::runtime_dir().join("catfyn-mpv.conf");
-    // `-append` adds exactly one header (its commas are not list
-    // separators) and `%N%` quotes the value by its byte length, which
-    // every mpv version reads the same way; backslash-escaped quotes do
-    // not parse on mpv 0.40.
-    let text = header.map_or(String::new(), |h| {
-        format!(
-            "http-header-fields-append={}\n",
-            crate::mpv::option_value(h)
-        )
-    });
-    tv_platform::fs::write_private(&path, &path.with_extension("tmp"), &text)?;
-    Ok(path)
-}
-
-/// The header file's text. `-append` adds exactly one header (its commas
-/// are not list separators) and `%N%` quotes the value by its byte length,
-/// which every mpv version reads the same way. Backslash-escaped quotes
-/// broke on mpv 0.40.
-pub fn player_config_text(device_id: &str, token: &str) -> String {
-    let header = format!("Authorization: {}", auth_value(device_id, Some(token)));
-    format!(
-        "http-header-fields-append={}\n",
-        crate::mpv::option_value(&header)
-    )
-}
-
-/// mpv command line: full screen, resume at `start` seconds, the user's
-/// mpv.conf (4K/HDR presets) plus the header file.
-pub fn player_argv(
-    url: &str,
-    title: &str,
-    start: f64,
-    config: &Path,
-    socket: &Path,
-) -> Vec<String> {
-    player_argv_with(url, title, start, config, socket, "7c6cf0")
-}
-
-/// [`player_argv`] with the TV's accent colour (`RRGGBB`) for the control
-/// bar.
-pub fn player_argv_with(
-    url: &str,
-    title: &str,
-    start: f64,
-    config: &Path,
-    socket: &Path,
-    accent: &str,
-) -> Vec<String> {
-    player_argv_full(
-        url,
-        title,
-        start,
-        config,
-        socket,
-        accent,
-        &[],
-        &PlayPrefs::default(),
-    )
-}
-
-/// [`player_argv_with`] plus the server's external subtitle files
-/// (`--sub-file`, fetched with the same auth header).
-#[allow(clippy::too_many_arguments)]
-pub fn player_argv_full(
-    url: &str,
-    title: &str,
-    start: f64,
-    config: &Path,
-    socket: &Path,
-    accent: &str,
-    subs: &[ExternalSub],
-    prefs: &PlayPrefs,
-) -> Vec<String> {
-    let mut v: Vec<String> = [
-        "mpv",
-        "--fullscreen",
-        "--window-dragging=no",
-        "--force-window=immediate",
-        "--idle=no",
-        "--keep-open=no",
-        "--no-terminal",
-        "--ytdl=no",
-        "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    v.push(format!("--include={}", config.display()));
-    v.push(format!("--input-ipc-server={}", socket.display()));
-    // Remote-friendly keys (media keys, F2 = subtitles) and the TV control
-    // bar (OK = controls, OK again = pause).
-    let data = crate::env::data_dir();
-    v.push(format!(
-        "--input-conf={}",
-        data.join("catfyn-input.conf").display()
-    ));
-    v.push(format!(
-        "--script={}",
-        data.join("catfyn-osd.lua").display()
-    ));
-    v.push("--osc=no".into());
-    let accent: String = accent
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit())
-        .take(6)
-        .collect();
-    let mut script_opts = Vec::new();
-    if accent.len() == 6 {
-        script_opts.push(format!("catfyn_osd-accent={accent}"));
-    }
-    // Names for the external subtitle tracks, in --sub-file order (mpv
-    // would show the URL's file name): the control bar's Subtitles list
-    // reads them.
-    let names: Vec<String> = subs.iter().take(12).map(sub_display_name).collect();
-    if !names.is_empty() {
-        script_opts.push(format!("catfyn_osd-subs={}", names.join(";")));
-    }
-    if !script_opts.is_empty() {
-        v.push(format!("--script-opts={}", script_opts.join(",")));
-    }
-    // A progress bar that stays for a moment after every seek / pause.
-    v.push("--osd-duration=1500".into());
-    v.push("--osd-bar-align-y=0.86".into());
-    v.push("--osd-bar-h=1.2".into());
-    let clean: String = title
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect();
-    v.push(format!("--force-media-title={clean}"));
-    for sub in subs.iter().take(12) {
-        v.push(format!("--sub-file={}", sub.url));
-    }
-    // Which subtitles start on follows the user's Jellyfin setting.
-    // The Subtitles button lists embedded and external tracks.
-    v.extend(sub_args(prefs));
-    if start > 1.0 {
-        v.push(format!("--start={:.0}", start));
-    }
-    v.push("--".into());
-    v.push(url.into());
-    v
-}
-
 /// "English (eng)"-style label for the Subtitles list, without the
 /// characters mpv's `--script-opts` parser or the list separator use.
 pub fn sub_display_name(sub: &ExternalSub) -> String {
@@ -1493,20 +1337,6 @@ pub fn sub_args(p: &PlayPrefs) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn player_config_quotes_by_length() {
-        let text = player_config_text("dev1", "tok");
-        let value = text
-            .strip_prefix("http-header-fields-append=%")
-            .and_then(|r| r.strip_suffix('\n'))
-            .unwrap();
-        let (len, header) = value.split_once('%').unwrap();
-        assert_eq!(len.parse::<usize>().unwrap(), header.len());
-        assert!(header.starts_with("Authorization: MediaBrowser Client=\"Catfyn\""));
-        assert!(header.contains("Token=\"tok\""));
-        assert!(!header.contains('\\'));
-    }
-
     #[test]
     fn header_file_survives_parallel_requests() {
         let threads: Vec<_> = (0..16)
@@ -1744,35 +1574,6 @@ mod tests {
         let cmd = request_cmd(&views_url(&a), Path::new("/run/h"), None);
         assert!(cmd.args.iter().all(|x| !x.contains("tok123")));
         assert!(cmd.args.contains(&"@/run/h".to_string()));
-        let argv = player_argv(
-            &stream_url(&a, "m1"),
-            "Film",
-            125.0,
-            Path::new("/run/c"),
-            Path::new("/run/s"),
-        );
-        assert!(argv.contains(&"--start=125".to_string()));
-        assert!(argv.iter().any(|arg| {
-            arg.strip_prefix("--stream-lavf-o=").is_some_and(|options| {
-                options
-                    .split(',')
-                    .any(|o| o == "reconnect_on_network_error=1")
-            })
-        }));
-        assert!(argv.iter().all(|x| !x.contains("tok123")));
-        assert!(
-            argv.iter()
-                .any(|a| a.starts_with("--script=") && a.ends_with("catfyn-osd.lua"))
-        );
-        let argv = player_argv_with(
-            &stream_url(&a, "m1"),
-            "Film",
-            0.0,
-            Path::new("/run/c"),
-            Path::new("/run/s"),
-            "8B7CFF; rm -rf /",
-        );
-        assert!(argv.contains(&"--script-opts=catfyn_osd-accent=8B7CFF".to_string()));
         // External subtitles.
         let info = r#"{"MediaSources":[{"MediaStreams":[
             {"Type":"Video"},
@@ -1787,27 +1588,6 @@ mod tests {
             "http://10.0.0.5:8096/Videos/m1/m1/Subtitles/2/0/Stream.srt"
         );
         assert_eq!(subs[0].language, "eng");
-        let argv = player_argv_full(
-            &stream_url(&a, "m1"),
-            "Film",
-            0.0,
-            Path::new("/run/c"),
-            Path::new("/run/s"),
-            "8B7CFF",
-            &subs,
-            &PlayPrefs::default(),
-        );
-        assert!(
-            argv.iter()
-                .any(|x| x.starts_with("--sub-file=http://10.0.0.5:8096/Videos/m1/"))
-        );
-        assert!(argv.contains(
-            &"--script-opts=catfyn_osd-accent=8B7CFF,catfyn_osd-subs=English".to_string()
-        ));
-        assert!(
-            argv.contains(&"--sid=auto".to_string()) && !argv.contains(&"--sid=no".to_string())
-        );
-        assert!(argv.contains(&"--subs-with-matching-audio=forced".to_string()));
         assert!(playback_info_url(&a, "m1").contains("/Items/m1/PlaybackInfo?UserId="));
         assert!(image_cmd("file:///etc/passwd", Path::new("/tmp/x")).is_err());
     }

@@ -124,9 +124,9 @@ fn screen(config: &Path) -> Result<Screen, String> {
     // The code and the thread ask at the same time the first time.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let kept = std::fs::read_to_string(screen_path(config))
-        .ok()
-        .and_then(|t| Screen::parse(&t));
+    let path = screen_path(config);
+    let tmp = path.with_extension("tmp");
+    let kept = tv_platform::secret::load(&path, &tmp).and_then(|t| Screen::parse(&t));
     if let Some(s) = kept.filter(|s| !s.secret.is_empty()) {
         return Ok(s);
     }
@@ -142,7 +142,7 @@ fn screen(config: &Path) -> Result<Screen, String> {
         name: NAME.into(),
     };
     std::fs::create_dir_all(config)
-        .and_then(|()| util::write_private(&screen_path(config), &screen.to_conf()))
+        .and_then(|()| tv_platform::secret::write(&path, &tmp, &screen.to_conf()))
         .map_err(|e| format!("Could not save the link ({e})"))?;
     Ok(screen)
 }

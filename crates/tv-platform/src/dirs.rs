@@ -1,6 +1,6 @@
 //! Where an app keeps its files. `app` is the folder name ("cattube").
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
@@ -30,21 +30,10 @@ pub fn data_home(app: &str) -> PathBuf {
     app_data("LOCALAPPDATA", "Local").join(app).join("data")
 }
 
-/// Short-lived files (request headers, the player's config): the user's
+/// Short-lived files (request headers): the user's
 /// own temp folder.
 pub fn runtime_dir() -> PathBuf {
     std::env::temp_dir()
-}
-
-/// An installed app's `share\app` folder next to the exe, when it holds
-/// `marker`.
-pub fn installed_share(app: &str, marker: &str) -> Option<PathBuf> {
-    share_in(std::env::current_exe().ok()?.parent()?, app, marker)
-}
-
-fn share_in(root: &Path, app: &str, marker: &str) -> Option<PathBuf> {
-    let dir = root.join("share").join(app);
-    dir.join(marker).is_file().then_some(dir)
 }
 
 #[cfg(test)]
@@ -65,16 +54,5 @@ mod tests {
         assert_ne!(all[0], all[1]);
         assert_ne!(all[1], all[2]);
         assert!(runtime_dir().is_absolute());
-    }
-
-    #[test]
-    fn share_folder_needs_its_marker() {
-        let root = std::env::temp_dir().join(format!("tv-share-{}", std::process::id()));
-        let share = root.join("share").join("app");
-        std::fs::create_dir_all(&share).unwrap();
-        assert_eq!(share_in(&root, "app", "osd.lua"), None);
-        std::fs::write(share.join("osd.lua"), "").unwrap();
-        assert_eq!(share_in(&root, "app", "osd.lua"), Some(share));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

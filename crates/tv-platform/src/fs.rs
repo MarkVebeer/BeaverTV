@@ -2,7 +2,7 @@
 //!
 //! A new file inherits its folder's access list, and the user profile, where
 //! all of [`crate::dirs`] points, is closed to other users. The text itself is
-//! not encrypted.
+//! not encrypted: [`crate::secret`] does that for what stays on the disk.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};

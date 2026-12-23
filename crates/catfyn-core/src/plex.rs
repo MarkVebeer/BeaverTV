@@ -65,7 +65,7 @@ pub fn header_file(
 }
 
 /// The mpv option that sends the token with the stream and subtitle files
-/// (in the player's private config, see [`crate::jellyfin::player_config`]).
+/// (over the pipe to the player).
 pub fn player_header(token: &str) -> Option<String> {
     (!token.is_empty()).then(|| format!("X-Plex-Token: {token}"))
 }
