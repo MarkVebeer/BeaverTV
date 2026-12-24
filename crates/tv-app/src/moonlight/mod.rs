@@ -27,6 +27,7 @@ use eframe::egui;
 use hosts::{Fetched, Game, Info};
 use settings::Settings;
 use state::{Effect, Screen, State, Status};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -80,6 +81,10 @@ pub struct Moonlight {
     pairing: (u32, Arc<AtomicBool>),
     looked: Instant,
     fetched: Instant,
+    /// The PCs that are being asked, about themselves and for their games. A
+    /// slow one is not asked again before its answer.
+    looking: HashSet<String>,
+    fetching: HashSet<String>,
     /// The last frame that showed this section.
     drawn: Option<u64>,
     toast: Option<(String, Instant)>,
@@ -100,6 +105,8 @@ impl Moonlight {
             pairing: (0, Arc::default()),
             looked: Instant::now(),
             fetched: Instant::now(),
+            looking: HashSet::new(),
+            fetching: HashSet::new(),
             drawn: None,
             toast: None,
         }
@@ -156,6 +163,9 @@ impl Moonlight {
     fn look(&mut self) {
         self.looked = Instant::now();
         for host in &self.state.hosts {
+            if !self.looking.insert(host.uuid.clone()) {
+                continue;
+            }
             let (uuid, addresses) = (host.uuid.clone(), host.addresses.clone());
             self.jobs.spawn(move || {
                 // Another PC may have the address now.
@@ -165,8 +175,10 @@ impl Moonlight {
         }
     }
 
-    fn fetch(&self, uuid: String) {
-        if let Some(program) = self.program.clone() {
+    fn fetch(&mut self, uuid: String) {
+        if let Some(program) = self.program.clone()
+            && self.fetching.insert(uuid.clone())
+        {
             self.jobs.spawn(move || {
                 let games = hosts::fetch(&program, &uuid);
                 Msg::Games(uuid, games)
@@ -182,11 +194,10 @@ impl Moonlight {
         self.look();
         if self.fetched.elapsed() > FETCH_EVERY {
             self.fetched = Instant::now();
-            let online = |uuid: &str| self.state.live(uuid).status == Status::Online;
+            let online = |uuid: &String| self.state.live(uuid).status == Status::Online;
             let hosts = self.state.hosts.iter().map(|h| h.uuid.clone());
-            hosts
-                .filter(|h| online(h))
-                .for_each(|uuid| self.fetch(uuid));
+            let hosts: Vec<_> = hosts.filter(online).collect();
+            hosts.into_iter().for_each(|uuid| self.fetch(uuid));
         }
         ctx.request_repaint_after(LOOK_EVERY);
     }
@@ -257,13 +268,17 @@ impl Moonlight {
     fn message(&mut self, ctx: &egui::Context, msg: Msg) {
         let effects = match msg {
             Msg::Look(uuid, info) => {
+                self.looking.remove(&uuid);
                 if self.state.on_look(&uuid, info.as_ref()) {
                     self.fetch(uuid);
                 }
                 return;
             }
             Msg::Say(text) => return self.say(text),
-            Msg::Games(uuid, fetched) => return self.state.on_games(&uuid, fetched),
+            Msg::Games(uuid, fetched) => {
+                self.fetching.remove(&uuid);
+                return self.state.on_games(&uuid, fetched);
+            }
             Msg::Found(address, info) => self.state.on_found(&address, info),
             Msg::Paired(number, result) => {
                 if number != self.pairing.0 || self.pairing.1.load(Ordering::SeqCst) {
