@@ -8,6 +8,7 @@ pub mod env;
 pub mod lounge;
 pub mod player;
 pub mod process;
+pub mod settings;
 pub mod subs;
 pub mod sync;
 pub mod tube;

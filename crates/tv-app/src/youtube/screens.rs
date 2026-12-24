@@ -13,7 +13,8 @@ use cattube_core::account::{Accounts, SIGNED_OUT};
 use cattube_core::community;
 use cattube_core::player;
 use cattube_core::scan::Scan;
-use cattube_core::tube::{self, MenuItem, Screen, Section, SettingRow, Tube};
+use cattube_core::settings::{self, SettingRow};
+use cattube_core::tube::{self, MenuItem, Screen, Section, Tube};
 use cattube_core::youtube::{Kind, Page, Tile};
 use eframe::egui::{self, Align2, Color32, Rect, TextureId};
 use std::cell::RefCell;
@@ -1332,8 +1333,8 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
         Weight::Semibold,
     );
     widgets::title(c, 64.0, 92.0, "Settings", 30.0);
-    let rows = tube::setting_rows(v.accounts.list.len(), v.prefs.sponsorblock);
-    let groups = tube::setting_groups(&rows);
+    let rows = settings::setting_rows(v.accounts.list.len(), v.prefs.sponsorblock);
+    let groups = settings::setting_groups(&rows);
     let shown = groups
         .iter()
         .position(|(_, r)| r.contains(&index))
