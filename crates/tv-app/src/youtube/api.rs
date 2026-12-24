@@ -2,7 +2,7 @@
 //! one. The formats are in `cattube_core::youtube`.
 
 use super::auth::{bearer, token};
-use super::http::{As, fetch_many, request, request_as};
+use super::http::{As, STRANGE, fetch_many, request, request_as};
 use super::now;
 use cattube_core::youtube::{self as yt, Details, Page, Rating};
 use cattube_core::{community, mpv, subs, sync};
@@ -21,7 +21,7 @@ pub fn page(ctx: &str, browse_id: &str, refresh: Option<&str>) -> Result<Page, S
     let t = token(refresh)?;
     let body = yt::browse_body(ctx, browse_id).ok_or("That can't be opened")?;
     let reply = request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
-    yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+    yt::parse_page(&reply).ok_or_else(|| STRANGE.into())
 }
 
 /// Home anew, with the videos in `seen` behind the others. YouTube decides
@@ -51,7 +51,7 @@ pub fn refreshed_home(
         home.continuation = next.continuation;
     }
     if home.shelves.is_empty() {
-        return Err("YouTube didn't answer properly".into());
+        return Err(STRANGE.into());
     }
     yt::fresh_first(&mut home, seen);
     Ok(home)
@@ -102,7 +102,7 @@ pub fn comments(
     };
     let body = yt::continuation_body(ctx, token_).ok_or("bad continuation")?;
     let reply = request(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
-    yt::parse_comments(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+    yt::parse_comments(&reply).ok_or_else(|| STRANGE.into())
 }
 
 /// A live video's chat token (None: not live, or no chat).
@@ -125,6 +125,7 @@ pub fn live_chat(token_: &str, region: &str) -> Result<yt::Chat, String> {
     )?;
     yt::parse_live_chat(&reply).ok_or_else(|| "The chat has ended".into())
 }
+
 /// Subscriptions as a row per channel you follow, the newest first
 /// (`cattube_core::subs`).
 pub fn subscriptions(ctx: &str, refresh: Option<&str>) -> Result<Page, String> {
@@ -164,7 +165,7 @@ pub fn subscription_feeds(
         .map(|xml| subs::parse_feed(xml, now))
         .collect();
     if !channels.is_empty() && uploads.iter().all(Vec::is_empty) {
-        return Err("YouTube didn't answer".into());
+        return Err(STRANGE.into());
     }
     Ok((channels, uploads))
 }
@@ -198,7 +199,7 @@ pub fn more(ctx: &str, token_: &str, refresh: Option<&str>) -> Result<Page, Stri
     let t = token(refresh)?;
     let body = yt::continuation_body(ctx, token_).ok_or("bad continuation")?;
     let reply = request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
-    yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+    yt::parse_page(&reply).ok_or_else(|| STRANGE.into())
 }
 
 /// The next results of a search (its continuation).
@@ -206,7 +207,7 @@ pub fn search_more(ctx: &str, token_: &str, refresh: Option<&str>) -> Result<Pag
     let t = token(refresh)?;
     let body = yt::continuation_body(ctx, token_).ok_or("bad continuation")?;
     let reply = request(&yt::endpoint_url("search"), Some(&body), t.as_deref())?;
-    yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+    yt::parse_page(&reply).ok_or_else(|| STRANGE.into())
 }
 
 pub fn search(ctx: &str, q: &str, refresh: Option<&str>) -> Result<Page, String> {
@@ -216,7 +217,7 @@ pub fn search(ctx: &str, q: &str, refresh: Option<&str>) -> Result<Page, String>
         Some(&yt::search_body(ctx, q)),
         t.as_deref(),
     )?;
-    yt::parse_page(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+    yt::parse_page(&reply).ok_or_else(|| STRANGE.into())
 }
 
 pub fn suggestions(q: &str) -> Vec<String> {
@@ -229,7 +230,7 @@ pub fn details(ctx: &str, id: &str, refresh: Option<&str>) -> Result<Details, St
     let t = token(refresh)?;
     let body = yt::next_body(ctx, id).ok_or("not a video")?;
     let reply = request(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
-    yt::parse_details(&reply).ok_or_else(|| "YouTube didn't answer properly".into())
+    yt::parse_details(&reply).ok_or_else(|| STRANGE.into())
 }
 
 pub fn rate(ctx: &str, id: &str, r: Rating, refresh: &str) -> Result<(), String> {

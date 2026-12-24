@@ -2,14 +2,17 @@
 //! and the tokens that follow. The request formats are in
 //! `cattube_core::account`.
 
-use super::http::{friendly, post_form, request, token_request};
+use super::http::{self, request};
 use super::now;
-use cattube_core::account::{self, Client, DeviceCode, TokenReply};
+use cattube_core::account::{self, Client, DeviceCode, SIGNED_OUT, TokenReply};
 use cattube_core::mpv;
 use cattube_core::youtube as yt;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// How much longer to wait when YouTube says that we ask too often.
+const SLOWER: Duration = Duration::from_secs(5);
 
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
@@ -68,6 +71,7 @@ fn forget_client() {
     *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let _ = std::fs::remove_file(cattube_core::env::cache_dir().join("youtube-client.json"));
 }
+
 /// A code to show on the TV.
 pub fn sign_in_code(device_id: &str) -> Result<DeviceCode, String> {
     let c = client()?;
@@ -79,46 +83,76 @@ pub fn sign_in_code(device_id: &str) -> Result<DeviceCode, String> {
     account::parse_code(&body).ok_or_else(|| "YouTube didn't give a code".into())
 }
 
+/// What a token request to `url` said. An error is the network's or YouTube's
+/// trouble, and says nothing about the sign-in.
+fn ask(url: &str, body: &str) -> Result<TokenReply, String> {
+    // "Not yet" comes as an HTTP error with an answer in it.
+    let (status, text) = http::send(url, Some(body), None, http::As::Tv)?;
+    match account::parse_token(&text) {
+        TokenReply::Unclear(what) => {
+            tv_platform::log!("YouTube's sign-in answered {status}: {what}");
+            Err(if status >= 500 {
+                http::TROUBLE.into()
+            } else {
+                "YouTube didn't renew the sign-in. Try again later".into()
+            })
+        }
+        reply => Ok(reply),
+    }
+}
+
 /// Wait for the code to be entered. `keep_going` turns false when the
 /// screen is left. Returns (refresh token, access token, expires at).
 pub fn sign_in_wait(
     code: &DeviceCode,
     keep_going: &dyn Fn() -> bool,
 ) -> Result<(String, String, u64), String> {
-    let c = client()?;
+    wait_at(account::TOKEN_URL, &client()?, code, keep_going)
+}
+
+fn wait_at(
+    url: &str,
+    client: &Client,
+    code: &DeviceCode,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<(String, String, u64), String> {
     let started = Instant::now();
     let mut every = Duration::from_secs(code.interval);
-    while keep_going() {
+    loop {
         std::thread::sleep(every);
         if !keep_going() {
-            break;
+            return Err("Cancelled".into());
         }
         if started.elapsed() > Duration::from_secs(code.expires_in) {
-            return Err("The code expired. Press OK for a new one".into());
+            return Err("The code is too old now".into());
         }
-        let out = token_request(&account::poll_body(&c, &code.device_code));
-        let Ok(out) = out else { continue };
-        match account::parse_token(&out.stdout) {
+        // Without internet the code still works. It may be back next time.
+        let Ok(reply) = ask(url, &account::poll_body(client, &code.device_code)) else {
+            continue;
+        };
+        return match reply {
+            TokenReply::Pending => continue,
+            TokenReply::SlowDown => {
+                every += SLOWER;
+                continue;
+            }
             TokenReply::Token {
                 access,
                 expires_in,
                 refresh: Some(refresh),
-            } => return Ok((refresh, access, now() + expires_in)),
-            TokenReply::Token { .. } => return Err("YouTube didn't keep the sign-in".into()),
-            TokenReply::Pending => {}
-            TokenReply::SlowDown => every += Duration::from_secs(2),
-            TokenReply::Failed(e) => return Err(e),
-        }
+            } => Ok((refresh, access, now() + expires_in)),
+            TokenReply::Denied => Err("The sign-in was refused on the phone".into()),
+            TokenReply::Expired | TokenReply::Invalid => Err("The code is too old now".into()),
+            _ => Err("YouTube didn't keep the sign-in".into()),
+        };
     }
-    Err("Cancelled".into())
 }
 
 /// Google's endpoint to cancel a sign-in.
 const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 
 /// Signing out: the sign-in stops working at Google too (not only on this
-/// TV), and its access token is forgotten at once. The token goes in
-/// through a private file, never on a command line. Best effort: true when
+/// TV), and its access token is forgotten at once. True when Google confirms.
 pub fn revoke(refresh: &str) -> bool {
     TOKENS
         .lock()
@@ -126,7 +160,7 @@ pub fn revoke(refresh: &str) -> bool {
         .get_or_insert_with(HashMap::new)
         .remove(refresh);
     let form = format!("token={}", cattube_core::util::percent_encode(refresh));
-    post_form(REVOKE_URL, &form).as_deref() == Some("200")
+    http::form(REVOKE_URL, &form).0 == 200
 }
 
 /// Access tokens by refresh token (they last an hour).
@@ -151,27 +185,41 @@ pub fn bearer(refresh: &str) -> Result<String, String> {
     {
         return Ok(a);
     }
-    for retry in 0..2 {
-        let c = client()?;
-        let out = token_request(&account::refresh_body(&c, refresh));
-        let out = out.map_err(|e: String| friendly(&e))?;
-        match account::parse_token(&out.stdout) {
-            TokenReply::Token {
-                access, expires_in, ..
-            } => {
-                remember_token(refresh, &access, now() + expires_in);
-                return Ok(access);
-            }
-            TokenReply::Failed(e)
-                if retry == 0 && matches!(e.as_str(), "invalid_client" | "unauthorized_client") =>
-            {
-                forget_client()
-            }
-            TokenReply::Failed(e) => return Err(e),
-            _ => return Err("YouTube didn't renew the sign-in".into()),
-        }
+    let mut reply = renew(account::TOKEN_URL, &client()?, refresh)?;
+    if reply == TokenReply::OldClient {
+        forget_client();
+        reply = renew(account::TOKEN_URL, &client()?, refresh)?;
     }
-    Err("YouTube didn't renew the sign-in".into())
+    match reply {
+        TokenReply::Token {
+            access, expires_in, ..
+        } => {
+            remember_token(refresh, &access, now() + expires_in);
+            Ok(access)
+        }
+        TokenReply::Invalid => Err(SIGNED_OUT.into()),
+        _ => Err("YouTube didn't renew the sign-in. Try again later".into()),
+    }
+}
+
+fn renew(url: &str, client: &Client, refresh: &str) -> Result<TokenReply, String> {
+    ask(url, &account::refresh_body(client, refresh))
+}
+
+/// YouTube refused this access token: a new one for the same account. `None`
+/// when it is not known here.
+pub fn renewed(access: &str) -> Option<Result<String, String>> {
+    let refresh = {
+        let mut tokens = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+        let tokens = tokens.as_mut()?;
+        let refresh = tokens
+            .iter()
+            .find(|(_, (known, _))| known == access)
+            .map(|(refresh, _)| refresh.clone())?;
+        tokens.remove(&refresh);
+        refresh
+    };
+    Some(bearer(&refresh))
 }
 
 pub fn token(refresh: Option<&str>) -> Result<Option<String>, String> {
@@ -191,8 +239,10 @@ pub fn account_name(ctx: &str, refresh: &str) -> Option<(String, String)> {
 }
 
 #[cfg(test)]
-mod client_tests {
+mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn client_cache_expires_and_rejects_incomplete_entries() {
@@ -214,5 +264,97 @@ mod client_tests {
             )
             .is_none()
         );
+    }
+
+    /// A server that gives these answers (status, body), one per request.
+    fn server(answers: &'static [(u16, &'static str)]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for ((status, body), stream) in answers.iter().zip(listener.incoming()) {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut length) = (String::new(), 0);
+                while lines.read_line(&mut line).unwrap() > 2 {
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                lines.read_exact(&mut vec![0; length]).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    fn a_client() -> Client {
+        Client {
+            id: "i".into(),
+            secret: "s".into(),
+        }
+    }
+
+    fn code(expires_in: u64) -> DeviceCode {
+        DeviceCode {
+            device_code: "d".into(),
+            user_code: "u".into(),
+            url: String::new(),
+            interval: 0,
+            expires_in,
+        }
+    }
+
+    const PENDING: (u16, &str) = (428, r#"{"error":"authorization_pending"}"#);
+    const TOKEN: (u16, &str) = (
+        200,
+        r#"{"access_token":"a","expires_in":3600,"refresh_token":"r"}"#,
+    );
+
+    #[test]
+    fn waiting_for_the_code_outlives_trouble() {
+        let wait = |url: &str| wait_at(url, &a_client(), &code(60), &|| true);
+        let url = server(&[PENDING, (503, "<html>"), PENDING, TOKEN]);
+        let (refresh, access, _) = wait(&url).unwrap();
+        assert_eq!((refresh.as_str(), access.as_str()), ("r", "a"));
+        let url = server(&[PENDING, (403, r#"{"error":"access_denied"}"#)]);
+        assert!(wait(&url).unwrap_err().contains("refused"));
+        let url = server(&[(400, r#"{"error":"expired_token"}"#)]);
+        assert!(wait(&url).unwrap_err().contains("too old"));
+    }
+
+    #[test]
+    fn a_code_ends_with_the_screen_or_its_time() {
+        let left = wait_at("", &a_client(), &code(60), &|| false);
+        assert_eq!(left, Err("Cancelled".into()));
+        let mut old = code(0);
+        old.interval = 1;
+        let old = wait_at("", &a_client(), &old, &|| true);
+        assert!(old.unwrap_err().contains("too old"));
+    }
+
+    #[test]
+    fn only_a_clear_no_means_signed_out() {
+        let ask = |url: &str| renew(url, &a_client(), "r");
+        let url = server(&[(400, r#"{"error":"invalid_grant"}"#)]);
+        assert_eq!(ask(&url), Ok(TokenReply::Invalid));
+        let url = server(&[
+            (502, "Bad gateway"),
+            (400, r#"{"error":"internal_failure"}"#),
+        ]);
+        assert_eq!(ask(&url), Err(http::TROUBLE.into()));
+        assert!(ask(&url).is_err());
+        // Nobody answers there.
+        let gone = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let error = ask(&format!("http://{gone}/")).unwrap_err();
+        assert!(http::passes(&error), "{error}");
     }
 }

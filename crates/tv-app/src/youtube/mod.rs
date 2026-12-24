@@ -795,7 +795,6 @@ impl YouTube {
                 Ok((refresh, access, expires_at)) => {
                     auth::remember_token(&refresh, &access, expires_at);
                     self.accounts.add(account::Account {
-                        name: "YouTube account".into(),
                         refresh_token: refresh.clone(),
                         ..account::Account::default()
                     });
@@ -819,15 +818,8 @@ impl YouTube {
                 }
             },
             Msg::AccountName(refresh, n) => {
-                if let Some((name, photo)) = n
-                    && let Some(a) = self
-                        .accounts
-                        .list
-                        .iter_mut()
-                        .find(|a| a.refresh_token == refresh)
-                {
-                    a.name = name;
-                    a.photo = photo;
+                if let Some((name, photo)) = n {
+                    self.accounts.name(&refresh, name, photo);
                     self.save_accounts();
                 }
             }

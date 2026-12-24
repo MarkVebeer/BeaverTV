@@ -65,14 +65,14 @@ fn report(account: &Account, id: &str, at: f64, parts: &Receiver<Part>) {
     let mut kept = Vec::new();
     for part in parts {
         // The internet may be back since the last part.
-        if matches!(&viewing, Err(e) if passes(e)) {
+        if matches!(&viewing, Err(e) if http::passes(e)) {
             viewing = Viewing::open(account, id, part.from);
         }
         if let Err(e) = viewing
             .as_ref()
             .map_err(String::clone)
             .and_then(|v| v.send(part))
-            && passes(&e)
+            && http::passes(&e)
         {
             kept.push(Unsent {
                 account: key(&account.refresh),
@@ -119,11 +119,6 @@ impl<'a> Viewing<'a> {
     }
 }
 
-/// The network's fault, not YouTube's "no": worth another try later.
-fn passes(error: &str) -> bool {
-    error == http::NO_INTERNET || error == http::TOO_SLOW
-}
-
 /// Send what an earlier video left behind.
 fn send_unsent(account: &Account) {
     let me = key(&account.refresh);
@@ -136,7 +131,7 @@ fn send_unsent(account: &Account) {
         let n = left.iter().take_while(|u| u.id == first.id).count();
         let sent = Viewing::open(account, &first.id, first.part.from)
             .and_then(|v| left[..n].iter().try_for_each(|u| v.send(u.part)));
-        if matches!(&sent, Err(e) if passes(e)) {
+        if matches!(&sent, Err(e) if http::passes(e)) {
             break;
         }
         left = &left[n..];

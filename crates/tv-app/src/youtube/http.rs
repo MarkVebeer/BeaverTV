@@ -1,16 +1,14 @@
 //! Requests to YouTube.
 //!
-//! Lists, actions and pictures share one client inside the app, which keeps
-//! its connections open. The rare ones (sign-in, many feeds at once) go through
-//! `curl.exe`, which Windows 10 and 11 bring. Its headers and bodies come from
-//! short-lived files in the user's own temp folder, never from a command line:
-//! tokens stay out of the process list, and accented letters stay whole.
+//! They share one client inside the app, which keeps its connections open. Only
+//! the feeds of all channels, hundreds at once, go through `curl.exe`, which
+//! Windows 10 and 11 bring.
 
-use cattube_core::account;
-use cattube_core::process::{Cmd, Output, Runner, SystemRunner};
+use super::auth;
+use cattube_core::process::{Cmd, Runner, SystemRunner};
 use cattube_core::youtube as yt;
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -26,6 +24,18 @@ pub const NO_INTERNET: &str = "No internet connection. Check the network";
 
 pub const TOO_SLOW: &str = "YouTube took too long to answer";
 
+pub const TROUBLE: &str = "YouTube has a problem right now. Try again later";
+
+pub const TOO_MANY: &str = "YouTube wants a break. Try again in a few minutes";
+
+pub const STRANGE: &str = "YouTube didn't answer properly";
+
+/// Whether this will most likely pass: the network's or YouTube's trouble,
+/// not its "no".
+pub fn passes(error: &str) -> bool {
+    [NO_INTERNET, TOO_SLOW, TROUBLE, TOO_MANY].contains(&error)
+}
+
 type Reply = ureq::http::Response<ureq::Body>;
 
 /// Which of YouTube's own apps a request speaks as.
@@ -36,68 +46,42 @@ pub enum As {
     Web,
 }
 
-/// A temp file that is gone when dropped, also after an early return.
-pub struct TempFile(PathBuf);
-
-impl TempFile {
-    pub fn new(kind: &str, text: &str) -> Result<Self, String> {
-        let file = Self(unique(kind));
-        tv_platform::fs::create_private(&file.0)
-            .and_then(|mut f| f.write_all(text.as_bytes()))
-            .map_err(|e| format!("Could not prepare the request ({e})"))?;
-        Ok(file)
-    }
-
-    /// `@path`: how curl is told to read a value from a file.
-    fn at(&self) -> String {
-        format!("@{}", self.0.display())
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// A new path in the temp folder.
-fn unique(kind: &str) -> PathBuf {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    cattube_core::env::runtime_dir().join(format!("tv-youtube-{kind}-{}-{n}", std::process::id()))
-}
-
 pub fn run(cmd: &Cmd) -> Result<String, String> {
     match SystemRunner.run(cmd) {
         Ok(o) if o.success() => Ok(o.stdout),
-        Ok(o) => Err(friendly(&format!("{} {}", o.stderr, o.stdout))),
-        Err(e) => Err(friendly(&e.to_string())),
+        Ok(o) => {
+            tv_platform::log!("{} failed: {}", cmd.program, o.failure_reason());
+            Err(STRANGE.into())
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 
-/// A request's failure in a sentence for the TV.
-pub fn friendly(t: &str) -> String {
-    tv_platform::log!("YouTube request failed: {t}");
-    let t = t.to_ascii_lowercase();
-    if t.contains("could not resolve")
-        || t.contains("host not found")
-        || t.contains("connection failed")
-        || t.contains("io:")
-        || t.contains("failed to connect")
-        || t.contains("network is unreachable")
-    {
-        NO_INTERNET.into()
-    } else if t.contains("timed out") || t.contains("timeout") {
-        TOO_SLOW.into()
-    } else if t.contains("401") || t.contains("403") {
-        "YouTube said no (sign in again?)".into()
-    } else if t.contains("429") {
-        "YouTube wants a break. Try again in a few minutes".into()
-    } else if t.contains("error: 5") {
-        "YouTube has a problem right now. Try again later".into()
-    } else {
-        "YouTube didn't answer properly".into()
+/// A request that got no answer, in a sentence for the TV.
+pub fn unanswered(e: &ureq::Error) -> String {
+    tv_platform::log!("YouTube request failed: {e}");
+    match e {
+        ureq::Error::Timeout(_) => TOO_SLOW,
+        ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => TOO_SLOW,
+        ureq::Error::Io(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
+            NO_INTERNET
+        }
+        _ => STRANGE,
     }
+    .into()
+}
+
+/// An answer with an error status, in a sentence for the TV.
+fn refused(status: u16) -> String {
+    tv_platform::log!("YouTube request failed: status {status}");
+    match status {
+        401 => "YouTube said no (sign in again?)",
+        403 => "YouTube does not allow that",
+        429 => TOO_MANY,
+        500.. => TROUBLE,
+        _ => STRANGE,
+    }
+    .into()
 }
 
 fn headers(client: As, token: Option<&str>) -> String {
@@ -128,6 +112,26 @@ pub fn request_as(
     token: Option<&str>,
     client: As,
 ) -> Result<String, String> {
+    let (mut status, mut text) = send(url, body, token, client)?;
+    // The token may have ended early, or the clock was wrong.
+    if status == 401
+        && let Some(fresh) = token.and_then(auth::renewed)
+    {
+        (status, text) = send(url, body, Some(&fresh?), client)?;
+    }
+    if status >= 300 {
+        return Err(refused(status));
+    }
+    Ok(text)
+}
+
+/// One request and its answer, whatever the status is.
+pub fn send(
+    url: &str,
+    body: Option<&str>,
+    token: Option<&str>,
+    client: As,
+) -> Result<(u16, String), String> {
     let headers = headers(client, token);
     let send = || {
         let headers = headers.lines().filter_map(|h| h.split_once(": "));
@@ -146,16 +150,11 @@ pub fn request_as(
             ureq::Error::Io(_) => send(),
             e => Err(e),
         })
-        .map_err(|e| friendly(&e.to_string()))?;
-    if reply.status().as_u16() >= 400 {
-        return Err(friendly(&format!("error: {}", reply.status().as_u16())));
-    }
-    reply
-        .body_mut()
-        .with_config()
-        .limit(MAX_REPLY)
-        .read_to_string()
-        .map_err(|e| friendly(&e.to_string()))
+        .map_err(|e| unanswered(&e))?;
+    let status = reply.status().as_u16();
+    let text = reply.body_mut().with_config().limit(MAX_REPLY);
+    let text = text.read_to_string().map_err(|e| unanswered(&e))?;
+    Ok((status, text))
 }
 
 /// One client for all requests. It keeps connections open, so most requests
@@ -239,51 +238,6 @@ pub fn lines(url: &str) -> (u16, Option<impl BufRead + use<>>) {
     }
 }
 
-/// A sign-in token request. "Not yet" comes as an HTTP error with an answer
-/// in it, so errors are read like any other answer.
-pub fn token_request(body: &str) -> Result<Output, String> {
-    let h = TempFile::new("headers", &headers(As::Tv, None))?;
-    let b = TempFile::new("body", body)?;
-    let args = [
-        "-sS".to_string(),
-        "-m".to_string(),
-        "20".to_string(),
-        "-H".to_string(),
-        h.at(),
-        "--data-binary".to_string(),
-        b.at(),
-        "--".to_string(),
-        account::TOKEN_URL.to_string(),
-    ];
-    SystemRunner
-        .run(&Cmd::new("curl").args(args).timeout(TIMEOUT))
-        .map_err(|e| e.to_string())
-}
-
-/// Posts a form and gives the HTTP status.
-pub fn post_form(url: &str, form: &str) -> Option<String> {
-    let b = TempFile::new("form", form).ok()?;
-    let args = [
-        "-sS".to_string(),
-        "-m".to_string(),
-        "20".to_string(),
-        "-o".to_string(),
-        "NUL".to_string(),
-        "-w".to_string(),
-        "%{http_code}".to_string(),
-        "-H".to_string(),
-        "Content-Type: application/x-www-form-urlencoded".to_string(),
-        "--data-binary".to_string(),
-        b.at(),
-        "--".to_string(),
-        url.to_string(),
-    ];
-    SystemRunner
-        .run(&Cmd::new("curl").args(args).timeout(TIMEOUT))
-        .ok()
-        .map(|o| o.stdout.trim().to_string())
-}
-
 /// A small file (a picture) into `out`.
 pub fn download(url: &str, out: &Path) -> bool {
     let Ok(mut reply) = agent().get(url).call() else {
@@ -301,7 +255,10 @@ pub fn download(url: &str, out: &Path) -> bool {
 /// Many plain GETs side by side in one `curl`. Each answer in order, empty
 /// when that one failed.
 pub fn fetch_many(urls: &[String]) -> Vec<String> {
-    let dir = unique("many");
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = cattube_core::env::runtime_dir()
+        .join(format!("tv-youtube-many-{}-{n}", std::process::id()));
     if std::fs::create_dir(&dir).is_err() {
         return vec![String::new(); urls.len()];
     }
@@ -342,15 +299,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_temp_file_goes_away() {
-        let f = TempFile::new("test", "árvíztűrő").unwrap();
-        let path = f.0.clone();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "árvíztűrő");
-        drop(f);
-        assert!(!path.exists());
-    }
-
-    #[test]
     fn windows_paths_survive_a_curl_config() {
         let text = many_config(&["https://a/b".into()], Path::new(r"C:\Users\new\temp"));
         assert_eq!(
@@ -368,8 +316,10 @@ mod tests {
 
     #[test]
     fn failures_read_as_sentences() {
-        assert_eq!(friendly("curl: (6) Could not resolve host"), NO_INTERNET);
-        assert!(friendly("error: 503").contains("has a problem"));
-        assert_eq!(friendly("error: 401"), "YouTube said no (sign in again?)");
+        assert_eq!(unanswered(&ureq::Error::HostNotFound), NO_INTERNET);
+        let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert_eq!(unanswered(&reset.into()), NO_INTERNET);
+        assert!(passes(&refused(503)) && passes(&refused(429)));
+        assert!(!passes(&refused(401)) && !passes(&refused(404)));
     }
 }

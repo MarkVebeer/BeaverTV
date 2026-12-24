@@ -156,8 +156,8 @@ fn token(screen: &Screen) -> Result<Token, String> {
 
 fn no_answer(status: u16) -> String {
     match status {
-        0 => super::http::NO_INTERNET.into(),
-        _ => "YouTube didn't answer properly".into(),
+        0 => http::NO_INTERNET.into(),
+        _ => http::STRANGE.into(),
     }
 }
 

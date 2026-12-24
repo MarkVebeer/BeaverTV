@@ -20,6 +20,9 @@ pub const TV_PAGE: &str = "https://www.youtube.com/tv";
 pub const CODE_URL: &str = "https://www.youtube.com/o/oauth2/device/code";
 pub const TOKEN_URL: &str = "https://www.youtube.com/o/oauth2/token";
 const SCOPE: &str = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content";
+/// The message for an account whose sign-in Google has taken back. The screens
+/// know it, and offer to sign in again.
+pub const SIGNED_OUT: &str = "YouTube has signed this account out";
 const DEVICE_GRANT: &str = "http://oauth.net/grant_type/device/1.0";
 
 /// The TV app's sign-in client.
@@ -147,35 +150,50 @@ pub enum TokenReply {
     Pending,
     /// Asked too often: wait longer.
     SlowDown,
-    /// Expired, refused, or a refresh token that no longer works.
-    Failed(String),
+    /// The code is too old.
+    Expired,
+    /// Refused on the phone.
+    Denied,
+    /// The code was used, or the account's sign-in was taken back. Only this
+    /// one means that the account is signed out.
+    Invalid,
+    /// YouTube's TV app has another client by now.
+    OldClient,
+    /// Anything else, for the log. It says nothing about the sign-in.
+    Unclear(String),
 }
 
 pub fn parse_token(body: &str) -> TokenReply {
     let Some(v) = parse_json(body.trim()) else {
-        return TokenReply::Failed("unreadable answer".into());
+        return TokenReply::Unclear("unreadable answer".into());
     };
     if let Some(err) = v.get("error").and_then(Json::as_str) {
         return match err {
             "authorization_pending" => TokenReply::Pending,
             "slow_down" => TokenReply::SlowDown,
-            "expired_token" => TokenReply::Failed("The code expired".into()),
-            "access_denied" => TokenReply::Failed("Sign-in was cancelled".into()),
-            "invalid_grant" => TokenReply::Failed("Signed out (sign in again)".into()),
-            other => TokenReply::Failed(other.to_string()),
+            "expired_token" => TokenReply::Expired,
+            "access_denied" => TokenReply::Denied,
+            "invalid_grant" => TokenReply::Invalid,
+            "invalid_client" | "unauthorized_client" => TokenReply::OldClient,
+            other => TokenReply::Unclear(other.to_string()),
         };
     }
     match v.get("access_token").and_then(Json::as_str) {
         Some(a) if !a.is_empty() && !a.contains(['\n', '\r']) => TokenReply::Token {
             access: a.to_string(),
-            expires_in: v.get("expires_in").and_then(Json::as_f64).unwrap_or(3600.0) as u64,
+            // A day at most, whatever the answer says.
+            expires_in: v
+                .get("expires_in")
+                .and_then(Json::as_f64)
+                .unwrap_or(3600.0)
+                .clamp(0.0, 86_400.0) as u64,
             refresh: v
                 .get("refresh_token")
                 .and_then(Json::as_str)
                 .filter(|r| !r.is_empty() && !r.contains(['\n', '\r']))
                 .map(str::to_string),
         },
-        _ => TokenReply::Failed("no token in the answer".into()),
+        _ => TokenReply::Unclear("no token in the answer".into()),
     }
 }
 
@@ -216,16 +234,6 @@ pub struct Account {
     pub name: String,
     pub photo: String,
     pub refresh_token: String,
-    /// The current token and when it runs out (Unix seconds); not saved.
-    pub access_token: String,
-    pub expires_at: u64,
-}
-
-impl Account {
-    /// The token is good for another minute at least.
-    pub fn fresh(&self, now: u64) -> bool {
-        !self.access_token.is_empty() && now + 60 < self.expires_at
-    }
 }
 
 /// The signed-in accounts (`accounts.conf`) and the device id YouTube
@@ -242,24 +250,48 @@ impl Accounts {
         self.list.get(self.active)
     }
 
-    /// Add (or replace the same account) and make it the one in use.
+    /// Add an account and make it the one in use. [`Accounts::name`] finds out
+    /// if it was here before.
     pub fn add(&mut self, a: Account) {
-        if let Some(i) = self.list.iter().position(|x| {
-            x.refresh_token == a.refresh_token || (!a.name.is_empty() && x.name == a.name)
-        }) {
-            self.list[i] = a;
-            self.active = i;
-        } else {
-            self.list.push(a);
-            self.active = self.list.len() - 1;
-        }
+        self.list.retain(|x| x.refresh_token != a.refresh_token);
+        self.list.push(a);
+        self.active = self.list.len() - 1;
     }
 
+    /// The account in use stays the same, unless it is the one that goes.
     pub fn remove(&mut self, i: usize) {
         if i < self.list.len() {
             self.list.remove(i);
+            if i < self.active {
+                self.active -= 1;
+            }
         }
         self.active = self.active.min(self.list.len().saturating_sub(1));
+    }
+
+    /// The name and picture of the account with this sign-in came. When it is
+    /// here twice, only the new sign-in stays: that one works.
+    pub fn name(&mut self, refresh_token: &str, name: String, photo: String) {
+        let Some(at) = self
+            .list
+            .iter()
+            .position(|a| a.refresh_token == refresh_token)
+        else {
+            return;
+        };
+        let twin = self
+            .list
+            .iter()
+            .position(|a| a.refresh_token != refresh_token && a.name == name && a.photo == photo);
+        self.list[at].name = name;
+        self.list[at].photo = photo;
+        if let Some(twin) = twin {
+            let in_use = self.active == twin;
+            self.remove(twin);
+            if in_use {
+                self.active = at - usize::from(twin < at);
+            }
+        }
     }
 
     pub fn from_conf(text: &str) -> Self {
@@ -402,10 +434,18 @@ mod tests {
             parse_token(r#"{"error":"slow_down"}"#),
             TokenReply::SlowDown
         );
-        assert!(matches!(
-            parse_token(r#"{"error":"expired_token"}"#),
-            TokenReply::Failed(_)
-        ));
+        let error = |name: &str| parse_token(&format!("{{\"error\":\"{name}\"}}"));
+        assert_eq!(error("expired_token"), TokenReply::Expired);
+        assert_eq!(error("access_denied"), TokenReply::Denied);
+        assert_eq!(error("invalid_grant"), TokenReply::Invalid);
+        assert_eq!(error("invalid_client"), TokenReply::OldClient);
+        // Trouble at YouTube never reads as signed out.
+        for body in ["", "<html>", "{}", r#"{"error":"internal_failure"}"#] {
+            assert!(
+                matches!(parse_token(body), TokenReply::Unclear(_)),
+                "{body}"
+            );
+        }
         assert_eq!(
             parse_token(
                 r#"{"access_token":"ya29.x","expires_in":3599,"refresh_token":"1//r","token_type":"Bearer"}"#
@@ -428,46 +468,38 @@ mod tests {
         assert!(code_body(&cl, "dev").contains(r#""device_model":"ytlr::""#));
     }
 
+    fn account(refresh_token: &str) -> Account {
+        Account {
+            refresh_token: refresh_token.into(),
+            ..Account::default()
+        }
+    }
+
     #[test]
     fn accounts_round_trip_and_switch() {
         let mut a = Accounts {
             device_id: "dev".into(),
             ..Accounts::default()
         };
-        a.add(Account {
-            name: "Kat".into(),
-            refresh_token: "1//a".into(),
-            access_token: "not saved".into(),
-            ..Account::default()
-        });
-        a.add(Account {
-            name: "Tom".into(),
-            refresh_token: "1//b".into(),
-            ..Account::default()
-        });
+        a.add(account("1//a"));
+        a.name("1//a", "Kat".into(), "k.jpg".into());
+        a.add(account("1//b"));
+        a.name("1//b", "Tom".into(), "t.jpg".into());
         assert_eq!(a.active, 1);
-        let back = Accounts::from_conf(&a.to_conf());
-        assert_eq!(back.list.len(), 2);
-        assert_eq!(back.list[0].access_token, "");
-        assert_eq!(back.active, 1);
-        // The same account again replaces it.
-        a.add(Account {
-            name: "Kat".into(),
-            refresh_token: "1//a2".into(),
-            ..Account::default()
-        });
-        assert_eq!((a.list.len(), a.active), (2, 0));
+        assert_eq!(Accounts::from_conf(&a.to_conf()), a);
+        // Another one goes: the one in use stays in use.
+        a.add(account("1//c"));
+        a.active = 1;
         a.remove(0);
-        assert_eq!((a.list.len(), a.active), (1, 0));
-        assert!(!Account::default().fresh(0));
-        assert!(
-            Account {
-                access_token: "t".into(),
-                expires_at: 1000,
-                ..Account::default()
-            }
-            .fresh(100)
-        );
+        assert_eq!(a.active().unwrap().name, "Tom");
+        // The new sign-in of an account that is here takes its place.
+        a.add(account("1//t2"));
+        a.name("1//t2", "Tom".into(), "t.jpg".into());
+        let left: Vec<&str> = a.list.iter().map(|a| a.refresh_token.as_str()).collect();
+        assert_eq!((left, a.active), (vec!["1//c", "1//t2"], 1));
+        a.remove(1);
+        a.remove(0);
+        assert_eq!((a.active(), a.active), (None, 0));
     }
 
     #[test]

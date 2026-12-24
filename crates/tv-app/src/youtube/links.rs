@@ -62,6 +62,7 @@ impl Link {
     }
 
     fn save(&self, json: &str) {
+        let _ = std::fs::remove_file(self.file.with_file_name(reason_file(&self.id)));
         // A live stream's address changes all the time.
         if !json.trim_start().starts_with('{') || json.contains(LIVE) {
             return;
@@ -73,7 +74,6 @@ impl Link {
         if std::fs::write(&part, json).is_err() || std::fs::rename(&part, &self.file).is_err() {
             let _ = std::fs::remove_file(&part);
         }
-        let _ = std::fs::remove_file(self.file.with_file_name(reason_file(&self.id)));
     }
 
     /// Have the answer at hand. False when there is none.
@@ -266,7 +266,7 @@ fn explain(said: &str) -> Option<&'static str> {
     } else if has(&["premieres in", "live event will begin", "not yet started"]) {
         "This video has not started yet"
     } else if has(&["not a bot", "too many requests", "error 429"]) {
-        "YouTube wants a break. Try again in a few minutes"
+        http::TOO_MANY
     } else if has(&[
         "getaddrinfo",
         "failed to resolve",
