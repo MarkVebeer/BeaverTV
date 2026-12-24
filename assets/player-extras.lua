@@ -191,10 +191,67 @@ end
 -- They move up above the controls while those show. `sub-pos` moves a line that
 -- is on screen already, `sub-margin-y` only the next one.
 function subtitles.lift(up)
-    local want = up and 80 or 100
+    local want = up and 75 or 100
     if mp.get_property_number("sub-pos", want) ~= want then
         mp.set_property_number("sub-pos", want)
     end
+end
+
+-- The codes that files use for a language, by the name the menus show.
+local LANGUAGES = {}
+for codes, name in pairs({
+    ["en eng"] = "English",
+    ["hu hun"] = "Hungarian",
+    ["de deu ger"] = "German",
+    ["fr fra fre"] = "French",
+    ["es spa"] = "Spanish",
+    ["it ita"] = "Italian",
+    ["pt por"] = "Portuguese",
+    ["nl nld dut"] = "Dutch",
+    ["pl pol"] = "Polish",
+    ["cs ces cze"] = "Czech",
+    ["sk slk slo"] = "Slovak",
+    ["sl slv"] = "Slovenian",
+    ["hr hrv"] = "Croatian",
+    ["sr srp"] = "Serbian",
+    ["bs bos"] = "Bosnian",
+    ["ro ron rum"] = "Romanian",
+    ["bg bul"] = "Bulgarian",
+    ["el ell gre"] = "Greek",
+    ["tr tur"] = "Turkish",
+    ["uk ukr"] = "Ukrainian",
+    ["ru rus"] = "Russian",
+    ["sv swe"] = "Swedish",
+    ["no nor nb nob nn nno"] = "Norwegian",
+    ["da dan"] = "Danish",
+    ["fi fin"] = "Finnish",
+    ["is isl ice"] = "Icelandic",
+    ["et est"] = "Estonian",
+    ["lv lav"] = "Latvian",
+    ["lt lit"] = "Lithuanian",
+    ["he heb"] = "Hebrew",
+    ["ar ara"] = "Arabic",
+    ["fa fas per"] = "Persian",
+    ["hi hin"] = "Hindi",
+    ["ta tam"] = "Tamil",
+    ["te tel"] = "Telugu",
+    ["th tha"] = "Thai",
+    ["vi vie"] = "Vietnamese",
+    ["id ind"] = "Indonesian",
+    ["ms msa may"] = "Malay",
+    ["zh zho chi"] = "Chinese",
+    ["ja jpn"] = "Japanese",
+    ["ko kor"] = "Korean",
+    ["ca cat"] = "Catalan",
+    ["la lat"] = "Latin",
+}) do
+    for code in codes:gmatch("%a+") do LANGUAGES[code] = name end
+end
+
+-- The name of a track's language, "pt-BR" included. Nothing without one.
+local function language(code)
+    if not code or code == "" or code == "und" then return nil end
+    return LANGUAGES[code:lower():match("^%a+")] or code
 end
 
 -- The button for the speed, and what its menu offers. The button says when it

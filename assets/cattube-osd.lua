@@ -514,7 +514,7 @@ render = function()
         a:new_event()
         a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b%d\\1c&H%s&\\1a&H00&}%s",
             math.floor(x + widths[i] / 2), math.floor(by + bh / 2), size, focused and 1 or 0,
-            focused and "101018" or "FFFFFF", b.label))
+            "FFFFFF", b.label))
     end
     if menu then render_menu(a) end
     set_osd(a.text)
@@ -522,22 +522,10 @@ end
 
 -- ---------------------------------------------------------------- menus
 
-local LANGS = {
-    eng = "English", en = "English", deu = "German", ger = "German", de = "German",
-    fra = "French", fre = "French", fr = "French", spa = "Spanish", es = "Spanish",
-    ita = "Italian", it = "Italian", por = "Portuguese", pt = "Portuguese",
-    rus = "Russian", ru = "Russian", jpn = "Japanese", ja = "Japanese",
-    kor = "Korean", ko = "Korean", zho = "Chinese", chi = "Chinese", zh = "Chinese",
-    hin = "Hindi", hi = "Hindi", ara = "Arabic", ar = "Arabic", nld = "Dutch",
-    dut = "Dutch", nl = "Dutch", pol = "Polish", pl = "Polish", tur = "Turkish",
-    tr = "Turkish", ukr = "Ukrainian", uk = "Ukrainian", ind = "Indonesian",
-    id = "Indonesian", vie = "Vietnamese", vi = "Vietnamese",
-}
-
 local function track_label(t)
     local label = t.title
     if not label or label == "" then
-        label = t.lang and t.lang ~= "" and (LANGS[t.lang:lower()] or t.lang) or ("Track " .. tostring(t.id))
+        label = language(t.lang) or ("Track " .. tostring(t.id))
     end
     if t.forced then label = label .. " · forced" end
     return label
@@ -880,7 +868,7 @@ render_menu = function(a)
         end
         if it.selected then
             a:new_event()
-            a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H" .. (focused and "101018" or "FFFFFF") .. "&\\1a&H00&}")
+            a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H" .. "FFFFFF" .. "&\\1a&H00&}")
             a:draw_start()
             a:round_rect_cw(px + 38, y + (rh - 8) / 2 - 7, px + 52, y + (rh - 8) / 2 + 7, 7)
             a:draw_stop()
@@ -889,7 +877,7 @@ render_menu = function(a)
         a:new_event()
         a:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs28\\b%d\\1c&H%s&\\1a&H00&}%s",
             px + 70, math.floor(y + (rh - 8) / 2), focused and 1 or 0,
-            focused and "101018" or "FFFFFF", label))
+            "FFFFFF", label))
     end
     if n > visible then
         a:new_event()
