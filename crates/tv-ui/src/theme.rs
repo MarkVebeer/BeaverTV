@@ -67,28 +67,7 @@ pub fn scrim() -> Color32 {
 
 // -------------------------------------------------------------- accent
 
-/// Accent colours, by the name used in settings.conf.
-pub const ACCENTS: &[(&str, Rgb)] = &[
-    ("violet", (139, 124, 255)),
-    ("periwinkle", (139, 164, 254)),
-    ("blue", (77, 142, 255)),
-    ("teal", (45, 212, 191)),
-    ("green", (74, 222, 128)),
-    ("amber", (251, 191, 36)),
-    ("rose", (251, 113, 133)),
-    ("red", (248, 102, 102)),
-    ("silver", (214, 220, 232)),
-];
-
 static ACCENT: AtomicU32 = AtomicU32::new(0x8B7CFF);
-
-pub fn accent_rgb_of(name: &str) -> Rgb {
-    ACCENTS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, c)| *c)
-        .unwrap_or(ACCENTS[0].1)
-}
 
 /// Switch the interface accent (takes effect on the next frame).
 pub fn set_accent((r, g, b): Rgb) {

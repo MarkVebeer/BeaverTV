@@ -7,5 +7,5 @@ publish = false
 
 [dependencies]
 tv-input = { path = "../tv-input" }
-egui = "=0.36.2"
+egui = { version = "=0.36.2", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
