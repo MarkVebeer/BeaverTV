@@ -497,7 +497,7 @@ fn details_actions() {
     let labels =
         |i: &Item| -> Vec<&str> { detail_actions(i).into_iter().map(|a| a.label(i)).collect() };
     let mut m = item("m", "Movie");
-    assert_eq!(labels(&m), ["Play", "Mark as watched", "Favorite"]);
+    assert_eq!(labels(&m), ["Play", "Mark as watched", "Add to favorites"]);
     m.position = 600.0;
     m.played = true;
     m.favorite = true;
@@ -514,11 +514,16 @@ fn details_actions() {
     e.series_id = "s".into();
     assert_eq!(
         labels(&e),
-        ["Play", "Mark as watched", "Favorite", "Go to series"]
+        [
+            "Play",
+            "Mark as watched",
+            "Add to favorites",
+            "Go to series"
+        ]
     );
     assert_eq!(
         labels(&item("s", "Series")),
-        ["Episodes", "Mark as watched", "Favorite"]
+        ["Episodes", "Mark as watched", "Add to favorites"]
     );
 }
 
@@ -1193,4 +1198,49 @@ fn new_results_start_at_the_first_one() {
     type_text(&mut f, &a, "d");
     f.on_search("abcd", Err("No connection".into()));
     assert!(matches!(f.search.results, Scan::Failed(_)));
+}
+
+#[test]
+fn signing_out_asks_first() {
+    let a = signed_in();
+    let (mut f, _) = Fin::open(&a);
+    f.on_home(Result::Ok(HomeData::default()));
+    press(&mut f, &a, &[Right, Right, Ok, Ok, Down, Down]);
+    let asks = |f: &Fin| matches!(f.screen(), Some(Screen::Settings { asks: true, .. }));
+    assert_eq!(f.handle(Ok, &a), vec![]);
+    assert!(asks(&f));
+    // Back keeps the account and the menu.
+    assert_eq!(f.handle(Back, &a), vec![]);
+    assert!(!asks(&f));
+    assert!(matches!(
+        f.screen(),
+        Some(Screen::Settings {
+            menu: Some((0, 2)),
+            ..
+        })
+    ));
+    f.handle(Ok, &a);
+    assert_eq!(
+        f.handle(Ok, &a),
+        vec![FinEffect::SignOut(0), FinEffect::Discover]
+    );
+}
+
+#[test]
+fn servers_can_be_searched_again() {
+    let none = Accounts::default();
+    let (mut f, _) = Fin::open(&none);
+    // Not while the search still runs.
+    f.handle(Down, &none);
+    assert!(matches!(f.screen(), Some(Screen::Connect { index: 0, .. })));
+    f.on_discovered(vec![]);
+    f.handle(Down, &none);
+    assert_eq!(f.handle(Ok, &none), vec![FinEffect::Discover]);
+    assert!(matches!(
+        f.screen(),
+        Some(Screen::Connect {
+            servers: Scan::Busy,
+            index: 0
+        })
+    ));
 }

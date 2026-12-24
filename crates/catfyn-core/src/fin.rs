@@ -160,6 +160,8 @@ pub enum Screen {
         index: usize,
         /// Options of account `i` open: (i, focused option).
         menu: Option<(usize, usize)>,
+        /// The menu asks whether to sign out.
+        asks: bool,
     },
 }
 
@@ -224,7 +226,7 @@ fn concerns(item: &Item, id: &str, flag: Flag) -> bool {
     item.id == id || (flag == Flag::Watched && item.series_id == id)
 }
 
-pub const QUICK_NEW: &str = "New code";
+pub const QUICK_NEW: &str = "Try again";
 pub const QUICK_PASSWORD: &str = "Use a password";
 
 /// Buttons under the Quick Connect code.
@@ -233,6 +235,13 @@ pub fn quick_actions(code: &Scan<String>) -> &'static [&'static str] {
         Scan::Failed(_) => &[QUICK_NEW, QUICK_PASSWORD],
         _ => &[QUICK_PASSWORD],
     }
+}
+
+/// Rows under "Add a server": the servers, "Enter address", and "Search again"
+/// once the search is over.
+pub fn connect_rows(servers: &Scan<Server>) -> usize {
+    let over = !matches!(servers, Scan::Busy);
+    servers.items().len() + 1 + usize::from(over)
 }
 
 pub const ACCOUNT_OPTIONS: [&str; 3] = ["Use this account", "Incognito", "Sign out"];
@@ -519,7 +528,12 @@ impl Fin {
 
     /// The card with focus on Home.
     pub fn focused_item(&self) -> Option<Item> {
-        if self.header || self.tab != Tab::Home {
+        self.home_item().filter(|_| !self.header)
+    }
+
+    /// The card that Home shows, also while the bar at the top has focus.
+    pub fn home_item(&self) -> Option<Item> {
+        if self.tab != Tab::Home {
             return None;
         }
         let rows = self.rows();
@@ -596,18 +610,24 @@ impl Fin {
             Screen::Connect { servers, index } => {
                 match action {
                     Action::Up => *index = index.saturating_sub(1),
-                    Action::Down => *index = (*index + 1).min(servers.items().len()),
+                    Action::Down => *index = (*index + 1).min(connect_rows(servers) - 1),
                     Action::Ok | Action::OkLong => {
                         if let Some(s) = servers.items().get(*index).cloned() {
                             self.error = None;
                             self.stack.push(quick_connect(&s));
                             return vec![FinEffect::QuickConnect(s)];
                         }
+                        if *index > servers.items().len() {
+                            *index = 0;
+                            *servers = Scan::Busy;
+                            return vec![FinEffect::Discover];
+                        }
                         self.stack.push(Screen::Address {
                             osk: Box::new(Osk::new(false, "Next")),
                         });
                     }
                     Action::Options => {
+                        *index = 0;
                         *servers = Scan::Busy;
                         return vec![FinEffect::Discover];
                     }
@@ -860,14 +880,17 @@ impl Fin {
                 }
                 vec![]
             }
-            Screen::Settings { index, menu } => {
+            Screen::Settings { index, menu, asks } => {
                 let accs = accounts.list.len();
                 let n = accs + SETTINGS_EXTRA;
                 if let Some((i, opt)) = menu {
+                    let sure = std::mem::take(asks);
                     match action {
+                        Action::Back if sure => {}
                         Action::Back => *menu = None,
                         Action::Up => *opt = opt.saturating_sub(1),
                         Action::Down => *opt = (*opt + 1).min(ACCOUNT_OPTIONS.len() - 1),
+                        Action::Ok | Action::OkLong if *opt == 2 && !sure => *asks = true,
                         Action::Ok | Action::OkLong => {
                             let (i, opt) = (*i, *opt);
                             *menu = None;
@@ -1007,6 +1030,7 @@ impl Fin {
                 Tab::Account => self.stack.push(Screen::Settings {
                     index: accounts.active,
                     menu: None,
+                    asks: false,
                 }),
                 tab => return self.open_tab(tab.clone()),
             },

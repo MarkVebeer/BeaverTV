@@ -32,6 +32,9 @@ pub(super) fn draw_connect(c: &C, f: &Fin, servers: &Scan<jf::Server>, index: us
         .map(|s| (s.name.as_str(), s.address.as_str(), "tv"))
         .collect();
     rows.push(("Enter address", "", "plus"));
+    if fin::connect_rows(servers) > rows.len() {
+        rows.push(("Search again", "", "refresh"));
+    }
     let mut y = 236.0;
     if matches!(servers, Scan::Busy) {
         widgets::busy_line(c, 340.0, y + 6.0, "Looking for servers…", true, now);

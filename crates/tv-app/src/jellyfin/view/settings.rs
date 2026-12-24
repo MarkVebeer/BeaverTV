@@ -17,6 +17,7 @@ pub(super) fn draw_settings(
     settings: &Settings,
     index: usize,
     menu: Option<(usize, usize)>,
+    asks: bool,
 ) {
     let k = 1.0 - (1.0 - c.appear("fin-settings-in", 0.35)).powi(3);
     brand(c, k);
@@ -156,8 +157,12 @@ pub(super) fn draw_settings(
                 c,
                 rect,
                 &ListRow {
-                    title: label,
-                    subtitle: "",
+                    title: if k == 2 && asks { "Sign out?" } else { label },
+                    subtitle: match k {
+                        1 => "The server is not told what you watch",
+                        2 if asks => "OK signs out, Back keeps the account",
+                        _ => "",
+                    },
                     value: "",
                     kind: Some(if k == 1 {
                         RowKind::Toggle(Some(incognito))

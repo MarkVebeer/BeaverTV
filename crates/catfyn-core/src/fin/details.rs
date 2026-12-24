@@ -106,7 +106,7 @@ impl DetailAction {
             Self::Watched if item.played => "Mark as unwatched",
             Self::Watched => "Mark as watched",
             Self::Favorite if item.favorite => "Remove from favorites",
-            Self::Favorite => "Favorite",
+            Self::Favorite => "Add to favorites",
             Self::Series => "Go to series",
             Self::Episodes => "Episodes",
             Self::Retry => "Try again",

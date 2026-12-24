@@ -467,8 +467,8 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             now,
         ),
         Some(Screen::Details(page)) => details::draw_details(c, pics, server, page, now),
-        Some(Screen::Settings { index, menu }) => {
-            settings::draw_settings(c, accounts, settings, *index, *menu)
+        Some(Screen::Settings { index, menu, asks }) => {
+            settings::draw_settings(c, accounts, settings, *index, *menu, *asks)
         }
     }
 }
@@ -507,8 +507,8 @@ fn failed(c: &C, e: &str, ok: bool) {
 
 fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str, now: f64) {
     let rows = f.rows();
-    let focused = f.focused_item();
-    backdrop(c, pics, server, focused.as_ref());
+    let shown = f.home_item();
+    backdrop(c, pics, server, shown.as_ref());
     header(c, f, accounts);
     match &f.home {
         Scan::Busy | Scan::Idle => {
@@ -533,7 +533,7 @@ fn draw_browse(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
         );
         return;
     }
-    if let Some(it) = &focused {
+    if let Some(it) = &shown {
         let k = 1.0 - (1.0 - c.appear(("fin-hero", &it.id), 0.3)).powi(3);
         hero_text(c, it, 64.0, 104.0, 640.0, k);
     }
@@ -829,7 +829,7 @@ fn draw_library(
         }
         _ => {}
     }
-    let (w, h, gx, gy) = (150.0, 225.0, 42.0, 60.0);
+    let (w, h, gx, gy) = (150.0, 225.0, 50.4, 60.0);
     let cols = fin::GRID_COLS;
     let row = index / cols;
     let scroll = c.anim(("fin-lib-scroll", &f.tab), row as f32 * (h + gy));
