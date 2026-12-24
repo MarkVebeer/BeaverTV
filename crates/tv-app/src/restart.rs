@@ -24,6 +24,7 @@ const OLD_ENDS: Duration = Duration::from_secs(10);
 const SOON: Duration = Duration::from_secs(60);
 
 static LOST: AtomicBool = AtomicBool::new(false);
+static CLOSING: AtomicBool = AtomicBool::new(false);
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// Wait for the process that this one replaces, if there is one, and start
@@ -38,10 +39,16 @@ pub fn prepare() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         usual(panic);
-        if std::thread::current().id() == own {
+        if std::thread::current().id() == own && !CLOSING.load(Ordering::Relaxed) {
             now();
         }
     }));
+}
+
+/// The user closes the app. A graphics driver that fails while the window goes
+/// away must not bring it back, also because an installer may wait for it.
+pub fn closing() {
+    CLOSING.store(true, Ordering::Relaxed);
 }
 
 fn replaced() -> Option<u32> {

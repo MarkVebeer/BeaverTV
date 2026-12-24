@@ -216,6 +216,10 @@ impl eframe::App for Window {
         ctx.set_cursor_icon(egui::CursorIcon::None);
         self.draw(ui, now);
     }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        restart::closing();
+    }
 }
 
 fn main() -> eframe::Result {
