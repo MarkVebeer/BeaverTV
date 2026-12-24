@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
@@ -12,3 +13,8 @@ repository = "https://github.com/MarkVebeer/beavertv"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# wgpu-hal 30.0.2 with a few lines marked `BeaverTV`: an error of the picture
+# after the screen changed its rate must not cost the whole graphics device.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }

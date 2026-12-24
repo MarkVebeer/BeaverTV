@@ -226,9 +226,29 @@ impl eframe::App for Window {
     }
 }
 
+/// Puts Vulkan's errors into the log. wgpu itself only says "unexpected".
+struct GraphicsErrors;
+
+impl log::Log for GraphicsErrors {
+    fn enabled(&self, about: &log::Metadata<'_>) -> bool {
+        about.level() == log::Level::Error && about.target().starts_with("wgpu_hal::vulkan")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            tv_platform::log!("{}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() -> eframe::Result {
     tv_platform::dirs::adopt_old();
     tv_platform::log::start();
+    if log::set_logger(&GraphicsErrors).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
     // mpv asks this program for a video's streams (`youtube::links`).
     if let Some(code) = youtube::links::answer() {
         std::process::exit(code);

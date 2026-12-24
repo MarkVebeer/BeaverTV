@@ -2,8 +2,9 @@
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::any::Any;
+use core::sync::atomic::{AtomicU32, Ordering};
 
-use ash::{khr, vk};
+use ash::{ext, khr, vk};
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::vulkan::{
@@ -233,6 +234,18 @@ impl Surface for NativeSurface {
             info = info.push_next(&mut format_list_info);
         }
 
+        // BeaverTV: AMD's driver takes exclusive full screen by itself unless
+        // it is told not to.
+        let mut no_exclusive = vk::SurfaceFullScreenExclusiveInfoEXT::default()
+            .full_screen_exclusive(vk::FullScreenExclusiveEXT::DISALLOWED);
+        if device
+            .shared
+            .enabled_extensions
+            .contains(&ext::full_screen_exclusive::NAME)
+        {
+            info = info.push_next(&mut no_exclusive);
+        }
+
         let result = {
             profiling::scope!("vkCreateSwapchainKHR");
             unsafe { functor.create_swapchain(&info, None) }
@@ -309,6 +322,24 @@ impl Surface for NativeSurface {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// Errors since the last picture that was shown.
+static ERRORS: AtomicU32 = AtomicU32::new(0);
+
+/// BeaverTV: an error of the swapchain that is not about memory or the device
+/// only costs the swapchain, which is then made again. Without this, wgpu
+/// gives up the whole device. It still does when no picture gets through any
+/// more.
+fn surface_error(call: &str, error: vk::Result) -> crate::SurfaceError {
+    log::error!("{call}: {error:?}");
+    match error {
+        vk::Result::ERROR_DEVICE_LOST
+        | vk::Result::ERROR_OUT_OF_HOST_MEMORY
+        | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => map_host_device_oom_and_lost_err(error).into(),
+        _ if ERRORS.fetch_add(1, Ordering::Relaxed) < 20 => crate::SurfaceError::Outdated,
+        _ => map_host_device_oom_and_lost_err(error).into(),
     }
 }
 
@@ -491,9 +522,7 @@ impl Swapchain for NativeSwapchain {
                         Err(crate::SurfaceError::Outdated)
                     }
                     vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
-                    // We don't use VK_EXT_full_screen_exclusive
-                    // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    other => Err(map_host_device_oom_and_lost_err(other).into()),
+                    other => Err(surface_error("vkAcquireNextImageKHR", other)),
                 };
             }
         };
@@ -616,12 +645,11 @@ impl Swapchain for NativeSwapchain {
                 match error {
                     vk::Result::ERROR_OUT_OF_DATE_KHR => crate::SurfaceError::Outdated,
                     vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
-                    // We don't use VK_EXT_full_screen_exclusive
-                    // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    _ => map_host_device_oom_and_lost_err(error).into(),
+                    _ => surface_error("vkQueuePresentKHR", error),
                 }
             })?
         };
+        ERRORS.store(0, Ordering::Relaxed);
         if suboptimal {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
             // On Android 10+, libvulkan's `vkQueuePresentKHR` implementation returns `VK_SUBOPTIMAL_KHR` if not doing pre-rotation

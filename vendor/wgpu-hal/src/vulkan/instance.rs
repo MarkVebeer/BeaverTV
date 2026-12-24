@@ -237,6 +237,11 @@ impl super::Instance {
         // VK_KHR_surface
         extensions.push(khr::surface::NAME);
 
+        // BeaverTV: `VK_EXT_full_screen_exclusive` needs it, see `create_swapchain`.
+        if cfg!(windows) {
+            extensions.push(khr::get_surface_capabilities2::NAME);
+        }
+
         // Platform-specific WSI extensions
         if cfg!(all(
             unix,

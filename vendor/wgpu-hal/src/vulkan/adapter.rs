@@ -1224,6 +1224,11 @@ impl PhysicalDeviceProperties {
         // Require `VK_KHR_swapchain`
         extensions.push(khr::swapchain::NAME);
 
+        // BeaverTV: see `create_swapchain`.
+        if cfg!(windows) && self.supports_extension(ext::full_screen_exclusive::NAME) {
+            extensions.push(ext::full_screen_exclusive::NAME);
+        }
+
         if self.device_api_version < vk::API_VERSION_1_1 {
             // Require `VK_KHR_maintenance1`
             extensions.push(khr::maintenance1::NAME);
