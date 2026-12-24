@@ -13,9 +13,13 @@ This version has no new functions. It makes the app hold up when something goes 
 - Messages say what is wrong and what to do: whether a server is off, slow, has moved, or is not a Jellyfin server, and why a game in Moonlight did not start.
 - Jellyfin: the player shows the series above the name of the episode.
 - Jellyfin: the buttons stop at the ends of the control bar and its menus, as in YouTube.
-- **YouTube asks before it signs an account out.** Holding OK on it did that at once.
+- **YouTube and Jellyfin ask before they sign an account out.** Before, one press was enough.
 - A sign-in code that nobody entered in time is replaced by a new one by itself.
 - Jellyfin: your name is filled in when you have to sign in again.
+- Jellyfin: *Search again* looks for servers once more, and Home keeps its picture while you are in the bar at the top.
+- The players show the names of languages, not their codes.
+- Moonlight: the list of PCs scrolls only when it does not fit.
+- Holding OK on a channel or playlist in YouTube opens it, since it has no menu of its own.
 - Uninstalling also removes the downloaded pictures and tools. Sign-ins and settings stay.
 
 ### Fixed
@@ -27,6 +31,16 @@ This version has no new functions. It makes the app hold up when something goes 
 - **Back and Home always get you out of a video**, also when the player hangs or still starts.
 - Accounts are not lost when another program, such as a virus scanner, has their file open while the app starts.
 - Jellyfin: places and watched marks from while the server was away are sent later, also after the app was closed. What you watched on another device since then counts more.
+- **Jellyfin: subtitles in a file beside the video show up again**, also when the video plays in its original quality.
+- **Jellyfin: large libraries are shown in full.** They ended after 600 titles.
+- Jellyfin: one slow row no longer keeps the whole Home away. Missing episodes and photos no longer show up as something to play.
+- Jellyfin: the countdown to the next episode waits while the video is paused.
+- **YouTube: the menu of a video does what it says**, also when the video was started on another device.
+- YouTube: Back from a video leads to the same row, not to the first one with that video.
+- YouTube: the selection stays in sight in the suggestions of the search, and results also arrive while a menu is open.
+- YouTube: a live stream goes on after a short network problem. It counted as over.
+- Subtitles move out of the way of the bar, also after a jump.
+- Controllers keep the screen from going dark, and work again after a problem with reading them.
 - Jellyfin: the server's list of devices shows the version of BeaverTV.
 - Jellyfin: many libraries, seasons or accounts no longer run off the screen.
 - YouTube: two accounts with the same name and picture can be used side by side.

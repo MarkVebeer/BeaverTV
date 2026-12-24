@@ -130,7 +130,7 @@ To sign out, go to **Settings › Accounts** and hold OK on your account. The ap
 <details>
 <summary><b>Jellyfin</b></summary>
 
-1. Open the Jellyfin tile. The app looks for servers on your network. If yours is missing, enter its address, for example `192.168.1.10:8096`.
+1. Open the Jellyfin tile. The app looks for servers on your network. If yours is missing, choose **Search again** or enter its address, for example `192.168.1.10:8096`. The server needs Jellyfin 10.9 or newer.
 2. The app shows a six-digit code. In Jellyfin on your phone or computer, where you are already signed in, go to **Settings › Quick Connect** and enter it.
 3. To sign in with your password instead, choose **Use a password**. The app asks for it right away if Quick Connect is turned off on the server.
 
