@@ -13,8 +13,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_BROWSER_HOME;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_UP, MSG, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_QUIT,
+    CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_UP, MSG, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WM_QUIT,
 };
 
 struct Watch {
@@ -46,6 +47,10 @@ impl HomeHook {
             // lives as long as the program. This thread reads messages until
             // it removes the hook.
             unsafe {
+                let mut message = MSG::default();
+                // This makes the thread's queue, so that the message that ends
+                // it cannot come too early and get lost.
+                PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
                 let hook =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(key), GetModuleHandleW(null()), 0);
                 if hook.is_null() {
@@ -53,7 +58,6 @@ impl HomeHook {
                     return;
                 }
                 let _ = send.send(Ok(GetCurrentThreadId()));
-                let mut message = MSG::default();
                 while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {}
                 UnhookWindowsHookEx(hook);
             }
