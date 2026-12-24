@@ -8,12 +8,12 @@
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
 use super::relay::Relay;
-use super::reports::{Reporter, Unsent};
+use super::reports::{self, Reporter, Unsent};
 use super::server::{self, Stream, Wish};
 use super::settings::{Settings, Subtitles, language, quality_words};
 use super::stall::{self, Stall};
 use crate::passthrough;
-use crate::playback::{Exit, wait_for};
+use crate::playback::{Exit, mpv_is_gone, wait_for};
 use crate::skip::{Part, Skipper, Step};
 use catfyn_core::jellyfin::{self as jf, Account, Item, Kind, Report};
 use catfyn_core::quality::{Quality, Source, same_language};
@@ -48,6 +48,8 @@ pub struct Watch {
     pub from_start: bool,
     /// Where to go on, when it is not the server's position.
     pub place: Option<f64>,
+    /// Since when the server should have known that place (Unix seconds).
+    pub kept_at: Option<i64>,
     /// How often mpv has gone away by itself in this visit.
     pub crashes: u32,
     /// Kept from episode to episode, and through a crash. Every visit starts
@@ -188,13 +190,18 @@ impl Watch {
         // the server may still convert it.
         let before = std::mem::take(&mut self.converting.session);
         if self.place.is_none() && !from_start {
-            self.place = self.unsent.place(&self.account, &item.id);
+            let kept = self.unsent.place(&self.account, &item.id);
+            (self.place, self.kept_at) = kept.unzip();
         }
         let back = self.wait_for_server(player);
         let opened = back.and_then(|()| self.open(player, prefs, item, from_start));
         reports.converted(&before);
         let stream = match opened {
             Ok(stream) => stream,
+            Err(Exit::Again) => {
+                let start = if from_start { 0.0 } else { item.position };
+                return After::Crashed(self.place.unwrap_or(start));
+            }
             Err(exit) => return After::Leave(exit),
         };
         let session = self.converting.session.clone();
@@ -587,6 +594,12 @@ impl Watch {
             let mut stream = wait_for(player, move || {
                 server::stream(&device, &account, &wanted, &how)
             })?;
+            if let Some(at) = self.kept_at.take()
+                && reports::is_newer(stream.item.last_played, at)
+            {
+                // Another device went on with it since.
+                self.place = None;
+            }
             stream.refused |= wish.quality != self.settings.quality;
             let session = stream.conversion.as_ref().map(|c| c.session.clone());
             self.converting.session = session.unwrap_or_default();
@@ -671,10 +684,15 @@ impl Watch {
             options: mpv_options,
             subtitles: subs,
         };
-        let failed = |_| Exit::Failed("The player could not open this".into());
         let id = player
             .play(Media::Url(&stream.url), &options)
-            .map_err(failed)?;
+            .map_err(|e| {
+                if mpv_is_gone(&e) {
+                    Exit::Again
+                } else {
+                    Exit::Failed("The player could not open this".into())
+                }
+            })?;
         loop {
             match player.wait_event(Duration::from_secs(1)) {
                 Some(Event::Loaded { id: loaded }) if loaded == id => {
@@ -687,10 +705,9 @@ impl Watch {
                         why.unwrap_or_else(|| "The server could not play this".into()),
                     ));
                 }
-                Some(Event::Exited) => return Err(Exit::Failed("The player stopped".into())),
+                Some(Event::Exited) => return Err(Exit::Again),
                 Some(Event::Back) => return Err(Exit::Back),
                 Some(Event::Home) => return Err(Exit::Home),
-
                 _ => {}
             }
         }

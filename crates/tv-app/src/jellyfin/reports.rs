@@ -118,10 +118,10 @@ impl Unsent {
         }
     }
 
-    /// Where the user stopped, if the server does not know.
-    pub fn place(&self, a: &Account, item: &str) -> Option<f64> {
+    /// Where the user stopped and when, if the server does not know.
+    pub fn place(&self, a: &Account, item: &str) -> Option<(f64, i64)> {
         match self.facts().known.get(&Self::key(a, item)) {
-            Some((Fact::Place(place), _)) => Some(*place),
+            Some((Fact::Place(place), at)) => Some((*place, *at)),
             _ => None,
         }
     }
@@ -146,8 +146,8 @@ impl Unsent {
         for (item, known) in self.of(a) {
             let (fact, at) = known;
             // Another device may have gone on with it since.
-            let newer = match server::last_played(device, a, &item) {
-                Ok(last) => last.is_some_and(|last| last > at + CLOCKS),
+            let newer = match server::item(device, a, &item) {
+                Ok((item, _)) => is_newer(item.last_played, at),
                 Err(e) if e.status.is_none() => break,
                 Err(_) => false,
             };
@@ -175,6 +175,11 @@ impl Unsent {
         }
         some
     }
+}
+
+/// The server heard about the item after `at`, from another device.
+pub fn is_newer(last_played: Option<i64>, at: i64) -> bool {
+    last_played.is_some_and(|last| last > at + CLOCKS)
 }
 
 fn now() -> i64 {
@@ -311,7 +316,8 @@ mod tests {
             text: String::new(),
         });
         unsent.note(&a, "m1", Fact::Place(70.0), &lost);
-        assert_eq!(unsent.place(&a, "m1"), Some(70.0));
+        let place = |unsent: &Unsent| unsent.place(&a, "m1").map(|(place, _)| place);
+        assert_eq!(place(&unsent), Some(70.0));
         let other = Account {
             user_id: "u2".into(),
             ..a.clone()
@@ -339,8 +345,10 @@ mod tests {
         first.note(&a, "m1", Fact::Place(70.0), &lost);
         first.note(&a, "m2", Fact::Watched, &lost);
         let second = Unsent::load(&dir);
-        assert_eq!(second.place(&a, "m1"), Some(70.0));
+        assert_eq!(second.place(&a, "m1").map(|(place, _)| place), Some(70.0));
         assert_eq!(second.facts().known, first.facts().known);
+        assert!(!is_newer(None, 1000) && !is_newer(Some(1010), 1000));
+        assert!(is_newer(Some(5000), 1000));
         second.forget_all(&a);
         assert!(!Unsent::load(&dir).any(&a));
         std::fs::remove_dir_all(dir).unwrap();

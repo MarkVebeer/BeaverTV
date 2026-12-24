@@ -103,11 +103,6 @@ pub fn sign_out(device: &str, a: &Account) -> Reply<()> {
     call(device, a, &jf::logout_url(a), Ask::Post("")).map(|_| ())
 }
 
-/// When the user last watched the item, if ever (Unix seconds).
-pub fn last_played(device: &str, a: &Account, item: &str) -> Reply<Option<i64>> {
-    call(device, a, &jf::item_url(a, item), Ask::Get).map(|body| jf::parse_last_played(&body))
-}
-
 /// Get a Quick Connect code. `None`: this server has it turned off.
 pub fn quick_start(device: &str, server: &Server) -> Reply<Option<Quick>> {
     let enabled = jf::quick_enabled_url(&server.address);

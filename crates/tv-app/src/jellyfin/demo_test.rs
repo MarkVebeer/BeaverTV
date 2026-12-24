@@ -94,6 +94,7 @@ fn jellyfin_demo_changes_the_quality() {
         item,
         from_start: true,
         place: None,
+        kept_at: None,
         crashes: 0,
         speed: 1.0,
         settings: Settings::default(),

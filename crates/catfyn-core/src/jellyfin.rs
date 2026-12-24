@@ -807,14 +807,6 @@ pub fn logout_url(a: &Account) -> String {
     format!("{}/Sessions/Logout", a.server)
 }
 
-/// When the user last watched the item, in Unix seconds, from
-/// [`item_url`]'s answer.
-pub fn parse_last_played(body: &str) -> Option<i64> {
-    let item = crate::mpv::parse_json(body.trim())?;
-    let date = item.get("UserData")?.get("LastPlayedDate")?;
-    crate::util::parse_time(date.as_str()?)
-}
-
 /// Titles like this one. An episode has none, its series does.
 pub fn similar_url(a: &Account, item_id: &str, limit: usize) -> String {
     format!(
@@ -970,6 +962,8 @@ pub struct Item {
     /// The server's own 0–100 figure (set when the runtime is unknown too).
     pub played_pct: Option<f32>,
     pub played: bool,
+    /// Unix seconds, if ever.
+    pub last_played: Option<i64>,
     pub favorite: bool,
     pub has_primary: bool,
     /// Item that holds the backdrop (the series for an episode).
@@ -1151,6 +1145,9 @@ pub fn parse_item(v: &Json) -> Option<Item> {
         played_pct: user
             .and_then(|u| num(u, "PlayedPercentage"))
             .map(|p| p as f32),
+        last_played: user
+            .and_then(|u| u.get("LastPlayedDate"))
+            .and_then(|d| crate::util::parse_time(d.as_str()?)),
         played: user
             .and_then(|u| u.get("Played"))
             .and_then(Json::as_bool)

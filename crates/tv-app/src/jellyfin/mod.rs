@@ -169,10 +169,12 @@ impl Jellyfin {
     /// Another program had the file with the accounts open when the app
     /// started.
     fn read_accounts(&mut self) {
-        if !self.accounts.unread
-            || jf::save_accounts(&self.config, &mut self.accounts).is_err()
-            || self.accounts.active().is_none()
-        {
+        if !self.accounts.unread {
+            return;
+        }
+        // They are here even when the file cannot be written yet.
+        let _ = jf::save_accounts(&self.config, &mut self.accounts);
+        if self.accounts.unread || self.accounts.active().is_none() {
             return;
         }
         self.stop_quick_connect();
@@ -399,6 +401,7 @@ impl Jellyfin {
             item,
             from_start,
             place: None,
+            kept_at: None,
             crashes: 0,
             speed: 1.0,
             settings: self.settings.clone(),

@@ -120,9 +120,13 @@ fn accounts_round_trip() {
 
 #[test]
 fn the_last_time_an_item_was_watched() {
-    let body = r#"{"Id":"m1","UserData":{"LastPlayedDate":"1970-01-02T00:00:01.1234567Z"}}"#;
-    assert_eq!(parse_last_played(body), Some(86_401));
-    assert_eq!(parse_last_played(r#"{"Id":"m1","UserData":{}}"#), None);
+    let last = |body| parse_single_item(body).unwrap().last_played;
+    let body = r#"{"Id":"m1","Name":"Film","Type":"Movie","UserData":{"LastPlayedDate":"1970-01-02T00:00:01.1234567Z"}}"#;
+    assert_eq!(last(body), Some(86_401));
+    assert_eq!(
+        last(r#"{"Id":"m1","Name":"Film","Type":"Movie","UserData":{}}"#),
+        None
+    );
 }
 
 #[test]
