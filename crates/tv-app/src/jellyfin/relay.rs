@@ -5,12 +5,15 @@
 //! other place that is asked for. mpv always asks for the first two pieces of a
 //! list before it goes to its place. So the app asks for the right piece
 //! itself, and mpv gets its list from here: a small web server that only this
-//! computer reaches. In place of the first two pieces it gives out the right
+//! computer reaches, under a name that only mpv knows, since the list holds the
+//! sign-in. In place of the first two pieces it gives out the right
 //! one with its clock turned back, because mpv only looks at what kind of video
 //! that is. Everything else mpv gets from the Jellyfin server.
 
 use super::http::{self, Headers};
-use std::io::{BufRead, BufReader, Write};
+use catfyn_core::jellyfin as jf;
+use catfyn_core::util::random_hex;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +23,8 @@ use std::time::{Duration, Instant};
 const PEEKED: usize = 2;
 /// A place this close behind the start of a piece also needs the one before.
 const EDGE: f64 = 0.5;
+/// No request of mpv has this many bytes.
+const LONGEST: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Piece {
@@ -33,6 +38,8 @@ struct Shared {
     /// The piece where the video goes on, and its number.
     place: usize,
     piece: Vec<u8>,
+    /// The folder of everything here. Nobody else on this computer knows it.
+    secret: String,
     /// mpv is there, so the first pieces are the real ones from now on.
     opened: AtomicBool,
     stop: AtomicBool,
@@ -45,13 +52,18 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Get the list behind `url` and the piece at `place`. Takes as long as the
+    /// Get the list behind `from` and the piece at `place`. Takes as long as the
     /// server needs. `None`: the place is at the start, and mpv does it right.
-    pub fn start(url: &str, headers: &Headers, place: f64) -> Result<Option<Self>, String> {
-        let text = |url: &str| {
-            http::patient(url, headers).map(|b| String::from_utf8_lossy(&b).into_owned())
+    pub fn start(from: &str, headers: &Headers, place: f64) -> Result<Option<Self>, String> {
+        let get = |url: &str| {
+            // The headers hold the sign-in.
+            if jf::origin(url) != jf::origin(from) {
+                return Err("a list that leads to another server".to_string());
+            }
+            http::patient(url, headers).map_err(|e| e.text)
         };
-        let mut address = url.to_string();
+        let text = |url: &str| get(url).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let mut address = from.to_string();
         let mut list = text(&address)?;
         if list.contains("#EXT-X-STREAM-INF") {
             let lines = list.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -60,13 +72,17 @@ impl Relay {
             list = text(&address)?;
         }
         let list = parse(&list, &address);
+        // mpv sends the sign-in to all of them.
+        if list.iter().any(|p| jf::origin(&p.url) != jf::origin(from)) {
+            return Err("a list that leads to another server".into());
+        }
         let after = list.partition_point(|p| p.start <= place - EDGE);
         let place = after.saturating_sub(1);
         if place < PEEKED {
             return Ok(None);
         }
         let began = Instant::now();
-        let piece = http::patient(&list[place].url, headers)?;
+        let piece = get(&list[place].url)?;
         let took = began.elapsed().as_secs_f64();
         tv_platform::log!("the server needed {took:.1} s to start converting");
         Self::serve(list, place, piece)
@@ -77,10 +93,13 @@ impl Relay {
     fn serve(list: Vec<Piece>, place: usize, piece: Vec<u8>) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let here = listener.local_addr()?;
+        let secret = random_hex(16)?;
+        let url = format!("http://{here}/{secret}/video.m3u8");
         let shared = Arc::new(Shared {
             list,
             place,
             piece,
+            secret,
             opened: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
@@ -96,11 +115,7 @@ impl Relay {
                 });
             }
         });
-        Ok(Self {
-            shared,
-            here,
-            url: format!("http://{here}/video.m3u8"),
-        })
+        Ok(Self { shared, here, url })
     }
 }
 
@@ -114,7 +129,8 @@ impl Drop for Relay {
 
 fn answer(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+    let mut reader = BufReader::new(stream.try_clone()?.take(LONGEST));
     let mut first = String::new();
     reader.read_line(&mut first)?;
     let mut line = String::new();
@@ -122,11 +138,15 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         line.clear();
     }
     let path = first.split(' ').nth(1).unwrap_or("");
-    let number = path.strip_prefix('/').and_then(|p| p.strip_suffix(".ts"));
-    let number = number.and_then(|n| n.parse::<usize>().ok());
+    let name = path
+        .strip_prefix('/')
+        .and_then(|p| p.strip_prefix(shared.secret.as_str()))
+        .and_then(|p| p.strip_prefix('/'))
+        .unwrap_or("");
+    let number = name.strip_suffix(".ts").and_then(|n| n.parse().ok());
     let mut status = "200 OK".to_string();
     let mut body = Vec::new();
-    match number.filter(|i| *i < shared.list.len()) {
+    match number.filter(|i: &usize| *i < shared.list.len()) {
         Some(i) if i == shared.place => {
             shared.opened.store(true, Ordering::SeqCst);
             body.clone_from(&shared.piece);
@@ -137,7 +157,7 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             turn_back(&mut body, (back * 90_000.0).round() as u64);
         }
         Some(i) => status = format!("302 Found\r\nLocation: {}", shared.list[i].url),
-        None if path == "/video.m3u8" => body = own_list(&shared.list, shared.place).into_bytes(),
+        None if name == "video.m3u8" => body = own_list(&shared.list, shared.place).into_bytes(),
         None => status = "404 Not Found".into(),
     }
     write!(
@@ -171,7 +191,11 @@ fn parse(text: &str, address: &str) -> Vec<Piece> {
     let (mut start, mut length) = (0.0, None);
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(info) = line.strip_prefix("#EXTINF:") {
-            length = info.split(',').next().and_then(|n| n.trim().parse().ok());
+            length = info
+                .split(',')
+                .next()
+                .and_then(|n| n.trim().parse().ok())
+                .filter(|n: &f64| n.is_finite() && *n >= 0.0);
         } else if !line.starts_with('#')
             && let Some(length) = length.take()
         {
@@ -300,6 +324,24 @@ mod tests {
     }
 
     #[test]
+    fn the_sign_in_stays_with_the_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let from = format!("http://{}/a.m3u8", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let list = "#EXTM3U\n#EXTINF:3,\nhttp://127.0.0.1:1/0.ts\n".repeat(9);
+                let length = list.len();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Length: {length}\r\n\r\n{list}"
+                );
+            }
+        });
+        assert!(Relay::start(&from, &[], 20.0).is_err());
+    }
+
+    #[test]
     fn mpv_gets_the_place_for_the_start() {
         let list: Vec<Piece> = (0..40)
             .map(|i| Piece {
@@ -309,11 +351,17 @@ mod tests {
             })
             .collect();
         let relay = Relay::serve(list, 20, b"twenty".to_vec()).unwrap();
-        let get = |name: &str| {
+        let ask = |folder: &str, name: &str| {
             let mut stream = TcpStream::connect(relay.here).unwrap();
-            write!(stream, "GET /{name} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let path = format!("{folder}/{name}");
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
             std::io::read_to_string(stream).unwrap()
         };
+        // Another program does not know the folder.
+        assert!(ask("", "video.m3u8").contains("404"));
+        assert!(ask("/0123", "20.ts").contains("404"));
+        let folder = format!("/{}", relay.shared.secret);
+        let get = |name: &str| ask(&folder, name);
         let own = get("video.m3u8");
         assert!(own.contains("\n1.ts\n") && own.contains("\n20.ts\n"));
         assert!(own.contains("\nhttp://server/2\n") && !own.contains("server/20\n"));
