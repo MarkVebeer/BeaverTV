@@ -472,8 +472,8 @@ render = function()
         a:append("{\\an3\\pos(1800,846)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
     end
     draw_timeline(a, pos, dur)
-    -- Buttons: episodes from the left edge, playback centred, tracks to
-    -- the right edge.
+    -- Buttons: the previous / next ones and playback from the left edge,
+    -- tracks to the right edge.
     -- Smaller when they would not fit side by side (both video buttons,
     -- a long speed label).
     local size, pad, gap, bh = 28, 40, 16, 60
@@ -488,13 +488,8 @@ render = function()
         end
         if group_w.ep + group_w.play + group_w.track + 2 * 48 <= W - 240 then break end
     end
-    local start = { ep = 120, play = (W - group_w.play) / 2, track = W - 120 - group_w.track }
-    -- Not enough room to centre playback: it lines up on the left (after
-    -- the previous / next buttons), the rest stays on the right.
-    local space = 48
-    if start.play + group_w.play + space > start.track then
-        start.play = 120 + (group_w.ep > 0 and group_w.ep + space or 0)
-    end
+    local start = { ep = 120, track = W - 120 - group_w.track }
+    start.play = 120 + (group_w.ep > 0 and group_w.ep + 48 or 0)
     -- Well clear of the bottom edge (TVs crop it).
     local by = 952
     for i, b in ipairs(shown_buttons) do
