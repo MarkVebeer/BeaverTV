@@ -183,57 +183,17 @@ pub fn origin(address: &str) -> Option<&str> {
 
 // ----------------------------------------------------------------- accounts
 
-/// The kind of media server an account (and an item) belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub enum Backend {
-    #[default]
-    Jellyfin,
-    Plex,
-}
-
-impl Backend {
-    pub const ALL: [Backend; 2] = [Backend::Jellyfin, Backend::Plex];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Jellyfin => "jellyfin",
-            Self::Plex => "plex",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Jellyfin => "Jellyfin",
-            Self::Plex => "Plex",
-        }
-    }
-
-    pub fn from_key(s: &str) -> Self {
-        if s == "plex" {
-            Self::Plex
-        } else {
-            Self::Jellyfin
-        }
-    }
-}
-
 /// A signed-in user on a server.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Account {
-    pub backend: Backend,
     pub server: String,
     pub server_name: String,
     pub user_id: String,
     pub user_name: String,
-    /// Jellyfin: the access token. Plex: the server's own token (empty for
-    /// a server on the home network that lets everyone in).
+    /// The access token.
     pub token: String,
     /// Watch progress is not reported (nothing is marked as watched).
     pub incognito: bool,
-    /// Plex: the plex.tv sign-in, to find the server again when its
-    /// address changes, and the server's id.
-    pub cloud_token: String,
-    pub server_id: String,
 }
 
 /// All accounts (`accounts.conf` in [`crate::env::config_dir`]).
@@ -250,21 +210,12 @@ impl Accounts {
         self.list.get(self.active)
     }
 
-    /// Kinds of server that have an account (for the Jellyfin | Plex
-    /// switch).
-    pub fn backends(&self) -> Vec<Backend> {
-        Backend::ALL
-            .into_iter()
-            .filter(|&b| self.list.iter().any(|a| a.backend == b))
-            .collect()
-    }
-
     /// Add (or replace the same user on the same server) and make it active.
     pub fn add(&mut self, a: Account) {
         if let Some(i) = self
             .list
             .iter()
-            .position(|x| x.backend == a.backend && x.server == a.server && x.user_id == a.user_id)
+            .position(|x| x.server == a.server && x.user_id == a.user_id)
         {
             let incognito = self.list[i].incognito;
             self.list[i] = Account { incognito, ..a };
@@ -291,7 +242,7 @@ impl Accounts {
                 continue;
             }
             if line == "[account]" {
-                if let Some(a) = cur.take().filter(has_sign_in) {
+                if let Some(a) = cur.take() {
                     acc.list.push(a);
                 }
                 cur = Some(Account::default());
@@ -310,17 +261,16 @@ impl Accounts {
                 (Some(a), "user_name") => a.user_name = v,
                 (Some(a), "token") if is_token_like(&v) => a.token = v,
                 (Some(a), "incognito") => a.incognito = v == "true",
-                (Some(a), "backend") => a.backend = Backend::from_key(&v),
-                (Some(a), "cloud_token") if is_token_like(&v) => a.cloud_token = v,
-                (Some(a), "server_id") if is_token_like(&v) => a.server_id = v,
+                // Catfyn could also have Plex accounts here.
+                (_, "backend") if v == "plex" => cur = None,
                 _ => {}
             }
         }
-        if let Some(a) = cur.filter(has_sign_in) {
+        if let Some(a) = cur {
             acc.list.push(a);
         }
         acc.list
-            .retain(|a| !a.server.is_empty() && !a.user_id.is_empty());
+            .retain(|a| !a.server.is_empty() && !a.user_id.is_empty() && !a.token.is_empty());
         acc.active = acc.active.min(acc.list.len().saturating_sub(1));
         acc
     }
@@ -333,8 +283,7 @@ impl Accounts {
         );
         for a in &self.list {
             s.push_str(&format!(
-                "\n[account]\nbackend = {}\nserver = {}\nserver_name = {}\nuser_id = {}\nuser_name = {}\ntoken = {}\nincognito = {}\n",
-                a.backend.key(),
+                "\n[account]\nserver = {}\nserver_name = {}\nuser_id = {}\nuser_name = {}\ntoken = {}\nincognito = {}\n",
                 clean(&a.server),
                 clean(&a.server_name),
                 clean(&a.user_id),
@@ -342,24 +291,12 @@ impl Accounts {
                 clean(&a.token),
                 a.incognito
             ));
-            if !a.cloud_token.is_empty() {
-                s.push_str(&format!("cloud_token = {}\n", clean(&a.cloud_token)));
-            }
-            if !a.server_id.is_empty() {
-                s.push_str(&format!("server_id = {}\n", clean(&a.server_id)));
-            }
         }
         s
     }
 }
 
-/// A Jellyfin account needs its token; a Plex one may have none (a
-/// server on the home network that lets everyone in).
-fn has_sign_in(a: &Account) -> bool {
-    !a.token.is_empty() || a.backend == Backend::Plex
-}
-
-/// Ids and tokens are hex / GUID-like (Plex tokens also use `_`).
+/// Ids and tokens are hex / GUID-like.
 pub fn is_token_like(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -601,71 +538,29 @@ pub fn image_url(server: &str, item_id: &str, kind: &str, max_width: u32) -> Str
     )
 }
 
-/// An item's poster (an episode's series poster on Plex), from whichever
-/// server it came from.
+/// An item's poster.
 pub fn poster_url(it: &Item) -> String {
-    match it.backend {
-        Backend::Plex => {
-            let path = if it.kind() == Kind::Episode && !it.series_thumb.is_empty() {
-                &it.series_thumb
-            } else {
-                &it.thumb
-            };
-            crate::plex::image_url(&it.server, path, 2160, 3240, 0)
-        }
-        Backend::Jellyfin => image_url(&it.server, &it.id, "Primary", 2160),
-    }
+    image_url(&it.server, &it.id, "Primary", 2160)
 }
 
 /// A landscape picture: the episode still, else the backdrop.
 pub fn wide_url(it: &Item) -> String {
-    match it.backend {
-        Backend::Plex => {
-            let path = if it.kind() == Kind::Episode || it.art.is_empty() {
-                &it.thumb
-            } else {
-                &it.art
-            };
-            crate::plex::image_url(&it.server, path, 3840, 2160, 0)
-        }
-        Backend::Jellyfin => match (it.kind(), &it.backdrop_item) {
-            (Kind::Episode, _) if it.has_primary => image_url(&it.server, &it.id, "Primary", 3840),
-            (_, Some(b)) => image_url(&it.server, b, "Backdrop", 3840),
-            _ => image_url(&it.server, &it.id, "Primary", 3840),
-        },
+    match (it.kind(), &it.backdrop_item) {
+        (Kind::Episode, _) if it.has_primary => still_url(it),
+        (_, Some(b)) => image_url(&it.server, b, "Backdrop", 3840),
+        _ => still_url(it),
     }
 }
 
 /// The softened backdrop behind a page, when the item has one.
 pub fn backdrop_url(it: &Item, blur: u32) -> Option<String> {
-    match it.backend {
-        // No backdrop art: the item's own picture, softened a little more.
-        Backend::Plex => match (it.art.is_empty(), it.thumb.is_empty()) {
-            (false, _) => Some(crate::plex::image_url(
-                &it.server, &it.art, 3840, 2160, blur,
-            )),
-            (true, false) => Some(crate::plex::image_url(
-                &it.server,
-                &it.thumb,
-                3840,
-                2160,
-                blur * 2,
-            )),
-            _ => None,
-        },
-        Backend::Jellyfin => it
-            .backdrop_item
-            .as_ref()
-            .map(|b| image_url_blurred(&it.server, b, "Backdrop", 3840, blur)),
-    }
+    let b = it.backdrop_item.as_ref()?;
+    Some(image_url_blurred(&it.server, b, "Backdrop", 3840, blur))
 }
 
 /// The still or poster for the "Next episode" card.
 pub fn still_url(it: &Item) -> String {
-    match it.backend {
-        Backend::Plex => crate::plex::image_url(&it.server, &it.thumb, 3840, 2160, 0),
-        Backend::Jellyfin => image_url(&it.server, &it.id, "Primary", 3840),
-    }
+    image_url(&it.server, &it.id, "Primary", 3840)
 }
 
 /// [`image_url`] with the server's own Gaussian blur (`blur` = sigma in
@@ -1023,10 +918,8 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Item {
-    /// Where it came from: the server's address and kind (Home mixes
-    /// items from several servers).
+    /// The address of the server it came from.
     pub server: String,
-    pub backend: Backend,
     pub id: String,
     pub name: String,
     pub kind_raw: String,
@@ -1052,13 +945,6 @@ pub struct Item {
     /// Community rating (0–10) and age rating ("PG-13"), for the pills.
     pub rating: Option<f32>,
     pub age_rating: String,
-    /// Plex picture paths (`/library/metadata/1/thumb/…`): the poster or
-    /// episode still, the backdrop, and an episode's series poster.
-    pub thumb: String,
-    pub art: String,
-    pub series_thumb: String,
-    /// Plex: the file to play (`/library/parts/…`), when the listing had it.
-    pub part: String,
 }
 
 impl Item {

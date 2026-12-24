@@ -37,9 +37,8 @@ pub use search::Search;
 use crate::input::Action;
 #[cfg(test)]
 use crate::jellyfin::Account;
-use crate::jellyfin::{About, Accounts, Backend, Flag, Item, Kind, Server};
+use crate::jellyfin::{About, Accounts, Flag, Item, Kind, Server};
 use crate::osk::{Edge, Osk, OskEvent};
-use crate::plex::PlexServer;
 use crate::scan::Scan;
 use std::collections::HashMap;
 
@@ -51,15 +50,9 @@ pub const WRONG_PASSWORD: &str = "Wrong user name or password";
 /// Poster grid columns in a library.
 pub const GRID_COLS: usize = 6;
 
-/// Whether "Add a server" offers Plex (the `plex` feature). It is the only
-/// way in: with no Plex account the rest of the Plex code is never reached.
-pub const PLEX: bool = cfg!(feature = "plex");
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum FinEffect {
     Discover,
-    /// Look for Plex servers on this network.
-    DiscoverPlex,
     Login {
         server: Server,
         user: String,
@@ -105,20 +98,6 @@ pub enum FinEffect {
         item: Box<Item>,
         from_start: bool,
     },
-    /// Plex: get a code for plex.tv/link (the app then waits for it to be
-    /// entered and answers with [`Fin::on_plex_linked`]).
-    PlexPin,
-    /// Stop waiting for the code (left the screen).
-    PlexStop,
-    /// Plex: use this server of the linked plex.tv account.
-    PlexUse {
-        server: PlexServer,
-        user_id: String,
-        user_name: String,
-        cloud_token: String,
-    },
-    /// Plex: a server typed in by address, used without a sign-in.
-    PlexAddress(String),
     SwitchAccount(usize),
     SetIncognito(usize, bool),
     SignOut(usize),
@@ -141,30 +120,13 @@ pub enum SignInStep {
 
 #[derive(Debug, Clone)]
 pub enum Screen {
-    /// Add a server: the Jellyfin | Plex switch (index 0), then Jellyfin's
-    /// servers found on the network and "Enter address", or Plex's "Sign in
-    /// with Plex" and "Enter address".
+    /// Add a server: those found on the network, then "Enter address".
     Connect {
-        backend: Backend,
         servers: Scan<Server>,
         index: usize,
     },
     Address {
-        backend: Backend,
         osk: Box<Osk>,
-    },
-    /// The code to enter at plex.tv/link (`Busy` while Plex makes one).
-    PlexLink {
-        code: Scan<String>,
-    },
-    /// The linked plex.tv account's servers, to pick one.
-    PlexServers {
-        list: Vec<PlexServer>,
-        user_id: String,
-        user_name: String,
-        cloud_token: String,
-        index: usize,
-        busy: bool,
     },
     /// Sign in without typing: the code to approve on a device that is
     /// signed in (`Busy` while the server makes one). `index` is the button
@@ -209,8 +171,6 @@ pub enum Tab {
     /// A library, by id.
     Library(String),
     Search,
-    /// Jellyfin | Plex, when both have an account.
-    Switch,
     Account,
 }
 
@@ -400,12 +360,11 @@ impl Fin {
     }
 
     /// What the bar holds, from left to right.
-    pub fn tabs(&self, accounts: &Accounts) -> Vec<Tab> {
+    pub fn tabs(&self) -> Vec<Tab> {
         let libraries = self.header_libraries();
         std::iter::once(Tab::Home)
             .chain(libraries.into_iter().map(|l| Tab::Library(l.id)))
             .chain(std::iter::once(Tab::Search))
-            .chain(header_switch(accounts).then_some(Tab::Switch))
             .chain(std::iter::once(Tab::Account))
             .collect()
     }
@@ -618,85 +577,32 @@ impl Fin {
             return vec![FinEffect::Close];
         };
         match screen {
-            Screen::Connect {
-                backend,
-                servers,
-                index,
-            } => {
-                let n = 1 + connect_rows(*backend, servers);
-                // Without Plex there is no switch to focus.
-                let first = usize::from(!PLEX);
-                // Each side looks for its own servers when it is chosen.
-                let toggle = |backend: &mut Backend| {
-                    *backend = match backend {
-                        Backend::Jellyfin => Backend::Plex,
-                        Backend::Plex => Backend::Jellyfin,
-                    };
-                    vec![match backend {
-                        Backend::Jellyfin => FinEffect::Discover,
-                        Backend::Plex => FinEffect::DiscoverPlex,
-                    }]
-                };
+            Screen::Connect { servers, index } => {
                 match action {
-                    Action::Up => *index = index.saturating_sub(1).max(first),
-                    Action::Down => *index = (*index + 1).min(n - 1),
-                    Action::Left | Action::Right | Action::Ok | Action::OkLong if *index == 0 => {
-                        *servers = Scan::Busy;
-                        return toggle(backend);
-                    }
+                    Action::Up => *index = index.saturating_sub(1),
+                    Action::Down => *index = (*index + 1).min(servers.items().len()),
                     Action::Ok | Action::OkLong => {
-                        let i = *index - 1;
-                        match backend {
-                            Backend::Jellyfin => {
-                                if let Some(s) = servers.items().get(i).cloned() {
-                                    self.error = None;
-                                    self.stack.push(quick_connect(&s));
-                                    return vec![FinEffect::QuickConnect(s)];
-                                } else {
-                                    self.stack.push(address_screen(Backend::Jellyfin));
-                                }
-                            }
-                            Backend::Plex if i == 0 => {
-                                self.error = None;
-                                self.stack.push(Screen::PlexLink { code: Scan::Busy });
-                                return vec![FinEffect::PlexPin];
-                            }
-                            // A server found on this network.
-                            Backend::Plex if i <= servers.items().len() => {
-                                self.error = None;
-                                let s = &servers.items()[i - 1];
-                                return vec![FinEffect::PlexAddress(s.address.clone())];
-                            }
-                            Backend::Plex => self.stack.push(address_screen(Backend::Plex)),
+                        if let Some(s) = servers.items().get(*index).cloned() {
+                            self.error = None;
+                            self.stack.push(quick_connect(&s));
+                            return vec![FinEffect::QuickConnect(s)];
                         }
+                        self.stack.push(Screen::Address {
+                            osk: Box::new(Osk::new(false, "Next")),
+                        });
                     }
                     Action::Options => {
                         *servers = Scan::Busy;
-                        return vec![match backend {
-                            Backend::Jellyfin => FinEffect::Discover,
-                            Backend::Plex => FinEffect::DiscoverPlex,
-                        }];
+                        return vec![FinEffect::Discover];
                     }
                     Action::Back => return self.back(),
                     _ => {}
                 }
                 vec![]
             }
-            Screen::Address { backend, osk } => match osk.handle(action) {
+            Screen::Address { osk } => match osk.handle(action) {
                 OskEvent::Submitted => {
                     let text = osk.text().to_string();
-                    if *backend == Backend::Plex {
-                        return match crate::plex::normalize_address(&text) {
-                            Some(address) => {
-                                self.error = None;
-                                vec![FinEffect::PlexAddress(address)]
-                            }
-                            None => {
-                                self.error = Some("That doesn't look like a server address".into());
-                                vec![]
-                            }
-                        };
-                    }
                     match crate::jellyfin::normalize_address(&text) {
                         Some(address) => {
                             self.error = None;
@@ -718,53 +624,6 @@ impl Fin {
                 OskEvent::Unhandled if action == Action::Back => self.back(),
                 _ => vec![],
             },
-            Screen::PlexLink { code } => match action {
-                Action::Back => {
-                    let mut v = vec![FinEffect::PlexStop];
-                    v.extend(self.back());
-                    v
-                }
-                // Expired or failed: OK asks for a new code.
-                Action::Ok | Action::OkLong if matches!(code, Scan::Failed(_)) => {
-                    *code = Scan::Busy;
-                    self.error = None;
-                    vec![FinEffect::PlexStop, FinEffect::PlexPin]
-                }
-                _ => vec![],
-            },
-            Screen::PlexServers {
-                list,
-                user_id,
-                user_name,
-                cloud_token,
-                index,
-                busy,
-            } => {
-                if *busy {
-                    return if action == Action::Back {
-                        self.back()
-                    } else {
-                        vec![]
-                    };
-                }
-                match action {
-                    Action::Back => return self.back(),
-                    Action::Up => *index = index.saturating_sub(1),
-                    Action::Down => *index = (*index + 1).min(list.len().saturating_sub(1)),
-                    Action::Ok | Action::OkLong if *index < list.len() => {
-                        *busy = true;
-                        self.error = None;
-                        return vec![FinEffect::PlexUse {
-                            server: list[*index].clone(),
-                            user_id: user_id.clone(),
-                            user_name: user_name.clone(),
-                            cloud_token: cloud_token.clone(),
-                        }];
-                    }
-                    _ => {}
-                }
-                vec![]
-            }
             Screen::QuickConnect {
                 server,
                 code,
@@ -969,12 +828,9 @@ impl Fin {
                             DetailAction::Series => {
                                 let series = Item {
                                     server: item.server.clone(),
-                                    backend: item.backend,
                                     id: item.series_id.clone(),
                                     name: item.series_name.clone(),
                                     kind_raw: "Series".into(),
-                                    thumb: item.series_thumb.clone(),
-                                    art: item.art.clone(),
                                     ..Item::default()
                                 };
                                 self.open_series(series)
@@ -1124,14 +980,13 @@ impl Fin {
     }
 
     fn handle_header(&mut self, action: Action, accounts: &Accounts) -> Vec<FinEffect> {
-        let tabs = self.tabs(accounts);
+        let tabs = self.tabs();
         let at = tabs.iter().position(|t| *t == self.header_tab).unwrap_or(0);
         match action {
             Action::Down => self.header = !self.has_content(),
             Action::Left => self.header_tab = tabs[at.saturating_sub(1)].clone(),
             Action::Right => self.header_tab = tabs[(at + 1).min(tabs.len() - 1)].clone(),
             Action::Ok | Action::OkLong => match &tabs[at] {
-                Tab::Switch => return self.switch_backend(accounts),
                 Tab::Account => self.stack.push(Screen::Settings {
                     index: accounts.active,
                     menu: None,
@@ -1361,23 +1216,11 @@ impl Fin {
 
     // ---------------------------------------------------------- results
 
-    pub fn on_discovered(&mut self, servers: Vec<Server>) {
-        self.on_discovered_for(Backend::Jellyfin, servers);
-    }
-
-    /// Servers found for `kind` (ignored when the switch moved on).
-    pub fn on_discovered_for(&mut self, kind: Backend, servers: Vec<Server>) {
+    pub fn on_discovered(&mut self, found: Vec<Server>) {
         for s in &mut self.stack {
-            if let Screen::Connect {
-                backend,
-                servers: sc,
-                index,
-            } = s
-                && *backend == kind
-            {
-                *sc = Scan::Done(servers.clone());
-                // Focus stays where it is (on the switch too), within the list.
-                *index = (*index).min(connect_rows(kind, sc));
+            if let Screen::Connect { servers, index } = s {
+                *index = (*index).min(found.len());
+                *servers = Scan::Done(found.clone());
             }
         }
     }
@@ -1424,97 +1267,17 @@ impl Fin {
                 vec![FinEffect::LoadHome]
             }
             Err(e) => {
-                match self.stack.last_mut() {
-                    Some(Screen::SignIn { busy, osk, .. }) => {
-                        *busy = false;
-                        // What was typed is fine when the server is not there.
-                        if e == WRONG_PASSWORD {
-                            osk.clear();
-                        }
+                if let Some(Screen::SignIn { busy, osk, .. }) = self.stack.last_mut() {
+                    *busy = false;
+                    // What was typed is fine when the server is not there.
+                    if e == WRONG_PASSWORD {
+                        osk.clear();
                     }
-                    Some(Screen::PlexServers { busy, .. }) => *busy = false,
-                    _ => {}
                 }
                 self.error = Some(e);
                 vec![]
             }
         }
-    }
-
-    /// The code for plex.tv/link (or why there is none).
-    pub fn on_plex_pin(&mut self, result: Result<String, String>) {
-        if let Some(Screen::PlexLink { code }) = self.stack.last_mut() {
-            *code = match result {
-                Ok(c) => Scan::Done(vec![c]),
-                Err(e) => Scan::Failed(e),
-            };
-        }
-    }
-
-    /// The code was entered (or it expired / failed): the account's
-    /// servers. One server is used straight away; several are listed.
-    pub fn on_plex_linked(
-        &mut self,
-        result: Result<(String, String, String, Vec<PlexServer>), String>,
-    ) -> Vec<FinEffect> {
-        if !matches!(self.stack.last(), Some(Screen::PlexLink { .. })) {
-            return vec![];
-        }
-        let (user_id, user_name, cloud_token, list) = match result {
-            Ok(r) if r.3.is_empty() => {
-                self.on_plex_pin(Err("This Plex account has no servers".into()));
-                return vec![];
-            }
-            Ok(r) => r,
-            Err(e) => {
-                self.on_plex_pin(Err(e));
-                return vec![];
-            }
-        };
-        let one = list.len() == 1;
-        self.stack.pop();
-        self.stack.push(Screen::PlexServers {
-            list: list.clone(),
-            user_id: user_id.clone(),
-            user_name: user_name.clone(),
-            cloud_token: cloud_token.clone(),
-            index: 0,
-            busy: one,
-        });
-        if one {
-            vec![FinEffect::PlexUse {
-                server: list[0].clone(),
-                user_id,
-                user_name,
-                cloud_token,
-            }]
-        } else {
-            vec![]
-        }
-    }
-
-    /// Browse's Jellyfin | Plex switch: the other kind's account (the first
-    /// one shown on Home, else the first).
-    fn switch_backend(&mut self, accounts: &Accounts) -> Vec<FinEffect> {
-        let now = accounts.active().map_or(Backend::Jellyfin, |a| a.backend);
-        let want = if now == Backend::Plex {
-            Backend::Jellyfin
-        } else {
-            Backend::Plex
-        };
-        let pick = accounts
-            .list
-            .iter()
-            .position(|a| a.backend == want && !a.incognito)
-            .or_else(|| accounts.list.iter().position(|a| a.backend == want));
-        let Some(i) = pick else {
-            return vec![];
-        };
-        self.restart();
-        // On the switch, to go back with another press.
-        self.header_tab = Tab::Switch;
-        self.landing = false;
-        vec![FinEffect::SwitchAccount(i), FinEffect::LoadHome]
     }
 
     /// Home's rows. When there are some already, the focus stays on its card
@@ -1786,34 +1549,12 @@ fn reload_list(list: &mut Scan<Item>, index: &mut usize, result: Result<Vec<Item
     }
 }
 
-/// "Add a server", on Jellyfin (looking for servers), the first entry
-/// focused.
+/// "Add a server", looking for servers.
 fn connect_screen() -> Screen {
     Screen::Connect {
-        backend: Backend::Jellyfin,
         servers: Scan::Busy,
-        index: 1,
+        index: 0,
     }
-}
-
-/// Entries under the Jellyfin | Plex switch.
-fn connect_rows(backend: Backend, servers: &Scan<Server>) -> usize {
-    match backend {
-        Backend::Jellyfin => servers.items().len() + 1,
-        Backend::Plex => servers.items().len() + 2,
-    }
-}
-
-fn address_screen(backend: Backend) -> Screen {
-    Screen::Address {
-        backend,
-        osk: Box::new(Osk::new(false, "Next")),
-    }
-}
-
-/// Browse shows a Jellyfin | Plex switch when both have an account.
-pub fn header_switch(accounts: &Accounts) -> bool {
-    accounts.backends().len() > 1
 }
 
 fn quick_connect(server: &Server) -> Screen {

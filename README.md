@@ -219,4 +219,4 @@ The installer brings the unchanged [mpv](https://mpv.io) as a separate program. 
 
 The YouTube, Jellyfin and Moonlight [logos](crates/tv-ui/assets/logos/README.md) belong to their owners and only show which service a tile opens.
 
-This project is not affiliated with YouTube, Google, Jellyfin, Moonlight or Plex.
+This project is not affiliated with YouTube, Google, Jellyfin or Moonlight.

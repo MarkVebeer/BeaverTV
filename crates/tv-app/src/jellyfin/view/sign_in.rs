@@ -41,12 +41,9 @@ pub(super) fn draw_connect(c: &C, f: &Fin, servers: &Scan<jf::Server>, index: us
         widgets::busy_line(c, 340.0, y + 6.0, text, false, now);
         y += 44.0;
     }
-    // Row 0 of the state is the switch between server kinds, which only
-    // exists with Plex.
-    let focused = index.saturating_sub(1);
-    let first = (focused + 1).saturating_sub(CONNECT_ROWS);
+    let first = (index + 1).saturating_sub(CONNECT_ROWS);
     for (k, (name, sub, icon)) in rows.iter().enumerate().skip(first).take(CONNECT_ROWS) {
-        let t = focus_t(c, ("fin-srv", k), focused == k);
+        let t = focus_t(c, ("fin-srv", k), index == k);
         widgets::list_row(
             c,
             c.r(340.0, y, 600.0, 62.0),

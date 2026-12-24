@@ -293,12 +293,6 @@ impl Jellyfin {
             FinEffect::Toast(text) => self.say(text),
             // Leaving is up to the caller.
             FinEffect::Close => {}
-            // Plex is off (see `fin::PLEX`), so nothing asks for these.
-            FinEffect::DiscoverPlex
-            | FinEffect::PlexPin
-            | FinEffect::PlexStop
-            | FinEffect::PlexUse { .. }
-            | FinEffect::PlexAddress(_) => {}
         }
     }
 

@@ -196,7 +196,7 @@ fn scroll_to(at: f32, long: f32, total: f32, room: f32) -> f32 {
 /// with focus) and the account button.
 fn header(c: &C, f: &Fin, accounts: &Accounts) {
     let libs = f.header_libraries();
-    let tabs = f.tabs(accounts);
+    let tabs = f.tabs();
     let place = |tab: &Tab| tabs.iter().position(|t| t == tab);
     let focus = f.header.then(|| place(&f.header_tab)).flatten();
     let k = 1.0 - (1.0 - c.appear("fin-header", 0.4)).powi(3);
@@ -429,8 +429,6 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             false,
             now,
         ),
-        // Plex is off (see `fin::PLEX`), so these never open.
-        Some(Screen::PlexLink { .. } | Screen::PlexServers { .. }) => {}
         Some(Screen::QuickConnect {
             server: s,
             code,

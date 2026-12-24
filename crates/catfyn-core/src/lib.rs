@@ -6,7 +6,6 @@ pub mod env;
 pub mod fin;
 pub mod jellyfin;
 pub mod net;
-pub mod plex;
 pub mod quality;
 pub mod upnext;
 

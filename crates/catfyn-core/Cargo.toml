@@ -12,7 +12,3 @@ description = "Jellyfin without a window: its API and the state of the screens"
 tv-core = { path = "../tv-core" }
 tv-input = { path = "../tv-input" }
 tv-platform = { path = "../tv-platform" }
-
-[features]
-# Plex sign-in. Off: no screen of the app uses it.
-plex = []

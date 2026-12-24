@@ -10,7 +10,6 @@ fn acct() -> Account {
         user_name: "ok".into(),
         token: "tok123".into(),
         incognito: false,
-        ..Account::default()
     }
 }
 
@@ -245,7 +244,6 @@ fn subtitle_prefs_follow_the_server_user() {
         user_name: "me".into(),
         token: "tok123".into(),
         incognito: false,
-        ..Account::default()
     };
     assert_eq!(user_url(&a), "http://10.0.0.5:8096/Users/u1");
     let p = parse_play_prefs(
@@ -363,7 +361,6 @@ fn next_episode_lookup() {
         user_name: "me".into(),
         token: "tok123".into(),
         incognito: false,
-        ..Account::default()
     };
     // the whole series in order, its credits segments, watched.
     assert_eq!(
@@ -398,11 +395,18 @@ fn shared_art_requests_4k_landscapes_and_high_resolution_posters() {
     item.has_primary = true;
     assert!(wide_url(&item).contains("/movie/Images/Primary?maxWidth=3840"));
     assert!(still_url(&item).contains("maxWidth=3840"));
-    item.backend = Backend::Plex;
-    item.art = "/art".into();
-    item.thumb = "/thumb".into();
-    assert!(wide_url(&item).contains("width=3840&height=2160"));
-    assert!(poster_url(&item).contains("width=2160&height=3240"));
+}
+
+#[test]
+fn a_plex_account_of_catfyn_is_left_out() {
+    let account = |kind: &str, server: &str| {
+        format!("[account]\nbackend = {kind}\nserver = {server}\nuser_id = u1\ntoken = t1\n")
+    };
+    let conf =
+        account("plex", "http://10.0.0.9:32400") + &account("jellyfin", "http://10.0.0.5:8096");
+    let list = Accounts::from_conf(&conf).list;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].server, "http://10.0.0.5:8096");
 }
 
 #[test]
