@@ -859,7 +859,7 @@ local function on_up()
     notify()
     if card then return end
     if menu then
-        menu.index = (menu.index - 2) % #menu.items + 1
+        menu.index = math.max(1, menu.index - 1)
         render()
         return
     end
@@ -880,7 +880,7 @@ local function on_down()
     notify()
     if card then return end
     if menu then
-        menu.index = menu.index % #menu.items + 1
+        menu.index = math.max(1, math.min(#menu.items, menu.index + 1))
         render()
         return
     end
