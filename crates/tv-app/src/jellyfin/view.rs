@@ -6,15 +6,15 @@
 //! frosted pill tab bar whose accent pill slides with focus; rows of rounded
 //! cards that lift and glow under focus, fading up one after another.
 
+mod details;
+mod settings;
+mod sign_in;
+
 use super::settings::Settings;
-use crate::skip::Mode;
-use catfyn_core::fin::{
-    self, DetailAction, Details, Fin, LibraryPage, Screen, SeriesArea, SignInStep, Tab,
-};
-use catfyn_core::jellyfin::{self as jf, Accounts, Item, Kind, Person};
+use catfyn_core::fin::{self, DetailAction, Fin, LibraryPage, Screen, SeriesArea, SignInStep, Tab};
+use catfyn_core::jellyfin::{self as jf, Accounts, Item, Kind};
 use catfyn_core::scan::Scan;
-use eframe::egui::text::LayoutJob;
-use eframe::egui::{Align2, Color32, Rect, TextureId, pos2};
+use eframe::egui::{Align2, Color32, Rect, TextureId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use tv_ui::canvas::Canvas;
@@ -22,7 +22,7 @@ use tv_ui::icons;
 use tv_ui::images::Images;
 use tv_ui::motion;
 use tv_ui::theme::{self, Weight};
-use tv_ui::widgets::{self, ButtonStyle, ListRow, RowKind};
+use tv_ui::widgets::{self, ButtonStyle};
 
 type C = Canvas;
 
@@ -93,9 +93,6 @@ const RADIUS: f32 = 24.0;
 /// Space between a row's title and its cards: the focused card lifts and
 /// grows, and must not touch the title.
 const ROW_GAP: f32 = 40.0;
-
-/// Rows that fit in the "Add a server" panel.
-const CONNECT_ROWS: usize = 4;
 
 fn focus_t(c: &C, id: impl std::hash::Hash + std::fmt::Debug, focused: bool) -> f32 {
     c.anim(id, if focused { 1.0 } else { 0.0 })
@@ -418,8 +415,10 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             Some(page) => draw_library(c, f, page, accounts, pics, server, now),
             None => draw_browse(c, f, accounts, pics, server, now),
         },
-        Some(Screen::Connect { servers, index, .. }) => draw_connect(c, f, servers, *index, now),
-        Some(Screen::Address { osk, .. }) => draw_entry(
+        Some(Screen::Connect { servers, index, .. }) => {
+            sign_in::draw_connect(c, f, servers, *index, now)
+        }
+        Some(Screen::Address { osk, .. }) => sign_in::draw_entry(
             c,
             f,
             "Server address",
@@ -434,7 +433,7 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             server: s,
             code,
             index,
-        }) => draw_quick_connect(c, s, code, *index, now),
+        }) => sign_in::draw_quick_connect(c, s, code, *index, now),
         Some(Screen::SignIn {
             server: s,
             step,
@@ -446,7 +445,7 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
                 SignInStep::User => (format!("Sign in to {}", s.name), "User name"),
                 SignInStep::Password => (format!("Sign in to {}", s.name), "Password"),
             };
-            draw_entry(c, f, &title, ph, osk, *busy, now)
+            sign_in::draw_entry(c, f, &title, ph, osk, *busy, now)
         }
         Some(Screen::Series {
             series,
@@ -467,9 +466,9 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             *index,
             now,
         ),
-        Some(Screen::Details(page)) => draw_details(c, pics, server, page, now),
+        Some(Screen::Details(page)) => details::draw_details(c, pics, server, page, now),
         Some(Screen::Settings { index, menu }) => {
-            draw_settings(c, accounts, settings, *index, *menu)
+            settings::draw_settings(c, accounts, settings, *index, *menu)
         }
     }
 }
@@ -754,174 +753,6 @@ fn draw_search(c: &C, f: &Fin, accounts: &Accounts, pics: &FinPics, server: &str
                 Weight::Regular,
             );
         }
-    }
-}
-
-fn draw_connect(c: &C, f: &Fin, servers: &Scan<jf::Server>, index: usize, now: f64) {
-    let panel = c.r(300.0, 90.0, 680.0, 540.0);
-    c.glass(panel, 32.0);
-    icons::draw(c, "jellyfin", 640.0, 140.0, 56.0, theme::text());
-    c.text(
-        640.0,
-        192.0,
-        Align2::CENTER_CENTER,
-        "Add a server",
-        26.0,
-        theme::text(),
-        Weight::Semibold,
-    );
-    let mut rows: Vec<(&str, &str, &str)> = servers
-        .items()
-        .iter()
-        .map(|s| (s.name.as_str(), s.address.as_str(), "tv"))
-        .collect();
-    rows.push(("Enter address", "", "plus"));
-    let mut y = 236.0;
-    if matches!(servers, Scan::Busy) {
-        widgets::busy_line(c, 340.0, y + 6.0, "Looking for servers…", true, now);
-        y += 44.0;
-    }
-    // Row 0 of the state is the switch between server kinds, which only
-    // exists with Plex.
-    let focused = index.saturating_sub(1);
-    let first = (focused + 1).saturating_sub(CONNECT_ROWS);
-    for (k, (name, sub, icon)) in rows.iter().enumerate().skip(first).take(CONNECT_ROWS) {
-        let t = focus_t(c, ("fin-srv", k), focused == k);
-        widgets::list_row(
-            c,
-            c.r(340.0, y, 600.0, 62.0),
-            &ListRow {
-                title: name,
-                subtitle: sub,
-                value: "",
-                kind: Some(if *icon == "tv" {
-                    RowKind::Action
-                } else {
-                    RowKind::Primary
-                }),
-                icon: Some(icon),
-                disabled: false,
-            },
-            t,
-        );
-        y += 72.0;
-    }
-    error_line(c, f, 604.0);
-}
-
-/// Same page as the YouTube sign-in: a code to enter on another device.
-fn draw_quick_connect(c: &C, server: &jf::Server, code: &Scan<String>, index: usize, now: f64) {
-    let line = |y: f32, text: &str, size: f32, color: Color32, weight: Weight| {
-        c.text(640.0, y, Align2::CENTER_CENTER, text, size, color, weight);
-    };
-    c.glass(c.r(250.0, 90.0, 780.0, 540.0), 32.0);
-    icons::draw(c, "jellyfin", 640.0, 146.0, 56.0, theme::text());
-    let title = c.fit(
-        &format!("Sign in to {}", server.name),
-        700.0,
-        28.0,
-        Weight::Semibold,
-    );
-    line(204.0, &title, 28.0, theme::text(), Weight::Semibold);
-    match code {
-        Scan::Done(v) if !v.is_empty() => {
-            line(
-                250.0,
-                "On your phone or computer, open Jellyfin and go to",
-                18.0,
-                theme::text2(),
-                Weight::Regular,
-            );
-            line(
-                288.0,
-                "Settings, Quick Connect",
-                30.0,
-                theme::accent(),
-                Weight::Semibold,
-            );
-            line(
-                326.0,
-                "and enter this code",
-                18.0,
-                theme::text2(),
-                Weight::Regular,
-            );
-            let k = 1.0 - (1.0 - c.appear("fin-quick", 0.4)).powi(3);
-            widgets::code(c, &code_parts(&v[0]), 366.0, 680.0, k);
-            let msg = "Waiting for you to enter it…";
-            let w = c.text_width(msg, 16.0, Weight::Medium) + 30.0;
-            widgets::busy_line(c, 640.0 - w / 2.0, 482.0, msg, true, now);
-        }
-        Scan::Failed(e) => {
-            icons::draw(c, "refresh", 640.0, 340.0, 30.0, theme::text3());
-            line(390.0, e, 19.0, theme::text2(), Weight::Medium);
-        }
-        _ => widgets::busy_line(c, 545.0, 380.0, "Getting a code…", true, now),
-    }
-    let actions = fin::quick_actions(code);
-    let width = |label: &str| c.text_width(label, 18.0, Weight::Semibold) + 56.0;
-    let total: f32 =
-        actions.iter().map(|a| width(a)).sum::<f32>() + 16.0 * (actions.len() - 1) as f32;
-    let mut x = 640.0 - total / 2.0;
-    for (i, label) in actions.iter().enumerate() {
-        let style = if i == index {
-            ButtonStyle::Primary
-        } else {
-            ButtonStyle::Secondary
-        };
-        let t = focus_t(c, ("fin-quick-act", label), i == index);
-        widgets::button(c, c.r(x, 536.0, width(label), 54.0), label, style, t);
-        x += width(label) + 16.0;
-    }
-}
-
-/// "123456" as "123-456": easier to read across the room.
-fn code_parts(code: &str) -> String {
-    match code.split_at_checked(code.len() / 2) {
-        Some((a, b)) if code.len() == 6 => format!("{a}-{b}"),
-        _ => code.to_string(),
-    }
-}
-
-fn error_line(c: &C, f: &Fin, y: f32) {
-    if let Some(e) = &f.error {
-        c.text(
-            640.0,
-            y,
-            Align2::CENTER_CENTER,
-            e,
-            17.0,
-            theme::rgb(theme::DANGER),
-            Weight::Medium,
-        );
-    }
-}
-
-fn draw_entry(
-    c: &C,
-    f: &Fin,
-    title: &str,
-    placeholder: &str,
-    osk: &catfyn_core::osk::Osk,
-    busy: bool,
-    now: f64,
-) {
-    let panel = c.r(240.0, 70.0, 800.0, 590.0);
-    c.glass(panel, 32.0);
-    c.text(
-        640.0,
-        118.0,
-        Align2::CENTER_CENTER,
-        &c.fit(title, 700.0, 24.0, Weight::Semibold),
-        24.0,
-        theme::text(),
-        Weight::Semibold,
-    );
-    widgets::keyboard(c, osk, 280.0, 160.0, 720.0, placeholder, !busy, "fin-osk");
-    if busy {
-        widgets::busy_line(c, 280.0, 620.0, "Signing in…", true, now);
-    } else {
-        error_line(c, f, 628.0);
     }
 }
 
@@ -1223,270 +1054,6 @@ fn page_button(c: &C, rect: Rect, label: &str, focused: bool, t: f32) {
     widgets::button(c, rect, label, style, t);
 }
 
-/// Where the overview ends at the latest, and the buttons start.
-const BUTTONS_Y: f32 = 330.0;
-/// Posters in the rows that have names.
-const POSTER: (f32, f32) = (150.0, 225.0);
-
-/// A title's page: what it is and the buttons at once, then who made it and
-/// more like it (or what is in the collection) when the server has answered. The page scrolls up for the
-/// posters at the bottom.
-fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details, now: f64) {
-    let item = &page.item;
-    backdrop(c, pics, server, Some(item));
-    let k = 1.0 - (1.0 - c.appear(("fin-details-in", &item.id), 0.4)).powi(3);
-    // From top to bottom, as far as there is something to show.
-    let about_y = BUTTONS_Y + 74.0;
-    let lines = about_lines(&page.about);
-    let cast_y = about_y + 28.0 * lines.len() as f32 + 10.0;
-    let titles_y = if page.about.cast.is_empty() {
-        cast_y
-    } else {
-        cast_y + 148.0
-    };
-    let posters_y = titles_y + 48.0;
-    let low = posters_y + POSTER.1 + 44.0 - 720.0;
-    let scroll = c.anim(
-        ("fin-details-scroll", &item.id),
-        if page.in_titles { low.max(0.0) } else { 0.0 },
-    );
-    brand(c, k * (1.0 - scroll / 40.0).clamp(0.0, 1.0));
-    let c = &c.translated(0.0, -scroll);
-    let text_w = draw_details_art(c, pics, server, item, 24.0 * (1.0 - k));
-    // It scrolls out through the edge of the screen.
-    let fade = (1.0 - scroll / 120.0).clamp(0.0, 1.0);
-    draw_details_text(&c.opacity(fade), item, text_w, k);
-
-    let mut x = 64.0;
-    for action in page.actions() {
-        let label = page.label(action);
-        let w = button_width(c, label);
-        let focused = !page.in_titles && action == page.focused();
-        let t = focus_t(c, ("fin-act", action as u8), focused);
-        let rect = c.r(x, BUTTONS_Y + 16.0 * (1.0 - k), w, 54.0);
-        page_button(c, rect, label, focused, t);
-        x += w + 14.0;
-    }
-    // These come in later: they fade in where nothing was.
-    if !lines.is_empty() {
-        let c = &c.opacity(c.appear(("fin-about", &item.id), 0.4));
-        for (i, (label, value)) in lines.iter().enumerate() {
-            let y = about_y + 28.0 * i as f32;
-            let color = theme::text3();
-            c.text(
-                64.0,
-                y,
-                Align2::LEFT_TOP,
-                label,
-                15.0,
-                color,
-                Weight::Medium,
-            );
-            let value = c.fit(value, text_w - 90.0, 15.0, Weight::Medium);
-            let color = theme::text();
-            c.text(
-                154.0,
-                y,
-                Align2::LEFT_TOP,
-                &value,
-                15.0,
-                color,
-                Weight::Medium,
-            );
-        }
-    }
-    if !page.about.cast.is_empty() {
-        let c = &c.opacity(c.appear(("fin-cast", &item.id), 0.4));
-        row_title(c, cast_y, "Cast", 0.0);
-        draw_cast(c, pics, server, &page.about.cast, cast_y + 32.0);
-    }
-    let collection = page.is_collection();
-    let title = match collection {
-        true => "In this collection",
-        false => "More like this",
-    };
-    match &page.titles {
-        Scan::Done(list) if !list.is_empty() => {
-            let c = &c.opacity(c.appear(("fin-titles", &item.id), 0.4));
-            let t = focus_t(c, "fin-titles-t", page.in_titles);
-            row_title(c, titles_y, title, t);
-            draw_titles(c, pics, server, page, posters_y);
-        }
-        Scan::Busy => widgets::spinner(c, 640.0, posters_y + 60.0, 20.0, now),
-        Scan::Done(_) if collection => note(c, titles_y, "Nothing in this collection yet"),
-        Scan::Failed(e) => note(c, titles_y, e),
-        _ => {}
-    }
-}
-
-/// A line where a row of posters would start.
-fn note(c: &C, y: f32, text: &str) {
-    c.text(
-        64.0,
-        y,
-        Align2::LEFT_TOP,
-        text,
-        17.0,
-        theme::text2(),
-        Weight::Medium,
-    );
-}
-
-/// The poster at the right (an episode's still), and the room it leaves for
-/// the text.
-fn draw_details_art(c: &C, pics: &FinPics, server: &str, item: &Item, dy: f32) -> f32 {
-    let (url, w, h) = if item.kind() == Kind::Episode {
-        (wide_url(server, item), 400.0, 225.0)
-    } else {
-        (poster_url(server, item), 240.0, 360.0)
-    };
-    let (x, y) = (1216.0 - w, 96.0);
-    // Not a card: it cannot have the focus.
-    let rect = c.r(x, y + dy, w, h);
-    c.soft_shadow(rect, RADIUS, 16.0, 12.0, theme::rgba(theme::BLACK, 130));
-    picture(c, pics, &url, rect, RADIUS, &item.name);
-    card_state(c, item, x, y + dy, w, h);
-    1216.0 - w - 48.0 - 64.0
-}
-
-/// Title, facts, overview, and how much is left.
-fn draw_details_text(c: &C, item: &Item, w: f32, k: f32) {
-    let ink = |a: f32| theme::rgba(theme::INK, (a * k) as u8);
-    let x = 64.0 - 16.0 * (1.0 - k);
-    // A long title gets smaller before it is cut.
-    let fits = |size: &f32| c.text_width(item.title(), *size, Weight::Semibold) <= w;
-    let size = [44.0, 38.0, 32.0].into_iter().find(fits).unwrap_or(32.0);
-    let title = c.fit(item.title(), w, size, Weight::Semibold);
-    c.text(
-        x,
-        122.0,
-        Align2::LEFT_CENTER,
-        &title,
-        size,
-        ink(255.0),
-        Weight::Semibold,
-    );
-    fact_pills(c, item, x, 158.0, w, k);
-    // As many lines as there is room for.
-    let font = c.font(15.5, Weight::Regular);
-    let mut job = LayoutJob::simple(item.overview.clone(), font, ink(165.0), c.len(w));
-    job.wrap.max_rows = 4;
-    let text = c.painter.layout_job(job);
-    c.painter.galley(c.p(x, 204.0), text, ink(165.0));
-    if let Some(p) = item.progress() {
-        let y = BUTTONS_Y - 28.0;
-        widgets::progress_line(c, 64.0, y, 240.0, p);
-        if let Some(left) = item.time_left() {
-            let color = ink(150.0);
-            c.text(
-                320.0,
-                y + 2.5,
-                Align2::LEFT_CENTER,
-                &left,
-                13.0,
-                color,
-                Weight::Medium,
-            );
-        }
-    }
-}
-
-/// "Genres" and "Director", as far as they are known.
-fn about_lines(about: &jf::About) -> Vec<(&'static str, String)> {
-    let director = match about.directors.len() {
-        1 => "Director",
-        _ => "Directors",
-    };
-    [("Genres", &about.genres), (director, &about.directors)]
-        .into_iter()
-        .filter(|(_, list)| !list.is_empty())
-        .map(|(label, list)| (label, list.join(", ")))
-        .collect()
-}
-
-/// The title of a row, brighter while the row has focus.
-fn row_title(c: &C, y: f32, title: &str, t: f32) {
-    c.text(
-        64.0,
-        y,
-        Align2::LEFT_TOP,
-        title,
-        17.0 + 1.5 * t,
-        widgets::mix(theme::text2(), theme::text(), t),
-        Weight::Semibold,
-    );
-}
-
-/// Who plays in it: round portraits with the name and the character, as many
-/// as fit.
-fn draw_cast(c: &C, pics: &FinPics, server: &str, cast: &[Person], y: f32) {
-    const FIT: usize = 9;
-    const R: f32 = 32.0;
-    let step = 1152.0 / FIT as f32;
-    for (i, person) in cast.iter().take(FIT).enumerate() {
-        let x = 64.0 + step * i as f32;
-        let rect = c.r(x, y, 2.0 * R, 2.0 * R);
-        c.fill(rect, R, theme::rgba(theme::BG_TOP, 210));
-        c.fill(rect, R, theme::glass());
-        let url = person
-            .has_picture
-            .then(|| jf::image_url(server, &person.id, "Primary", 240));
-        if let Some(face) = url.as_ref().and_then(|u| pics.get(c, u)) {
-            // Portraits are 2:3 with the face in the upper part.
-            let crop = Rect::from_min_max(pos2(0.0, 0.04), pos2(1.0, 0.04 + 2.0 / 3.0));
-            let k = c.appear(("fin-face", &person.id), 0.35);
-            let tint = Color32::from_white_alpha((255.0 * k) as u8);
-            c.image_rounded_uv(rect, R, face, crop, tint);
-        } else {
-            let initial: String = person.name.chars().take(1).collect();
-            c.text(
-                x + R,
-                y + R,
-                Align2::CENTER_CENTER,
-                &initial.to_uppercase(),
-                22.0,
-                theme::text3(),
-                Weight::Semibold,
-            );
-        }
-        c.frost_edge(rect, R, 0.5);
-        let line = |dy: f32, text: &str, size: f32, color: Color32| {
-            let text = c.fit(text, step - 14.0, size, Weight::Medium);
-            c.text(
-                x,
-                y + dy,
-                Align2::LEFT_TOP,
-                &text,
-                size,
-                color,
-                Weight::Medium,
-            );
-        };
-        line(2.0 * R + 8.0, &person.name, 13.5, theme::text());
-        line(2.0 * R + 26.0, &person.role, 12.5, theme::text3());
-    }
-}
-
-/// The posters at the bottom of a page, with their names.
-fn draw_titles(c: &C, pics: &FinPics, server: &str, page: &Details, y: f32) {
-    let (w, h) = POSTER;
-    let step = w + 20.0;
-    let visible = (1152.0 / step) as usize;
-    let first = page.col.saturating_sub(visible.saturating_sub(1));
-    let sx = c.anim(("fin-titles-x", &page.item.id), first as f32 * step);
-    for (i, it) in page.titles.items().iter().enumerate() {
-        let x = 64.0 + i as f32 * step - sx;
-        if x > 1280.0 || x + w < 0.0 {
-            continue;
-        }
-        let focused = page.in_titles && i == page.col;
-        let t = focus_t(c, ("fin-title", &page.item.id, i), focused);
-        card(c, pics, &poster_url(server, it), x, y, w, h, t, &it.name);
-        card_state(c, it, x, y, w, h);
-        card_name(c, it, x + w / 2.0, y + h, w, t);
-    }
-}
-
 /// The small brand mark, top left, on screens without the tab bar.
 fn brand(c: &C, k: f32) {
     let a = (255.0 * k) as u8;
@@ -1500,168 +1067,4 @@ fn brand(c: &C, k: f32) {
         theme::rgba(theme::INK, (200.0 * k) as u8),
         Weight::Semibold,
     );
-}
-
-/// The settings: the accounts (each opens Use / Incognito / Sign out),
-/// "Add account", and playback. Only what someone changes in a media app.
-fn draw_settings(
-    c: &C,
-    accounts: &Accounts,
-    settings: &Settings,
-    index: usize,
-    menu: Option<(usize, usize)>,
-) {
-    let k = 1.0 - (1.0 - c.appear("fin-settings-in", 0.35)).powi(3);
-    brand(c, k);
-    widgets::title(c, 64.0, 100.0, "Settings", 30.0);
-    let accs = accounts.list.len();
-    let (x, w, h, step) = (64.0, 760.0, 62.0, 72.0);
-    // More accounts than fit move the list. The playback rows come after a
-    // heading.
-    let row = index as f32 * step + if index > accs { 46.0 } else { 0.0 };
-    let rows = (accs + fin::SETTINGS_EXTRA) as f32 * step + 46.0;
-    let scroll = c.anim("fin-settings-scroll", scroll_to(row, h, rows, 506.0));
-    let page = c;
-    let c = &page
-        .clipped(0.0, 140.0, 1280.0, 580.0)
-        .translated(0.0, -scroll);
-    let section = |y: f32, label: &str| widgets::section(c, x, y, label);
-    let mut y = 166.0;
-    section(y, "Accounts");
-    y += 28.0;
-    let item = |y: f32, i: usize, row: &ListRow| {
-        let t = focus_t(c, ("fin-set", i), menu.is_none() && index == i);
-        let rect = c.r(x, y, w, h);
-        widgets::list_row(c, rect, row, t);
-    };
-    for (i, a) in accounts.list.iter().enumerate() {
-        let title = if a.user_name.is_empty() {
-            "Account".to_string()
-        } else {
-            a.user_name.clone()
-        };
-        let sub = if a.server_name.is_empty() {
-            a.server.clone()
-        } else {
-            a.server_name.clone()
-        };
-        let value = match (i == accounts.active, a.incognito) {
-            (true, true) => "In use · Incognito",
-            (true, false) => "In use",
-            (false, true) => "Incognito",
-            (false, false) => "",
-        };
-        item(
-            y,
-            i,
-            &ListRow {
-                title: &title,
-                subtitle: &sub,
-                value,
-                kind: Some(RowKind::Action),
-                icon: Some(if a.incognito { "lock" } else { "jellyfin" }),
-                disabled: false,
-            },
-        );
-        y += step;
-    }
-    item(
-        y,
-        accs + fin::SETTINGS_ADD,
-        &ListRow {
-            title: "Add account",
-            subtitle: "",
-            value: "",
-            kind: Some(RowKind::Action),
-            icon: Some("plus"),
-            disabled: false,
-        },
-    );
-    y += step + 18.0;
-    section(y, "Playback");
-    y += 28.0;
-    item(
-        y,
-        accs + fin::SETTINGS_AUTOPLAY,
-        &ListRow {
-            title: "Play next episode automatically",
-            subtitle: "When the end credits start",
-            value: if settings.autoplay { "On" } else { "Off" },
-            kind: Some(RowKind::Toggle(Some(settings.autoplay))),
-            icon: Some("play"),
-            disabled: false,
-        },
-    );
-    y += step;
-    let secs = format!("{} s", settings.countdown);
-    item(
-        y,
-        accs + fin::SETTINGS_COUNTDOWN,
-        &ListRow {
-            title: "Countdown",
-            subtitle: "Before the next episode starts",
-            value: &secs,
-            kind: Some(RowKind::Choice),
-            icon: Some("refresh"),
-            disabled: !settings.autoplay,
-        },
-    );
-    y += step;
-    item(
-        y,
-        accs + fin::SETTINGS_SKIP,
-        &ListRow {
-            title: "Skip intros and recaps",
-            subtitle: match settings.skip {
-                Some(Mode::Auto) => "Jumps over them by itself",
-                Some(Mode::Manual) => "Shows a button at the bottom right, OK skips",
-                None => "Intros play in full",
-            },
-            value: settings.skip.map_or("Off", Mode::label),
-            kind: Some(RowKind::Choice),
-            icon: Some("play"),
-            disabled: false,
-        },
-    );
-    if let Some((i, opt)) = menu {
-        let c = page;
-        let m = widgets::modal(c, 480.0, 300.0);
-        let (mx, my) = c.to_design(m.min);
-        let name = accounts
-            .list
-            .get(i)
-            .map(|a| a.user_name.as_str())
-            .unwrap_or("");
-        c.text(
-            mx + 36.0,
-            my + 46.0,
-            Align2::LEFT_CENTER,
-            &c.fit(name, 400.0, 22.0, Weight::Semibold),
-            22.0,
-            theme::text(),
-            Weight::Semibold,
-        );
-        let incognito = accounts.list.get(i).is_some_and(|a| a.incognito);
-        for (k, label) in fin::ACCOUNT_OPTIONS.iter().enumerate() {
-            let t = focus_t(c, ("fin-accm", k), k == opt);
-            let rect = c.r(mx + 32.0, my + 84.0 + k as f32 * 64.0, 416.0, 54.0);
-            widgets::list_row(
-                c,
-                rect,
-                &ListRow {
-                    title: label,
-                    subtitle: "",
-                    value: "",
-                    kind: Some(if k == 1 {
-                        RowKind::Toggle(Some(incognito))
-                    } else {
-                        RowKind::Action
-                    }),
-                    icon: None,
-                    disabled: false,
-                },
-                t,
-            );
-        }
-    }
 }
