@@ -1,8 +1,9 @@
 [package]
 name = "tv-input"
 version = "0.1.0"
-edition = "2024"
-description = "Remote and controller input shared by every screen"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
-
-[dependencies]
+description = "Remote and controller input shared by every screen"

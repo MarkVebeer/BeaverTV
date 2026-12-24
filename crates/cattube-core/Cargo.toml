@@ -1,9 +1,12 @@
 [package]
 name = "cattube-core"
 version = "1.0.6"
-edition = "2024"
-license = "MIT"
-description = "CatTube's logic: YouTube's TV interface, screens, player control"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "YouTube without a window: its TV interface and the state of the screens"
 
 [dependencies]
 tv-core = { path = "../tv-core" }

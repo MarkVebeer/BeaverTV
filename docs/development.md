@@ -54,10 +54,6 @@ cargo test --workspace
 
 GitHub Actions builds and tests every push to `main` on Windows, and runs the player tests with the mpv of the installer. `check.ps1` does the same on your own PC.
 
-## Releases
-
-Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, write what changed and what was fixed into [`CHANGELOG.md`](../CHANGELOG.md), and push. Without that text there is no release. Then open **Actions › Release › Run workflow** on GitHub and tick **Publish it as a release**, or push a tag with the same version (`v0.2.0`). GitHub builds the installer, tries it and publishes it. `installer\build.ps1` builds it on your own PC. It needs Python and [NSIS](https://nsis.sourceforge.io).
-
 Some tests need more than the source code, so they only run when asked for:
 
 | Command | What it needs |
@@ -69,3 +65,7 @@ Some tests need more than the source code, so they only run when asked for:
 | `cargo test -p tv-app with_account -- --ignored --nocapture` | A YouTube account signed in to the app. Puts one video into its watch history |
 | `cargo test -p tv-platform rate -- --ignored` | A screen with more than one refresh rate. It is black for a moment |
 | `cargo test -p tv-app stream_test::home -- --ignored` | A desktop. Opens windows and presses the Home button, with a stand-in for Moonlight |
+
+## Releases
+
+Set the new version in `crates/tv-app/Cargo.toml`, run a build so `Cargo.lock` follows, write what changed and what was fixed into [`CHANGELOG.md`](../CHANGELOG.md), and push. Without that text there is no release. Then open **Actions › Release › Run workflow** on GitHub and tick **Publish it as a release**, or push a tag with the same version (`v1.0.0`). GitHub builds the installer, tries it and publishes it. `installer\build.ps1` builds it on your own PC. It also needs Python and [NSIS](https://nsis.sourceforge.io).

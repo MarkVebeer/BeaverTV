@@ -117,7 +117,7 @@ Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at s
 
 To sign out, go to **Settings › Accounts** and hold OK on your account.
 
-**Link a phone.** Go to **Settings › Link a phone** in the app. On your phone, open the YouTube app, go to **Settings › Watch on TV › Link with TV code** and enter the code. Videos you pick on the phone then play on the TV, as long as the app is running.
+**Link a phone.** Go to **Settings › Phone › Link a phone** in the app. On your phone, open the YouTube app, go to **Settings › Watch on TV › Link with TV code** and enter the code. Videos you pick on the phone then play on the TV, as long as the app is running.
 
 **Watch history.** Signed in, the History tab shows your account's history, and the app tells YouTube which parts of a video you played. Videos go on where you left them on another device. YouTube has no official way to do this, so it may stop working when YouTube changes. Turn it off under **Settings › Playback › Sync watch history**: the app then sends nothing and shows only what was watched on this PC.
 
@@ -174,7 +174,7 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 |---|---|
 | The window stays empty, or the app restarts | After a problem with the graphics driver the app starts again by itself, and the second time with OpenGL. A newer driver may help. To force OpenGL, set the environment variable `BEAVERTV_RENDERER` to `glow`. |
 | "Your sign-in has expired" | The server or Google ended it, for example after a new password. Press OK to sign in again. Your settings stay. |
-| YouTube videos stopped playing | YouTube may have changed something. The app gets a newer yt-dlp by itself. To do it now, choose **Settings › Update the player**. |
+| YouTube videos stopped playing | YouTube may have changed something. The app gets a newer yt-dlp by itself. To do it now, choose **Settings › About › Update the player**. |
 | Videos don't start at all | With the installer: open it again, it puts mpv back. From source: run `mpv --version` in a new terminal. It should print 0.39 or newer. |
 | The amplifier shows PCM or Stereo with **Audio passthrough** on | Check the two Windows settings under [The menu](#the-menu). The log says for every Jellyfin video whether the amplifier got the sound as it is. |
 | No sound, or noise, with **Audio passthrough** on | The amplifier does not know this kind of sound, although Windows says it does. Turn it off. |

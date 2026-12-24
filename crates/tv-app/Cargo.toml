@@ -1,9 +1,12 @@
 [package]
 name = "tv-app"
 version = "0.9.0"
-edition = "2024"
-description = "Full-screen TV client: window, home screen and the three sections"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
+description = "BeaverTV: the window, the home screen and the three sections"
 
 [[bin]]
 name = "BeaverTV"

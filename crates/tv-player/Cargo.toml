@@ -1,8 +1,10 @@
 [package]
 name = "tv-player"
 version = "0.1.0"
-edition = "2024"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 description = "Keeps one mpv process running and controls it over JSON IPC"
 

@@ -1,9 +1,12 @@
 [package]
 name = "tv-ui"
 version = "0.1.0"
-edition = "2024"
-description = "The shared look: drawing surface, widgets, icons and motion"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
+description = "The shared look: drawing surface, widgets, icons and motion"
 
 [dependencies]
 tv-input = { path = "../tv-input" }

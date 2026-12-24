@@ -1,9 +1,12 @@
 [package]
 name = "tv-platform"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
-description = "What the engines need from Windows"
+description = "What the app needs from Windows"
 
 [dependencies]
 windows-sys = { version = "0.61", features = [
