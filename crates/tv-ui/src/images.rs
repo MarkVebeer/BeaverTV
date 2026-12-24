@@ -142,7 +142,8 @@ impl Images {
         let ctx = ctx.clone();
         let path = path.to_string();
         std::thread::spawn(move || {
-            let img = load_png(&file, max_side);
+            // A file that trips the decoder must not keep its place for good.
+            let img = std::panic::catch_unwind(|| load_png(&file, max_side)).unwrap_or(None);
             {
                 let mut ready = decoded.lock().unwrap_or_else(|e| e.into_inner());
                 if ready.len() >= 4
