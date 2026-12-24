@@ -3,10 +3,11 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// GET `path` from `addr` and return the body (at most `max` bytes): small
 /// JSON answers from servers on the home network (discovery fallbacks).
+/// All of it ends within about twice `timeout`, also when bytes drip in.
 pub fn get_small(
     addr: SocketAddrV4,
     path: &str,
@@ -14,6 +15,7 @@ pub fn get_small(
     timeout: Duration,
     max: usize,
 ) -> io::Result<String> {
+    let end = Instant::now() + timeout;
     let mut stream = TcpStream::connect_timeout(&SocketAddr::V4(addr), timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -25,7 +27,14 @@ pub fn get_small(
     head.push_str("Connection: close\r\n\r\n");
     stream.write_all(head.as_bytes())?;
     let mut buf = Vec::new();
-    stream.take(max as u64).read_to_end(&mut buf)?;
+    let mut part = [0u8; 4096];
+    while buf.len() < max && Instant::now() < end {
+        match stream.read(&mut part)? {
+            0 => break,
+            n => buf.extend_from_slice(&part[..n]),
+        }
+    }
+    buf.truncate(max);
     let text = String::from_utf8_lossy(&buf).into_owned();
     let status_ok = text
         .lines()
