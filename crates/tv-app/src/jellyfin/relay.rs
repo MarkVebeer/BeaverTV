@@ -35,6 +35,8 @@ struct Piece {
 
 struct Shared {
     list: Vec<Piece>,
+    /// For the server. They hold the sign-in.
+    headers: Vec<(&'static str, String)>,
     /// The piece where the video goes on, and its number.
     place: usize,
     piece: Vec<u8>,
@@ -85,18 +87,24 @@ impl Relay {
         let piece = get(&list[place].url)?;
         let took = began.elapsed().as_secs_f64();
         tv_platform::log!("the server needed {took:.1} s to start converting");
-        Self::serve(list, place, piece)
+        Self::serve(list, headers, place, piece)
             .map(Some)
             .map_err(|e| e.to_string())
     }
 
-    fn serve(list: Vec<Piece>, place: usize, piece: Vec<u8>) -> std::io::Result<Self> {
+    fn serve(
+        list: Vec<Piece>,
+        headers: &Headers,
+        place: usize,
+        piece: Vec<u8>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let here = listener.local_addr()?;
         let secret = random_hex(16)?;
         let url = format!("http://{here}/{secret}/video.m3u8");
         let shared = Arc::new(Shared {
             list,
+            headers: headers.to_vec(),
             place,
             piece,
             secret,
@@ -156,7 +164,11 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             let back = shared.list[shared.place].start - shared.list[i].start;
             turn_back(&mut body, (back * 90_000.0).round() as u64);
         }
-        Some(i) => status = format!("302 Found\r\nLocation: {}", shared.list[i].url),
+        // mpv does not follow to another address (`NETWORK`).
+        Some(i) => match http::patient(&shared.list[i].url, &shared.headers) {
+            Ok(piece) => body = piece,
+            Err(_) => status = "502 Bad Gateway".into(),
+        },
         None if name == "video.m3u8" => body = own_list(&shared.list, shared.place).into_bytes(),
         None => status = "404 Not Found".into(),
     }
@@ -343,14 +355,26 @@ mod tests {
 
     #[test]
     fn mpv_gets_the_place_for_the_start() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut stream = server.accept().unwrap().0;
+            let mut asked = [0; 4096];
+            let count = stream.read(&mut asked).unwrap();
+            let asked = String::from_utf8_lossy(&asked[..count]).to_lowercase();
+            assert!(asked.starts_with("get /0 ") && asked.contains("x-key: secret"));
+            let answer = "HTTP/1.1 200 X\r\nContent-Length: 5\r\n\r\nfirst";
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
         let list: Vec<Piece> = (0..40)
             .map(|i| Piece {
                 start: f64::from(i) * 3.0,
                 length: 3.0,
-                url: format!("http://server/{i}"),
+                url: format!("http://{address}/{i}"),
             })
             .collect();
-        let relay = Relay::serve(list, 20, b"twenty".to_vec()).unwrap();
+        let relay =
+            Relay::serve(list, &[("X-Key", "secret".into())], 20, b"twenty".to_vec()).unwrap();
         let ask = |folder: &str, name: &str| {
             let mut stream = TcpStream::connect(relay.here).unwrap();
             let path = format!("{folder}/{name}");
@@ -364,13 +388,17 @@ mod tests {
         let get = |name: &str| ask(&folder, name);
         let own = get("video.m3u8");
         assert!(own.contains("\n1.ts\n") && own.contains("\n20.ts\n"));
-        assert!(own.contains("\nhttp://server/2\n") && !own.contains("server/20\n"));
+        assert!(own.contains(&format!("\nhttp://{address}/2\n")));
+        assert!(!own.contains(&format!("{address}/20\n")));
         // Until mpv has gone to its place.
         for name in ["0.ts", "1.ts", "20.ts"] {
             assert!(get(name).ends_with("twenty"), "{name}");
         }
 
-        assert!(get("0.ts").contains("302 Found\r\nLocation: http://server/0\r\n"));
+        let start = get("0.ts");
+        assert!(start.starts_with("HTTP/1.1 200") && start.ends_with("first"));
+        // The server is gone now.
+        assert!(get("1.ts").contains("502"));
         assert!(get("20.ts").ends_with("twenty"));
         assert!(get("99.ts").contains("404"));
     }
