@@ -305,10 +305,8 @@ impl Watch {
             let state = player.state();
             last = state.position.unwrap_or(last);
             let on = |name| client.get_property(name).ok().and_then(|v| v.as_bool()) == Some(true);
-            let number = |name| client.get_property(name).ok().and_then(|v| v.as_f64());
             let ended = on("eof-reached");
             let waiting = !ended && !state.paused && on("paused-for-cache");
-            let waiting = waiting.then(|| (last, number("demuxer-cache-time").unwrap_or(-1.0)));
             lost |= stall.look(waiting, Instant::now(), || {
                 let (device, account) = (self.device.clone(), self.account.clone());
                 background(move || server::signed_in(&device, &account).is_ok())

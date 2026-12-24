@@ -21,34 +21,26 @@ pub fn cut_off(position: f64, duration: Option<f64>) -> bool {
 
 #[derive(Default)]
 pub struct Stall {
-    /// Since when nothing came: the position, and how far the data goes.
-    since: Option<(Instant, (f64, f64))>,
+    since: Option<Instant>,
     asked: Option<(Instant, Receiver<bool>)>,
 }
 
 impl Stall {
-    /// Call often. `waiting`: the video stands still for want of data, at this
-    /// position and with data up to there. `ask` finds out in the background
-    /// whether the server is there. True when it is not, or gives nothing.
+    /// Call often. `waiting`: the video stands still for want of data. A
+    /// little of it can still come, so only the time counts. `ask` finds out
+    /// in the background whether the server is there. True when it is not, or
+    /// does not give enough.
     pub fn look(
         &mut self,
-        waiting: Option<(f64, f64)>,
+        waiting: bool,
         now: Instant,
         ask: impl FnOnce() -> Receiver<bool>,
     ) -> bool {
-        let Some(mark) = waiting else {
+        if !waiting {
             *self = Self::default();
             return false;
-        };
-        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        let since = match self.since {
-            Some((since, seen)) if near(seen.0, mark.0) && near(seen.1, mark.1) => since,
-            _ => {
-                self.since = Some((now, mark));
-                self.asked = None;
-                now
-            }
-        };
+        }
+        let since = *self.since.get_or_insert(now);
         if now.duration_since(since) >= GIVE_UP {
             return true;
         }
@@ -84,29 +76,29 @@ mod tests {
         let start = Instant::now();
         let mut stall = Stall::default();
         let mut asked = 0;
-        let mut look = |stall: &mut Stall, secs: u64, mark, here: bool| {
-            stall.look(mark, start + Duration::from_secs(secs), || {
+        let mut look = |stall: &mut Stall, secs: u64, waiting, here: bool| {
+            stall.look(waiting, start + Duration::from_secs(secs), || {
                 asked += 1;
                 let (send, answer) = channel();
                 send.send(here).unwrap();
                 answer
             })
         };
-        let at = Some((5.0, 5.2));
-        assert!(!look(&mut stall, 0, at, false));
-        assert!(!look(&mut stall, 9, at, false));
-        // A little data came, so it starts over.
-        assert!(!look(&mut stall, 12, Some((5.0, 5.9)), false));
-        assert!(!look(&mut stall, 20, at, false));
-        assert!(!look(&mut stall, 31, at, false));
-        assert!(look(&mut stall, 32, at, false));
+        assert!(!look(&mut stall, 0, true, false));
+        assert!(!look(&mut stall, 9, true, false));
+        // It went on for a moment, so it starts over.
+        assert!(!look(&mut stall, 10, false, false));
+        assert!(!look(&mut stall, 11, true, false));
+        assert!(!look(&mut stall, 20, true, false));
+        assert!(!look(&mut stall, 21, true, false));
+        assert!(look(&mut stall, 22, true, false));
         // It is there, so it gets more time, but not for ever.
         let mut stall = Stall::default();
         for secs in 0..60 {
-            assert!(!look(&mut stall, secs, at, true), "{secs}");
+            assert!(!look(&mut stall, secs, true, true), "{secs}");
         }
-        assert!(look(&mut stall, 60, at, true));
-        assert!(!look(&mut stall, 61, None, true));
+        assert!(look(&mut stall, 60, true, true));
+        assert!(!look(&mut stall, 61, false, true));
         assert!((3..9).contains(&asked), "{asked}");
     }
 }
