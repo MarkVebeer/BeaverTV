@@ -68,7 +68,7 @@ enum Msg {
     Episodes(String, Reply<Vec<Item>>),
     Item(Reply<Box<(Item, About)>>),
     /// Titles like the item with this id.
-    Similar(String, Vec<Item>),
+    Similar(String, Reply<Vec<Item>>),
     Collection(String, Reply<Vec<Item>>),
     Search(String, Reply<Vec<Row>>),
     /// The answer to a switch, and the account it was for.
@@ -480,7 +480,11 @@ impl Jellyfin {
                 let result = self.checked(result);
                 self.fin.on_search(&text, result);
             }
-            Msg::Similar(id, list) => self.fin.on_similar(&id, &list),
+            Msg::Similar(id, result) => {
+                if let Ok(list) = self.checked(result) {
+                    self.fin.on_similar(&id, &list);
+                }
+            }
             Msg::Marked(account, id, flag, result) => {
                 if self.in_use(&account) {
                     let result = result.map_err(|e| e.text);

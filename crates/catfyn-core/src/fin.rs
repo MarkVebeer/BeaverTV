@@ -513,6 +513,23 @@ impl Details {
         }
     }
 
+    /// Everything that the card did not know.
+    fn load(&self) -> Vec<FinEffect> {
+        let (item, id) = (&self.item, self.item.id.clone());
+        let titles = if self.is_collection() {
+            FinEffect::LoadCollection(id.clone())
+        } else {
+            // An episode has nothing like it, its series does.
+            let of = match item.kind() {
+                Kind::Episode | Kind::Season if !item.series_id.is_empty() => &item.series_id,
+                _ => &item.id,
+            };
+            let of = of.clone();
+            FinEffect::LoadSimilar { id: id.clone(), of }
+        };
+        vec![FinEffect::LoadItem(id), titles]
+    }
+
     pub fn is_collection(&self) -> bool {
         self.item.kind() == Kind::Collection
     }
@@ -889,8 +906,8 @@ impl Fin {
                 }],
                 _ => vec![],
             },
-            Some(Screen::Details(page)) if failed(&page.titles) => {
-                vec![FinEffect::LoadCollection(page.item.id.clone())]
+            Some(Screen::Details(page)) if matches!(page.titles, Scan::Idle | Scan::Failed(_)) => {
+                page.load()
             }
             _ => vec![],
         }
@@ -946,12 +963,6 @@ impl Fin {
     }
 
     fn open_details(&mut self, item: Item) -> Vec<FinEffect> {
-        let id = item.id.clone();
-        // An episode has nothing like it, its series does.
-        let of = match item.kind() {
-            Kind::Episode | Kind::Season if !item.series_id.is_empty() => item.series_id.clone(),
-            _ => id.clone(),
-        };
         let mut page = Details {
             button: DetailAction::Play,
             item,
@@ -960,15 +971,13 @@ impl Fin {
             in_titles: false,
             col: 0,
         };
-        let titles = if page.is_collection() {
+        if page.is_collection() {
             page.titles = Scan::Busy;
-            FinEffect::LoadCollection(id.clone())
-        } else {
-            FinEffect::LoadSimilar { id: id.clone(), of }
-        };
+        }
         page.button = page.actions()[0];
+        let effects = page.load();
         self.stack.push(Screen::Details(Box::new(page)));
-        vec![FinEffect::LoadItem(id), titles]
+        effects
     }
 
     pub fn open_series(&mut self, series: Item) -> Vec<FinEffect> {
@@ -3251,7 +3260,7 @@ mod tests {
 
     #[test]
     fn what_did_not_load_is_asked_for_again() {
-        let (mut f, a) = in_films();
+        let (mut f, _) = in_films();
         assert!(f.retry().is_empty());
         f.pages.values_mut().next().unwrap().items = Scan::Failed("off".into());
         assert!(matches!(f.retry()[..], [FinEffect::LoadLibrary(_)]));
@@ -3264,8 +3273,11 @@ mod tests {
         assert!(
             matches!(&f.retry()[..], [FinEffect::LoadEpisodes { season, .. }] if season == "se1")
         );
-        // The page itself shows no waiting for these.
-        assert!(matches!(f.handle(Down, &a)[..], []));
+        // A page that opened with what the card knew gets the rest later.
+        let eff = f.open_details(item("m1", "Movie"));
+        assert_eq!(f.retry(), eff);
+        f.on_similar("m1", &[]);
+        assert!(f.retry().is_empty());
     }
 
     #[test]

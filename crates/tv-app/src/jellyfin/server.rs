@@ -265,9 +265,9 @@ pub fn item(device: &str, a: &Account, id: &str) -> Reply<(Item, About)> {
     Ok((item, jf::parse_about(&body)))
 }
 
-/// Titles like this one. Nothing on an error: the page is fine without.
-pub fn similar(device: &str, a: &Account, id: &str) -> Vec<Item> {
-    items(device, a, &jf::similar_url(a, id, ROW_ITEMS)).unwrap_or_default()
+/// Titles like this one.
+pub fn similar(device: &str, a: &Account, id: &str) -> Reply<Vec<Item>> {
+    items(device, a, &jf::similar_url(a, id, ROW_ITEMS))
 }
 
 /// Set or take away a mark (watched, favorite).
