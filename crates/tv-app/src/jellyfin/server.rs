@@ -3,8 +3,8 @@
 //! `catfyn_core::jellyfin`; this file sends them and collects the results.
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
-use super::http::{self, Ask};
-use catfyn_core::fin::{HomeData, Row};
+use super::http::{self, Ask, Failure};
+use catfyn_core::fin::{self, HomeData, Row};
 use catfyn_core::jellyfin::{self as jf, About, Account, Flag, Item, Quick, Report, Server};
 use catfyn_core::quality::{self, Quality, Source};
 use std::path::Path;
@@ -19,51 +19,75 @@ const FOUND: usize = 30;
 const LATEST_ROWS: usize = 5;
 /// How often to ask whether the Quick Connect code is approved.
 const QUICK_POLL: Duration = Duration::from_secs(3);
-const EXPIRED: &str = "The code has expired";
+const CODE_EXPIRED: &str = "The code has expired";
+const NOT_JELLYFIN: &str = "There is no Jellyfin at this address";
+
+/// An answer, or why there is none.
+pub type Reply<T> = Result<T, Failure>;
 
 /// A request before there is an account.
-fn anonymous(device: &str, url: &str, ask: Ask) -> Result<String, String> {
-    http::request(url, ask, &jf::headers(device, None)).map(text)
+fn anonymous(device: &str, url: &str, ask: Ask) -> Reply<String> {
+    http::request(url, ask, &jf::headers(device, None))
+        .map(text)
+        .map_err(|e| match e.status {
+            // Every Jellyfin has the pages that are asked for here.
+            Some(404) => Failure::says(404, NOT_JELLYFIN),
+            _ => e,
+        })
 }
 
 /// A request with the account's token.
-fn call(device: &str, a: &Account, url: &str, ask: Ask) -> Result<String, String> {
-    http::request(url, ask, &jf::headers(device, Some(&a.token)))
-        .map(text)
-        .map_err(|e| {
-            if e == jf::friendly_error("401") {
-                // Here it is the saved sign-in, not something just typed.
-                "This sign-in has expired. Add the account again in the settings".into()
-            } else {
-                e
-            }
-        })
+fn call(device: &str, a: &Account, url: &str, ask: Ask) -> Reply<String> {
+    http::request(url, ask, &jf::headers(device, Some(&a.token))).map(text)
+}
+
+/// Only a sign-in that is no longer good gets 401 for the user's own pages.
+/// For others the user may lack a permission.
+fn own_page(device: &str, a: &Account, url: &str) -> Reply<String> {
+    call(device, a, url, Ask::Get).map_err(|e| match e.status {
+        Some(401) => Failure::says(401, fin::EXPIRED),
+        _ => e,
+    })
 }
 
 fn text(body: Vec<u8>) -> String {
     String::from_utf8_lossy(&body).into_owned()
 }
 
+/// Whether the server is there and still knows the user.
+pub fn signed_in(device: &str, a: &Account) -> Reply<()> {
+    own_page(device, a, &jf::user_url(a)).map(|_| ())
+}
+
 /// Items of a list request, marked with the server they came from.
-fn items(device: &str, a: &Account, url: &str) -> Result<Vec<Item>, String> {
-    let body = call(device, a, url, Ask::Get)?;
-    let mut list = jf::parse_items(&body).map_err(|e| e.to_string())?;
+fn items(device: &str, a: &Account, url: &str) -> Reply<Vec<Item>> {
+    listed(a, &call(device, a, url, Ask::Get)?)
+}
+
+fn listed(a: &Account, body: &str) -> Reply<Vec<Item>> {
+    // Another program can answer in the server's place.
+    let mut list = jf::parse_items(body)
+        .map_err(|_| Failure::says(200, "The answer was not from a Jellyfin server"))?;
     for item in &mut list {
         item.server = a.server.clone();
     }
     Ok(list)
 }
 
-pub fn login(device: &str, server: &Server, user: &str, password: &str) -> Result<Account, String> {
+pub fn login(device: &str, server: &Server, user: &str, password: &str) -> Reply<Account> {
     let body = jf::login_body(user, password);
-    let reply = anonymous(device, &jf::login_url(&server.address), Ask::Post(&body))?;
+    let url = jf::login_url(&server.address);
+    let reply = anonymous(device, &url, Ask::Post(&body)).map_err(|e| match e.status {
+        Some(401) => Failure::says(401, fin::WRONG_PASSWORD),
+        _ => e,
+    })?;
     account(server, &reply)
 }
 
 /// The account in the server's answer to a sign-in.
-fn account(server: &Server, reply: &str) -> Result<Account, String> {
+fn account(server: &Server, reply: &str) -> Reply<Account> {
     let (user_id, user_name, token) =
-        jf::parse_login(reply).ok_or("The server did not accept that")?;
+        jf::parse_login(reply).ok_or_else(|| Failure::says(200, NOT_JELLYFIN))?;
     Ok(Account {
         server: server.address.clone(),
         server_name: server.name.clone(),
@@ -75,16 +99,18 @@ fn account(server: &Server, reply: &str) -> Result<Account, String> {
 }
 
 /// Get a Quick Connect code. `None`: this server has it turned off.
-pub fn quick_start(device: &str, server: &Server) -> Result<Option<Quick>, String> {
+pub fn quick_start(device: &str, server: &Server) -> Reply<Option<Quick>> {
     let enabled = jf::quick_enabled_url(&server.address);
-    if anonymous(device, &enabled, Ask::Get)?.trim() != "true" {
-        return Ok(None);
+    match anonymous(device, &enabled, Ask::Get)?.trim() {
+        "true" => {}
+        "false" => return Ok(None),
+        _ => return Err(Failure::says(200, NOT_JELLYFIN)),
     }
     let start = jf::quick_start_url(&server.address);
     let reply = anonymous(device, &start, Ask::Post(""))?;
     jf::parse_quick(&reply)
         .map(Some)
-        .ok_or_else(|| "The server gave no code".into())
+        .ok_or_else(|| Failure::says(200, "The server gave no code"))
 }
 
 /// Wait until the user approves the code, then sign in. `None`: `stop` was
@@ -94,35 +120,47 @@ pub fn quick_finish(
     server: &Server,
     quick: &Quick,
     stop: &AtomicBool,
-) -> Option<Result<Account, String>> {
+) -> Option<Reply<Account>> {
     let started = Instant::now();
     loop {
         std::thread::sleep(QUICK_POLL);
         if stop.load(Ordering::Relaxed) {
             return None;
         }
-        match quick_approved(device, server, &quick.secret) {
-            Ok(true) => return Some(quick_login(device, server, &quick.secret)),
-            Ok(false) => {}
-            // The server forgets a code that has expired.
-            Err(e) if e == jf::friendly_error("404") => return Some(Err(EXPIRED.into())),
-            // The network may come back while the code is still good.
-            Err(_) => {}
+        let secret = &quick.secret;
+        let account = match quick_approved(device, server, secret) {
+            Ok(true) => quick_login(device, server, secret).map(Some),
+            Ok(false) => Ok(None),
+            Err(e) => Err(e),
+        };
+        match account {
+            Ok(Some(account)) => return Some(Ok(account)),
+            Ok(None) => {}
+            Err(e) => match e.status {
+                // The server forgets a code that has expired.
+                Some(404) => return Some(Err(Failure::says(404, CODE_EXPIRED))),
+                Some(status @ 400..500) => {
+                    let text = "The server did not accept the code";
+                    return Some(Err(Failure::says(status, text)));
+                }
+                // The server may come back while the code is still good.
+                _ => {}
+            },
         }
         if started.elapsed() > jf::QUICK_LIFETIME {
-            return Some(Err(EXPIRED.into()));
+            return Some(Err(Failure::says(404, CODE_EXPIRED)));
         }
     }
 }
 
-fn quick_approved(device: &str, server: &Server, secret: &str) -> Result<bool, String> {
+fn quick_approved(device: &str, server: &Server, secret: &str) -> Reply<bool> {
     let url = jf::quick_state_url(&server.address);
     let url = format!("{url}?{}", jf::quick_query(secret));
     let reply = anonymous(device, &url, Ask::Get)?;
     Ok(jf::parse_quick(&reply).is_some_and(|q| q.approved))
 }
 
-fn quick_login(device: &str, server: &Server, secret: &str) -> Result<Account, String> {
+fn quick_login(device: &str, server: &Server, secret: &str) -> Reply<Account> {
     let body = jf::quick_login_body(secret);
     let url = jf::quick_login_url(&server.address);
     let reply = anonymous(device, &url, Ask::Post(&body))?;
@@ -131,11 +169,17 @@ fn quick_login(device: &str, server: &Server, secret: &str) -> Result<Account, S
 
 // ------------------------------------------------------------------ browse
 
-/// Everything the first screen shows. A failing optional row is left empty;
-/// only an unreachable server is an error.
-pub fn home(device: &str, a: &Account) -> Result<HomeData, String> {
-    let libraries = jf::video_libraries(items(device, a, &jf::views_url(a))?);
-    let row = |url: String| move || items(device, a, &url).unwrap_or_default();
+/// Everything the first screen shows. A row that the server cannot make is left
+/// empty. When the server is gone in the middle, there is no answer at all.
+pub fn home(device: &str, a: &Account) -> Reply<HomeData> {
+    let views = own_page(device, a, &jf::views_url(a))?;
+    let libraries = jf::video_libraries(listed(a, &views)?);
+    let row = |url: String| {
+        move || match items(device, a, &url) {
+            Err(e) if e.status.is_none() => Err(e),
+            list => Ok(list.unwrap_or_default()),
+        }
+    };
     std::thread::scope(|s| {
         let resume = s.spawn(row(jf::resume_url(a, ROW_ITEMS)));
         let next_up = s.spawn(row(jf::next_up_url(a, ROW_ITEMS)));
@@ -149,19 +193,20 @@ pub fn home(device: &str, a: &Account) -> Result<HomeData, String> {
                 (l.name.clone(), list)
             })
             .collect();
+        let ended = |row: std::thread::ScopedJoinHandle<_>| row.join().unwrap_or(Ok(Vec::new()));
         Ok(HomeData {
-            resume: resume.join().unwrap_or_default(),
-            next_up: next_up.join().unwrap_or_default(),
+            resume: ended(resume)?,
+            next_up: ended(next_up)?,
             latest: latest
                 .into_iter()
-                .map(|(name, list)| (name, list.join().unwrap_or_default()))
-                .collect(),
+                .map(|(name, list)| Ok((name, ended(list)?)))
+                .collect::<Reply<_>>()?,
             libraries: libraries.clone(),
         })
     })
 }
 
-pub fn library(device: &str, a: &Account, lib: &Item) -> Result<Vec<Item>, String> {
+pub fn library(device: &str, a: &Account, lib: &Item) -> Reply<Vec<Item>> {
     let url = if lib.holds_collections() {
         jf::collections_url(a)
     } else {
@@ -171,12 +216,12 @@ pub fn library(device: &str, a: &Account, lib: &Item) -> Result<Vec<Item>, Strin
 }
 
 /// What is in a collection.
-pub fn collection(device: &str, a: &Account, id: &str) -> Result<Vec<Item>, String> {
+pub fn collection(device: &str, a: &Account, id: &str) -> Reply<Vec<Item>> {
     items(device, a, &jf::collection_url(a, id))
 }
 
 /// Titles with `text` in their name, a row for each kind that has some.
-pub fn search(device: &str, a: &Account, text: &str) -> Result<Vec<Row>, String> {
+pub fn search(device: &str, a: &Account, text: &str) -> Reply<Vec<Row>> {
     const KINDS: [(&str, &str); 4] = [
         ("Films", "Movie,Video,MusicVideo"),
         ("Series", "Series"),
@@ -190,9 +235,7 @@ pub fn search(device: &str, a: &Account, text: &str) -> Result<Vec<Row>, String>
         });
         let mut found = Vec::new();
         for (title, answer) in rows {
-            let items = answer
-                .join()
-                .unwrap_or_else(|_| Err("The search did not work".into()))?;
+            let items = answer.join().unwrap_or(Ok(Vec::new()))?;
             if !items.is_empty() {
                 found.push(Row {
                     title: title.into(),
@@ -205,25 +248,21 @@ pub fn search(device: &str, a: &Account, text: &str) -> Result<Vec<Row>, String>
     })
 }
 
-pub fn seasons(device: &str, a: &Account, series: &str) -> Result<Vec<Item>, String> {
+pub fn seasons(device: &str, a: &Account, series: &str) -> Reply<Vec<Item>> {
     items(device, a, &jf::seasons_url(a, series))
 }
 
-pub fn episodes(
-    device: &str,
-    a: &Account,
-    series: &str,
-    season: &str,
-) -> Result<Vec<Item>, String> {
+pub fn episodes(device: &str, a: &Account, series: &str, season: &str) -> Reply<Vec<Item>> {
     items(device, a, &jf::episodes_url(a, series, season))
 }
 
 /// One item with the user's own data (position, watched), and who made it.
-pub fn item(device: &str, a: &Account, id: &str) -> Option<(Item, About)> {
-    let body = call(device, a, &jf::item_url(a, id), Ask::Get).ok()?;
-    let mut item = jf::parse_single_item(&body)?;
+pub fn item(device: &str, a: &Account, id: &str) -> Reply<(Item, About)> {
+    let body = call(device, a, &jf::item_url(a, id), Ask::Get)?;
+    let mut item = jf::parse_single_item(&body)
+        .ok_or_else(|| Failure::says(200, "The server did not describe this title"))?;
     item.server = a.server.clone();
-    Some((item, jf::parse_about(&body)))
+    Ok((item, jf::parse_about(&body)))
 }
 
 /// Titles like this one. Nothing on an error: the page is fine without.
@@ -232,31 +271,57 @@ pub fn similar(device: &str, a: &Account, id: &str) -> Vec<Item> {
 }
 
 /// Set or take away a mark (watched, favorite).
-pub fn mark(device: &str, a: &Account, item: &str, flag: Flag, on: bool) -> Result<(), String> {
+pub fn mark(device: &str, a: &Account, item: &str, flag: Flag, on: bool) -> Reply<()> {
     let url = jf::mark_url(a, item, flag);
     let ask = if on { Ask::Post("") } else { Ask::Delete };
     call(device, a, &url, ask).map(|_| ())
 }
 
-/// Download a picture into the cache; returns the PNG's path. Pictures need
-/// no sign-in.
-pub fn fetch_image(cache: &Path, url: &str) -> Option<String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+/// What came of asking for a picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picture {
+    /// The path of its PNG.
+    Here(String),
+    /// The server has none.
+    Missing,
+    /// The server did not answer. It can later.
+    Later,
+}
+
+/// Download a picture into the cache. Pictures need no sign-in.
+pub fn fetch_image(cache: &Path, url: &str) -> Picture {
     let path = jf::image_cache_path(cache, url);
     if !crate::cache::cached(&path) {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));
-        let loaded = catfyn_core::mpv::is_playable_url(url)
-            && http::request(url, Ask::Get, &[]).is_ok_and(|png| std::fs::write(&tmp, png).is_ok())
-            && std::fs::rename(&tmp, &path).is_ok();
-        if !loaded {
-            let _ = std::fs::remove_file(&tmp);
-            return None;
+        if !catfyn_core::mpv::is_playable_url(url) {
+            return Picture::Missing;
+        }
+        let png = match http::request(url, Ask::Get, &[]) {
+            Ok(body) if body.starts_with(b"\x89PNG") => body,
+            Err(e) if e.status.is_none_or(|s| s >= 500) => return Picture::Later,
+            _ => return Picture::Missing,
+        };
+        if let Err(e) = keep(&path, &png) {
+            tv_platform::log!("could not keep a picture: {e}");
+            return Picture::Later;
         }
     }
-    Some(path.to_string_lossy().into_owned())
+    Picture::Here(path.to_string_lossy().into_owned())
+}
+
+/// Write a file in one step: nobody finds half a picture.
+fn keep(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));
+    std::fs::write(&tmp, data)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 // ---------------------------------------------------------------- playback
@@ -295,6 +360,7 @@ pub struct Wish {
     /// Dolby sound goes to an amplifier.
     pub amplifier: bool,
 }
+
 /// Look an item up for playing. Without an answer it still plays, from what
 /// the list said. The server converts it only when it is larger than wished.
 pub fn stream(device: &str, a: &Account, item: &Item, wish: &Wish) -> Stream {
@@ -307,7 +373,7 @@ pub fn stream(device: &str, a: &Account, item: &Item, wish: &Wish) -> Stream {
             call(device, a, &url, Ask::Post(body))
         };
         let info = ask(&jf::playback_info_body(a));
-        let trouble = info.as_ref().err().cloned();
+        let trouble = info.as_ref().err().map(|e| e.text.clone());
         let info = info.unwrap_or_default();
         let source = quality::parse_source(&info);
         let mut url = jf::stream_url(a, &item.id);
@@ -335,11 +401,10 @@ pub fn stream(device: &str, a: &Account, item: &Item, wish: &Wish) -> Stream {
             }
         }
         Stream {
-            item: fresh
-                .join()
-                .ok()
-                .flatten()
-                .map_or_else(|| item.clone(), |(fresh, _)| fresh),
+            item: match fresh.join() {
+                Ok(Ok((fresh, _))) => fresh,
+                _ => item.clone(),
+            },
             url,
             subs,
             trouble,
@@ -364,15 +429,20 @@ pub fn stop_converting(device: &str, a: &Account, session: &str) {
     let url = quality::stop_converting_url(a, device, session);
     let _ = call(device, a, &url, Ask::Delete);
 }
-/// The user's language and subtitle settings on the server.
-pub fn play_prefs(device: &str, a: &Account) -> jf::PlayPrefs {
-    call(device, a, &jf::user_url(a), Ask::Get)
-        .map(|body| jf::parse_play_prefs(&body))
-        .unwrap_or_default()
+
+/// The user's language and subtitle settings on the server. As the first
+/// request of a playback it also tells whether the server is there.
+pub fn play_prefs(device: &str, a: &Account) -> Reply<jf::PlayPrefs> {
+    match own_page(device, a, &jf::user_url(a)) {
+        Err(e) if matches!(e.status, None | Some(401)) => Err(e),
+        body => Ok(body
+            .map(|body| jf::parse_play_prefs(&body))
+            .unwrap_or_default()),
+    }
 }
 
 /// Every episode of a series, in order.
-pub fn series_episodes(device: &str, a: &Account, series: &str) -> Result<Vec<Item>, String> {
+pub fn series_episodes(device: &str, a: &Account, series: &str) -> Reply<Vec<Item>> {
     items(device, a, &jf::series_episodes_url(a, series))
 }
 
@@ -390,9 +460,9 @@ pub fn report(
     pos: f64,
     paused: bool,
     session: &str,
-) {
+) -> Reply<()> {
     let (url, body) = jf::report(a, kind, item, pos, paused, session);
-    let _ = call(device, a, &url, Ask::Post(&body));
+    call(device, a, &url, Ask::Post(&body)).map(|_| ())
 }
 
 #[cfg(test)]

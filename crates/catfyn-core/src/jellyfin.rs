@@ -170,6 +170,15 @@ pub fn normalize_address(input: &str) -> Option<String> {
     crate::mpv::is_playable_url(&with_scheme).then_some(with_scheme)
 }
 
+/// `https://host:port` of an address, or `None` when it has no host.
+pub fn origin(address: &str) -> Option<&str> {
+    let host = address.find("://")? + 3;
+    let end = address[host..]
+        .find(['/', '?', '#'])
+        .map_or(address.len(), |i| host + i);
+    (end > host).then(|| &address[..end])
+}
+
 // ----------------------------------------------------------------- accounts
 
 /// The kind of media server an account (and an item) belongs to.
@@ -506,27 +515,6 @@ pub fn parse_quick(text: &str) -> Option<Quick> {
         secret,
         approved: v.get("Authenticated").and_then(Json::as_bool) == Some(true),
     })
-}
-
-/// A server's error reply in a sentence for the TV.
-pub fn friendly_error(status_text: &str) -> String {
-    let t = status_text.to_ascii_lowercase();
-    if t.contains("401") || t.contains("unauthor") || t.contains("invalid user") {
-        "Wrong user name or password".into()
-    } else if t.contains("could not resolve") {
-        "Can't find the Jellyfin server. Check its address and the network".into()
-    } else if t.contains("couldn't connect")
-        || t.contains("could not connect")
-        || t.contains("failed to connect")
-    {
-        "Can't reach the Jellyfin server. Is it turned on?".into()
-    } else if t.contains("timed out") || t.contains("timeout") {
-        "The Jellyfin server took too long to answer".into()
-    } else if t.contains("error: 5") {
-        "The Jellyfin server is starting or has a problem. Try again soon".into()
-    } else {
-        "The server did not accept that".into()
-    }
 }
 
 const ITEM_FIELDS: &str =
@@ -1553,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn login_and_errors() {
+    fn login() {
         let body = login_body("o\"k", "p");
         assert_eq!(body, r#"{"Username":"o\"k","Pw":"p"}"#);
         let r = parse_login(
@@ -1562,14 +1550,6 @@ mod tests {
         .unwrap();
         assert_eq!(r, ("a1b2".into(), "ok".into(), "f00d".into()));
         assert!(parse_login(r#"{"User":{"Id":"x y"},"AccessToken":"t"}"#).is_none());
-        assert_eq!(
-            friendly_error("curl: (22) The requested URL returned error: 401"),
-            "Wrong user name or password"
-        );
-        assert_eq!(
-            friendly_error("curl: (7) Failed to connect"),
-            "Can't reach the Jellyfin server. Is it turned on?"
-        );
     }
 
     #[test]

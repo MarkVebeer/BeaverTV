@@ -133,7 +133,7 @@ impl Drop for Folder {
 
 fn library(got: &Got) -> (u16, Vec<u8>) {
     if got.path.contains("/Images/") {
-        return (200, vec![7; 150_000]);
+        return (200, [&b"\x89PNG"[..], &[7; 150_000]].concat());
     }
     if got.path.ends_with("/Views") {
         let view = |id: &str| {
@@ -163,7 +163,7 @@ fn requests_say_who_is_asking() {
     assert_eq!(collection("dev", &a, "c1").unwrap().len(), 16);
     mark("dev", &a, "m1", Flag::Watched, true).unwrap();
     mark("dev", &a, "m1", Flag::Watched, false).unwrap();
-    report("dev", &a, "m1", Report::Progress, 5.0, false, "");
+    report("dev", &a, "m1", Report::Progress, 5.0, false, "").unwrap();
     let got = fake.got();
     let methods: Vec<_> = got.iter().map(|g| g.method.as_str()).collect();
     assert_eq!(methods, ["GET", "POST", "DELETE", "POST"]);
@@ -273,16 +273,21 @@ fn signing_in() {
 }
 
 #[test]
-fn failures_read_as_before() {
+fn failures_say_what_is_wrong() {
     let status = |answer: Answer| {
         let fake = Fake::new(answer);
         let typed = login("dev", &fake.server(), "me", "x").unwrap_err();
-        (typed, collection("dev", &fake.account(), "c").unwrap_err())
+        (typed.text, home("dev", &fake.account()).unwrap_err())
     };
     let (typed, saved) = status(|_| (401, Vec::new()));
     assert_eq!(typed, "Wrong user name or password");
-    assert!(saved.starts_with("This sign-in has expired"), "{saved}");
+    assert_eq!((saved.status, &*saved.text), (Some(401), fin::EXPIRED));
+    // A program of another kind answers at the address.
+    let (typed, saved) = status(|_| (200, b"<html>".to_vec()));
+    assert_eq!(typed, NOT_JELLYFIN);
+    assert!(saved.text.contains("not from a Jellyfin"), "{saved:?}");
     let (_, broken) = status(|_| (503, Vec::new()));
+    let broken = broken.text;
     assert!(broken.contains("starting or has a problem"), "{broken}");
     // Nothing listens there any more.
     let port = {
@@ -294,12 +299,130 @@ fn failures_read_as_before() {
             server,
             ..Account::default()
         };
-        collection("dev", &a, "c").unwrap_err()
+        let failure = collection("dev", &a, "c").unwrap_err();
+        assert_eq!(failure.status, None);
+        failure.text
     };
     let off = at(format!("http://127.0.0.1:{port}"));
     assert!(off.starts_with("Can't reach"), "{off}");
     let unknown = at("http://no-such-server.invalid:8096".into());
     assert!(unknown.starts_with("Can't find"), "{unknown}");
+}
+
+#[test]
+fn the_sign_in_does_not_follow_a_redirect() {
+    let elsewhere = Fake::new(library);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let there = elsewhere.address.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 X\r\nLocation: {there}/web/\r\nContent-Length: 0\r\n\r\n"
+            );
+        }
+    });
+    let a = Account {
+        server: address,
+        token: "tok123".into(),
+        ..Account::default()
+    };
+    let failure = home("dev", &a).unwrap_err();
+    let moved = format!("The server has moved to {}. ", elsewhere.address);
+    assert!(failure.text.starts_with(&moved), "{}", failure.text);
+    assert!(elsewhere.got().is_empty());
+}
+
+#[test]
+fn half_a_home_screen_is_none() {
+    // The server cannot make one of the rows.
+    let fake = Fake::new(|got| match got.path.contains("Resume") {
+        true => (500, Vec::new()),
+        false => library(got),
+    });
+    let data = home("dev", &fake.account()).unwrap();
+    assert!(data.resume.is_empty() && data.next_up.len() == 16);
+    // It goes away before it has sent the rows.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        drop(listener);
+        let _ = stream.read(&mut [0; 4096]);
+        let body = String::from_utf8(
+            library(&Got {
+                path: "/Views".into(),
+                ..Got::default()
+            })
+            .1,
+        )
+        .unwrap();
+        let length = body.len();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 X\r\nContent-Length: {length}\r\n\r\n{body}"
+        );
+    });
+    let a = Account {
+        server: address,
+        ..Account::default()
+    };
+    assert_eq!(home("dev", &a).unwrap_err().status, None);
+}
+
+#[test]
+fn a_code_that_the_server_forgot_has_expired() {
+    let fake = Fake::new(|_| (404, Vec::new()));
+    let quick = Quick {
+        code: "1".into(),
+        secret: "AB12".into(),
+        approved: false,
+    };
+    let stop = AtomicBool::new(false);
+    let answer = quick_finish("dev", &fake.server(), &quick, &stop);
+    assert_eq!(answer.unwrap().unwrap_err().text, CODE_EXPIRED);
+}
+
+#[test]
+fn all_kept_connections_can_be_dead() {
+    // Restarted: it answered on several connections, and knows none of them.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut old = Vec::new();
+        for (n, mut stream) in listener.incoming().flatten().enumerate() {
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"Items\":[]}";
+            if n < 4 {
+                old.push(stream);
+                if old.len() < 4 {
+                    continue;
+                }
+                for stream in &mut old {
+                    let _ = stream.read(&mut [0; 4096]);
+                    let _ = stream.write_all(answer);
+                }
+                // The next request on any of them gets no answer.
+                for mut stream in old.drain(..) {
+                    std::thread::spawn(move || stream.read(&mut [0; 4096]));
+                }
+            } else {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer);
+            }
+        }
+    });
+    let a = Account {
+        server: address,
+        ..Account::default()
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| collection("dev", &a, "c").unwrap());
+        }
+    });
+    collection("dev", &a, "c").unwrap();
 }
 
 #[test]
@@ -326,17 +449,27 @@ fn a_closed_connection_is_opened_again() {
 #[test]
 fn pictures_go_to_the_cache() {
     let fake = Fake::new(|got| match got.path.as_str() {
-        "/good" => (200, vec![1, 200, 3]),
+        "/good" => (200, b"\x89PNG...".to_vec()),
+        "/page" => (200, b"<html>".to_vec()),
+        "/broken" => (503, Vec::new()),
         _ => (404, b"no".to_vec()),
     });
     let folder = Folder::new("pictures");
-    let path = fetch_image(&folder.0, &format!("{}/good", fake.address)).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), [1, 200, 3]);
-    assert!(fetch_image(&folder.0, &format!("{}/bad", fake.address)).is_none());
-    assert!(fetch_image(&folder.0, "file:///C:/Windows/win.ini").is_none());
+    let get = |name: &str| fetch_image(&folder.0, &format!("{}/{name}", fake.address));
+    let Picture::Here(path) = get("good") else {
+        panic!("no picture");
+    };
+    assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG...");
+    for name in ["bad", "page"] {
+        assert_eq!(get(name), Picture::Missing);
+    }
+    // It may have it when it is well again.
+    assert_eq!(get("broken"), Picture::Later);
+    let file = fetch_image(&folder.0, "file:///C:/Windows/win.ini");
+    assert_eq!(file, Picture::Missing);
     // The second time it comes from the disk, and nothing half-done is left.
-    assert!(fetch_image(&folder.0, &format!("{}/good", fake.address)).is_some());
-    assert_eq!(fake.got().len(), 2);
+    assert_eq!(get("good"), Picture::Here(path));
+    assert_eq!(fake.got().len(), 4);
     assert_eq!(
         std::fs::read_dir(folder.0.join("images")).unwrap().count(),
         1
@@ -379,7 +512,7 @@ fn jellyfin_speed() {
                 s.spawn(move || {
                     for i in 0..4 {
                         let url = format!("{server}/Items/{round}-{thread}-{i}/Images/Primary");
-                        assert!(fetch_image(folder, &url).is_some());
+                        assert!(matches!(fetch_image(folder, &url), Picture::Here(_)));
                     }
                 });
             }
