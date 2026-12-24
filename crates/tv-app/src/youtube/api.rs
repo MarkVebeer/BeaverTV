@@ -92,10 +92,14 @@ pub fn comments(
 ) -> Result<yt::Comments, String> {
     let t = token(refresh)?;
     let first;
+    // A video without comments has no token for them.
     let token_ = if token_.is_empty() {
         let body = yt::next_body(ctx, id).ok_or("not a video")?;
         let reply = request(&yt::endpoint_url("next"), Some(&body), t.as_deref())?;
-        first = yt::comments_token(&reply).ok_or("Comments are turned off")?;
+        let Some(token) = yt::comments_token(&reply) else {
+            return Ok(yt::Comments::default());
+        };
+        first = token;
         first.as_str()
     } else {
         token_

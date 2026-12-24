@@ -164,16 +164,17 @@ fn chat_json(msgs: &[yt::ChatMessage]) -> String {
 
 /// Fetches a page of comments: "first", or the token of the next one.
 pub fn send_comments(mpv: &Mpv, s: &Session, id: &str, page: &str) {
-    let page = if page == "first" { "" } else { page }.to_string();
-    let (mpv, ctx, refresh, id) = (
+    let (mpv, ctx, refresh, id, page) = (
         mpv.clone(),
         s.ctx.clone(),
         s.refresh.clone(),
         id.to_string(),
+        page.to_string(),
     );
     std::thread::spawn(move || {
-        let json = comments_json(api::comments(&ctx, &id, &page, refresh.as_deref()));
-        mpv.script("cattube-comments-data", &[&json]);
+        let token = if page == "first" { "" } else { &page };
+        let json = comments_json(api::comments(&ctx, &id, token, refresh.as_deref()));
+        mpv.osd("cattube-comments-data", &[&id, &page, &json]);
     });
 }
 

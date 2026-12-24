@@ -1,37 +1,22 @@
--- TV-style player controls for CatTube's player (mpv): OK brings the
--- controls, OK again pauses, like a normal TV player. Loaded by CatTube
--- with --script.
+-- The control bar over a YouTube video. The app loads it into mpv.
 --
---   controls hidden:  OK / Up         show the controls (Pause focused)
---                     Down            show controls, then browse related
---                                     videos below: arrows move, OK plays,
---                                     Up from the first row returns to
---                                     controls, Back returns to the video
---                     Left / Right    scrub 10 s back / forward
---                     Back            stop: `script-message tv-back`, the app
---                                     decides (mpv itself keeps running)
---   controls shown:   Left / Right    move over the buttons: Previous /
---                                     Next video on the left (when there
---                                     is one), −10 s / Pause / +10 s in the
---                                     middle, Subtitles / Audio / Stop right
---                     OK              press the button (Pause first)
---                     Up              focus the seek bar: Left / Right scrub
---                                     (10 s, 60 s when held), Down returns
+--   nothing shown:    OK / Up         show the controls, Pause selected
+--                     Down            show the controls; once more, the
+--                                     related videos
+--                     Left / Right    jump 10 s back / forward
+--                     Back            `script-message tv-back`: the app stops
+--   controls shown:   Left / Right    move over the buttons
+--                     OK              press the button
+--                     Up              the progress bar: Left / Right jump
+--                                     10 s, 60 s when held; Down returns
 --                     Back            hide the controls
---   The bar hides itself 4 s after the last key while playing; it stays
---   while paused.
---   Subtitles / Audio open a list drawn here: Up/Down move, OK
---   picks ("Off" first for subtitles), Back closes. External subtitle
---   files get their server names from --script-opts=cattube_osd-subs=a;b.
---   Up next: CatTube's player loop decides everything (when
---   the credits start, the countdown, "Are you still watching?") and tells
---   this script what to draw with `script-message-to cattube_osd
---   cattube-card next LABEL LEFT [THUMB W H] | count LEFT | still LABEL
---   [THUMB W H] | hide`. While the card shows, Left / Right move between its two
---   buttons, OK presses one, Back cancels; the choice goes back as
---   `script-message cattube-card-result play|cancel|continue|stop`. Every
---   key also sends `cattube-input` (the "still watching" counter). New
---   subtitle names for the next episode arrive as `cattube-subs A;B`.
+--   They hide 4 s after the last key while the video plays.
+--   Quality, Speed, Subtitles, Audio and Comments open a list on the right:
+--   Up / Down move, OK picks, Back closes.
+--   Up next: the app says what to draw (`cattube-card next TITLE LEFT |
+--   thumb PATH W H | count LEFT | hide`). Left / Right move between the two
+--   buttons, OK presses one, Back cancels. The choice goes back as
+--   `cattube-card-result play|cancel`.
 --
 -- Drawn as ASS on a 1920x1080 canvas (scaled by mpv), accent from
 -- --script-opts=cattube_osd-accent=RRGGBB.
@@ -41,7 +26,7 @@ local options = require "mp.options"
 local assdraw = require "mp.assdraw"
 local utils = require "mp.utils"
 
-local opts = { accent = "7c6cf0", subs = "", position_dir = "", auto_sub = "", subs_on = "no" }
+local opts = { accent = "7c6cf0", position_dir = "", auto_sub = "", subs_on = "no" }
 -- The empty function: a later change of script-opts lands in `opts` too.
 options.read_options(opts, "cattube_osd", function() end)
 
@@ -146,14 +131,9 @@ local function checkpoint(force, finished)
     end
 end
 
--- Names for external subtitle tracks, in the order they were added.
-local sub_names = {}
-for name in string.gmatch(opts.subs, "[^;]+") do
-    sub_names[#sub_names + 1] = name
-end
-
-local menu = nil -- { kind = "sub"|"audio", items = {...}, index = n }
-local card = nil -- { kind = "next"|"still", label, left, focus, thumb }
+local comments -- { items, more, asked, error }
+local menu = nil -- { kind, items, index, title }
+local card = nil -- { label, left, focus, thumb }
 
 local W, H = 1920, 1080
 local shown = false
@@ -198,7 +178,7 @@ mp.register_event("start-file", function()
 end)
 
 local open_menu -- defined below (the buttons table refers to it)
-local open_comments -- likewise
+local open_comments, comments_first -- likewise
 local toggle_chat -- likewise
 local chat_on = false -- a live video's chat shows on the right
 
@@ -358,7 +338,7 @@ local function set_osd(text)
 end
 
 -- SponsorBlock segments of the playing video ({from, to} seconds), sent
--- by CatTube for each video ("cattube-segments 31.2-61.5,90-95").
+-- by the app for each video ("cattube-segments 31.2-61.5,90-95").
 local segments = {}
 mp.register_script_message("cattube-segments", function(list)
     segments = {}
@@ -372,7 +352,7 @@ local function chapter_title()
     local list = mp.get_property_native("chapter-list", {})
     local c = list[i + 1]
     if c and c.title and c.title ~= "" then
-        return c.title:gsub("[{}]", "")
+        return clean(c.title)
     end
     return nil
 end
@@ -449,7 +429,7 @@ local function draw_timeline(a, pos, dur)
     -- Times.
     a:new_event()
     local chapter = chapter_title()
-    a:append(string.format("{\\an7\\pos(120,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(pos) .. (chapter and ("  ·  " .. chapter) or "")))
+    a:append(string.format("{\\an7\\pos(120,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", fit(clock(pos) .. (chapter and ("  ·  " .. chapter) or ""), 30, 1400)))
     a:new_event()
     a:append(string.format("{\\an9\\pos(1800,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
 end
@@ -479,17 +459,8 @@ render = function()
 
     local a = assdraw.ass_new()
     draw_shade(a)
-    -- Title: "Series · S1:E3 · Name" becomes a small "Series · S1:E3"
-    -- over the episode's name.
-    local clean = title:gsub("[{}]", "")
-    local series, ep, name = clean:match("^(.-) · (S%d+:E%d+) · (.+)$")
-    if series then
-        a:new_event()
-        a:append("{\\an1\\pos(120,792)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. series .. " · " .. ep)
-        clean = name
-    end
     a:new_event()
-    a:append("{\\an1\\pos(120,846)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. clean)
+    a:append("{\\an1\\pos(120,846)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. fit(clean(title), 44, 1400))
     -- When it ends, like a TV guide (a stream: that it is live).
     if mp.get_property("metadata/by-key/ytdl_is_live", "") == "true" then
         a:new_event()
@@ -563,11 +534,8 @@ local LANGS = {
     id = "Indonesian", vie = "Vietnamese", vi = "Vietnamese",
 }
 
-local function track_label(t, external_n)
+local function track_label(t)
     local label = t.title
-    if (not label or label == "") and t.external and sub_names[external_n] then
-        label = sub_names[external_n]
-    end
     if not label or label == "" then
         label = t.lang and t.lang ~= "" and (LANGS[t.lang:lower()] or t.lang) or ("Track " .. tostring(t.id))
     end
@@ -576,7 +544,7 @@ local function track_label(t, external_n)
 end
 
 -- The highest qualities offered; a change reloads the video where it is
--- (CatTube does that).
+-- (the app does that).
 local QUALITIES = { { "Best", 0 }, { "4K", 2160 }, { "1440p", 1440 }, { "1080p", 1080 }, { "720p", 720 }, { "480p", 480 } }
 
 -- What YouTube would call the picture playing: by its width for wide
@@ -599,7 +567,7 @@ local function build_menu(kind)
     if kind == "speed" then
         items = speeds.items()
     elseif kind == "quality" then
-        -- The cap in use, from the format CatTube asked yt-dlp for.
+        -- The cap in use, from the format the app asked yt-dlp for.
         local cap = tonumber((mp.get_property("ytdl-format", "")):match("height<=(%d+)")) or 0
         for _, q in ipairs(QUALITIES) do
             items[#items + 1] = { label = q[1], id = tostring(q[2]), selected = q[2] == cap }
@@ -619,12 +587,10 @@ local function build_menu(kind)
     if kind == "sub" then
         items[1] = { label = "Off", id = "no", selected = current == "no" }
     end
-    local external_n = 0
     for _, t in ipairs(tracks) do
         if (kind == "sub" and t.type == "sub") or (kind == "audio" and t.type == "audio") then
-            if t.external then external_n = external_n + 1 end
             items[#items + 1] = {
-                label = track_label(t, external_n),
+                label = track_label(t),
                 id = tostring(t.id),
                 selected = t.selected == true,
                 lang = t.lang,
@@ -650,7 +616,11 @@ open_menu = function(kind)
 end
 
 local function menu_pick()
-    if menu.kind == "comments" then return end
+    if menu.kind == "comments" then
+        if comments.error then comments_first() end
+        render()
+        return
+    end
     local it = menu.items[menu.index]
     if not it then menu = nil; render(); return end
     if subtitles.turn(it, 0) then return end
@@ -673,46 +643,47 @@ end
 
 -- ------------------------------------------------------------ comments
 
--- A video's comments, fetched by CatTube page by page ("cattube-comments
--- first|<token>" → "cattube-comments-data <json>").
+-- The app fetches them page by page: `cattube-comments PAGE`, where PAGE is
+-- "first" or what the page before said comes next, is answered with
+-- `cattube-comments-data VIDEO PAGE JSON`.
+local function no_comments_yet()
+    comments = { items = {}, more = "", asked = nil, error = nil }
+end
+no_comments_yet()
 
-local comments = { path = nil, items = {}, more = "", loading = false, error = nil }
-
-local function comments_request(arg)
-    comments.loading = true
-    mp.commandv("script-message", "cattube-comments", arg)
+local function comments_request(page)
+    comments.asked = page
+    mp.commandv("script-message", "cattube-comments", page)
 end
 
-mp.register_script_message("cattube-comments-data", function(json)
-    comments.loading = false
+comments_first = function()
+    if #comments.items == 0 and not comments.asked then comments_request("first") end
+end
+
+mp.register_script_message("cattube-comments-data", function(id, page, json)
+    -- An answer for the video before, or a second one for the same page.
+    if id ~= current_video or page ~= comments.asked then return end
+    comments.asked = nil
     local d = utils.parse_json(json or "")
-    if not d then
-        comments.error = "YouTube didn't answer properly"
-    elseif d.error then
-        comments.error = d.error
-    else
+    comments.error = not d and "YouTube didn't answer properly" or d and d.error or nil
+    if not comments.error then
         for _, c in ipairs(d.list or {}) do
             comments.items[#comments.items + 1] = c
         end
         comments.more = d.more or ""
-        comments.error = nil
     end
     if menu and menu.kind == "comments" then render() end
 end)
 
 open_comments = function()
-    local path = mp.get_property("path", "")
-    if comments.path ~= path then
-        comments = { path = path, items = {}, more = "", loading = false, error = nil }
-        comments_request("first")
-    end
+    comments_first()
     menu = { kind = "comments", items = comments.items, index = 1 }
     render()
 end
 
 -- Near the end of the list: the next page.
 local function comments_moved()
-    if menu.index >= #menu.items - 2 and comments.more ~= "" and not comments.loading then
+    if menu.index >= #menu.items - 2 and comments.more ~= "" and not comments.asked then
         comments_request(comments.more)
     end
 end
@@ -753,12 +724,19 @@ local function render_comments(a)
     a:new_event()
     a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs34\\b1\\1c&HFFFFFF&\\1a&H00&}Comments", px + 32, py + 28))
     local n = #menu.items
-    local function note(text)
-        a:new_event()
-        a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs26\\1c&HFFFFFF&\\1a&H50&}%s", px + 32, py + 100, text))
-    end
     if n == 0 then
-        note(comments.error and comments.error:gsub("[{}\\]", "") or "Loading comments…")
+        local lines = { "This video has no comments" }
+        if comments.asked then
+            lines = { "Loading comments…" }
+        elseif comments.error then
+            lines = wrap(clean(comments.error), 26, pw - 64, 3)
+            lines[#lines + 1] = "Press OK to try again"
+        end
+        for i, line in ipairs(lines) do
+            a:new_event()
+            a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs26\\1c&HFFFFFF&\\1a&H50&}%s",
+                px + 32, py + 64 + i * 36, line))
+        end
         return
     end
     a:new_event()
@@ -768,7 +746,7 @@ local function render_comments(a)
     local tw = pw - 88
     for i = menu.index, n do
         local c = menu.items[i]
-        local text = (c.t or ""):gsub("[{}\\]", "")
+        local text = clean(c.t)
         local lines = wrap(text, 24, tw, i == menu.index and 9 or 4)
         local h = 36 + #lines * 32 + 22
         if y + h > bottom and i > menu.index then break end
@@ -784,7 +762,7 @@ local function render_comments(a)
         if c.r and c.r > 0 then meta = meta .. "  ·  " .. c.r .. (c.r == 1 and " reply" or " replies") end
         a:new_event()
         a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs24\\b1\\1c&HFFFFFF&\\1a&H00&}%s{\\b0\\1a&H70&}   %s",
-            px + 48, y, (c.a or ""):gsub("[{}\\]", ""), meta:gsub("[{}\\]", "")))
+            px + 48, y, clean(c.a), clean(meta)))
         for li, line in ipairs(lines) do
             a:new_event()
             a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs24\\1c&HFFFFFF&\\1a&H%s&}%s",
@@ -793,7 +771,7 @@ local function render_comments(a)
         y = y + h
         if y > bottom then break end
     end
-    if comments.loading then
+    if comments.asked then
         a:new_event()
         a:append(string.format("{\\an1\\pos(%d,%d)\\bord0\\shad0\\fs22\\1c&HFFFFFF&\\1a&H60&}Loading more…", px + 48, py + ph - 12))
     end
@@ -801,7 +779,7 @@ end
 
 -- ------------------------------------------------------------ live chat
 
--- Messages arrive from CatTube while the chat is on
+-- Messages arrive from the app while the chat is on
 -- ("cattube-chat-data [{a, t, p}]"), newest last.
 local chat_messages = {}
 
@@ -837,9 +815,9 @@ render_chat = function(a)
     local blocks, y = {}, bottom - 20
     for i = #chat_messages, 1, -1 do
         local m = chat_messages[i]
-        local author = (m.a or ""):gsub("[{}\\]", "")
-        local paid = (m.p or "") ~= "" and ("  " .. m.p:gsub("[{}\\]", "")) or ""
-        local lines = wrap(author .. paid .. "  " .. (m.t or ""):gsub("[{}\\]", ""), 22, pw - 48, 3)
+        local author = clean(m.a)
+        local paid = (m.p or "") ~= "" and ("  " .. clean(m.p)) or ""
+        local lines = wrap(author .. paid .. "  " .. clean(m.t), 22, pw - 48, 3)
         local h = #lines * 30 + 10
         if y - h < top + 20 then break end
         y = y - h
@@ -907,8 +885,7 @@ render_menu = function(a)
             a:round_rect_cw(px + 38, y + (rh - 8) / 2 - 7, px + 52, y + (rh - 8) / 2 + 7, 7)
             a:draw_stop()
         end
-        local label = it.label:gsub("[{}]", "")
-        if #label > 34 then label = label:sub(1, 33) .. "…" end
+        local label = fit(clean(it.label), 28, pw - 110)
         a:new_event()
         a:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs28\\b%d\\1c&H%s&\\1a&H00&}%s",
             px + 70, math.floor(y + (rh - 8) / 2), focused and 1 or 0,
@@ -995,21 +972,14 @@ render_card = function(a)
     place_thumb(tx, ty)
     local cx = tx + TW + 28
     local cw = CW - (cx - x) - 28
-    local heading, label, b1, b2
-    if card.kind == "still" then
-        heading = "Are you still watching?"
-        b1, b2 = "Continue", "Stop"
-    else
-        heading = "Up next in " .. tostring(card.left or 0)
-        b1, b2 = "Play now", "Cancel"
-    end
-    label = fit(clean(card.label), 30, cw)
+    local heading = "Up next in " .. card.left
+    local label = fit(clean(card.label), 30, cw)
     a:new_event()
     a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs24\\1c&HFFFFFF&\\1a&H50&}%s", cx, y + 26, heading))
     a:new_event()
     a:append(string.format("{\\an7\\pos(%d,%d)\\bord0\\shad0\\fs30\\b1\\1c&HFFFFFF&\\1a&H00&}%s", cx, y + 60, label))
-    pill(a, cx, y + 124, 196, 52, b1, card.focus == 1)
-    pill(a, cx + 210, y + 124, 160, 52, b2, card.focus == 2)
+    pill(a, cx, y + 124, 196, 52, "Play now", card.focus == 1)
+    pill(a, cx + 210, y + 124, 160, 52, "Cancel", card.focus == 2)
 end
 
 local function card_result(r)
@@ -1027,17 +997,11 @@ mp.register_script_message("cattube-card", function(cmd, a1, a2, a3, a4, a5)
         if a3 and a3 ~= "" and tonumber(a4) and tonumber(a5) then
             thumb = { path = a3, w = tonumber(a4), h = tonumber(a5) }
         end
-        card = { kind = "next", label = a1, left = tonumber(a2) or 0, focus = 1, thumb = thumb }
+        card = { label = a1, left = tonumber(a2) or 0, focus = 1, thumb = thumb }
     elseif cmd == "thumb" and card and a1 and tonumber(a2) and tonumber(a3) then
         card.thumb = {path=a1, w=tonumber(a2), h=tonumber(a3)}
     elseif cmd == "count" and card then
         card.left = tonumber(a1) or card.left
-    elseif cmd == "still" then
-        local thumb = card and card.thumb or nil
-        if a2 and a2 ~= "" and tonumber(a3) and tonumber(a4) then
-            thumb = { path = a2, w = tonumber(a3), h = tonumber(a4) }
-        end
-        card = { kind = "still", label = a1, focus = 1, thumb = thumb }
     elseif cmd == "hide" then
         card_hide()
     end
@@ -1052,30 +1016,13 @@ mp.register_script_message("cattube-episodes", function(has_prev, has_next)
     if shown then render() end
 end)
 
--- Subtitle names of the next episode's external tracks (same player).
-mp.register_script_message("cattube-subs", function(names)
-    sub_names = {}
-    for name in string.gmatch(names or "", "[^;]+") do
-        sub_names[#sub_names + 1] = name
-    end
-end)
-
 local function card_ok()
-    if card.kind == "still" then
-        card_result(card.focus == 1 and "continue" or "stop")
-    else
-        card_result(card.focus == 1 and "play" or "cancel")
-    end
+    card_result(card.focus == 1 and "play" or "cancel")
 end
 
 local function card_move(dir)
     card.focus = (dir < 0) and 1 or 2
     render()
-end
-
--- Every key counts as "someone is watching".
-local function notify()
-    mp.commandv("script-message", "cattube-input")
 end
 
 local function stop_timers()
@@ -1249,7 +1196,12 @@ render_related = function(a)
         no_pictures()
         a:new_event()
         a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs36\\1c&HFFFFFF&\\1a%s}%s",
-            W / 2, RY + 240, alpha(0.7 * show), clean(related.error)))
+            W / 2, RY + 240, alpha(0.7 * show), fit(clean(related.error), 36, W - 240)))
+        if related.retry then
+            a:new_event()
+            a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a%s}Press OK to try again",
+                W / 2, RY + 296, alpha(0.5 * show)))
+        end
         return
     end
     -- Empty cards stand in until YouTube has answered.
@@ -1358,9 +1310,9 @@ mp.register_script_message("cattube-related-data", function(id, json, request)
     local d = utils.parse_json(json or "")
     related.loading = false
     if not d then
-        related.error = "YouTube didn't answer properly"
+        related.error, related.retry = "YouTube didn't answer properly", true
     elseif d.error then
-        related.error = d.error
+        related.error, related.retry = d.error, true
     else
         related.items = d.list or {}
         related.atlas = d.atlas
@@ -1374,10 +1326,14 @@ end)
 mp.register_script_message("cattube-video", function(id)
     current_video = id or ""
     subtitles.new_video()
+    no_comments_yet()
+    if menu and menu.kind == "comments" then menu = nil; render() end
     if related then related_close() end
 end)
 mp.register_event("file-loaded", function()
     if related then related_close() end
+    -- The app does not hear a question while a video opens.
+    if comments.asked then comments_request(comments.asked) end
     add_auto_caption()
 end)
 
@@ -1407,7 +1363,7 @@ local function related_key(key)
             checkpoint(true, false)
             mp.commandv("script-message", "cattube-related-pick", it.id, it.t or "", it.c or "")
             related_close()
-        elseif related.error then
+        elseif related.retry then
             related_open()
         end
         return true
@@ -1421,7 +1377,6 @@ local function related_key(key)
 end
 
 local function on_ok()
-    notify()
     if card then card_ok(); return end
     if skip.on_top() then skip.now(); return end
     if related_key("ok") then return end
@@ -1450,7 +1405,6 @@ local function scrub(dir)
 end
 
 local function on_left()
-    notify()
     if card then card_move(-1); return end
     if related_key("left") then return end
     if menu then subtitles.turn(menu.items[menu.index], -1); return end
@@ -1466,7 +1420,6 @@ local function on_left()
 end
 
 local function on_right()
-    notify()
     if card then card_move(1); return end
     if related_key("right") then return end
     if menu then subtitles.turn(menu.items[menu.index], 1); return end
@@ -1482,14 +1435,8 @@ local function on_right()
 end
 
 local function on_up()
-    notify()
     if card then return end
     if related_key("up") then return end
-    if menu and menu.kind == "comments" then
-        menu.index = math.max(1, menu.index - 1)
-        render()
-        return
-    end
     if menu then
         menu.index = math.max(1, menu.index - 1)
         render()
@@ -1509,7 +1456,6 @@ local function on_up()
 end
 
 local function on_down()
-    notify()
     if card then return end
     if related_key("down") then return end
     if menu and menu.kind == "comments" then
@@ -1538,7 +1484,6 @@ local function on_down()
 end
 
 local function on_back()
-    notify()
     checkpoint(true, false)
     if card then card_result("cancel"); return end
     if skip.on_top() then skip.close(); render(); return end

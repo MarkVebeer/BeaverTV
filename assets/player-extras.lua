@@ -1,10 +1,11 @@
 -- What both control bars share: a line about what just happened, the offer to
--- skip a part of the video, the size and delay of the subtitles, and the speed. The app puts this file in the place of
--- the line `--@include player-extras.lua` (`playback::script`).
+-- skip a part of the video, the size and delay of the subtitles, and the
+-- speed. The app puts this file in the place of the line
+-- `--@include player-extras.lua` (`playback::script`).
 --
--- Uses from the script around it: open_menu, W, H, ACCENT, NAME ("cattube" or "catfyn"),
--- rect, fit, text_width, clean, show_button, render, and bare (nothing but the
--- video shows).
+-- It uses from the script around it: open_menu, W, H, ACCENT, NAME ("cattube"
+-- or "catfyn"), rect, fit, text_width, clean, show_button, render, and bare
+-- (nothing but the video shows).
 --
 --   NAME-toast TEXT        show a line for 2.5 s
 --   NAME-skip offer LABEL  a part starts that can be skipped ("Skip intro")

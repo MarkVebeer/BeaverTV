@@ -549,7 +549,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             extras::offer_chat(&mpv, &cur.id, &s.region, &chat_token);
         }
         // Stops the chat with the video, on every way out of this block.
-        let chat = ChatSwitch(Arc::new(AtomicBool::new(false)));
+        let mut chat: Option<ChatSwitch> = None;
 
         let mut skipper = Skipper::default();
         let mut place = (start, None::<f64>);
@@ -743,12 +743,14 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 Some("on") => {
                     let token = chat_token.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if let Some(token) = token
-                        && !chat.0.swap(true, Ordering::SeqCst)
+                        && chat.is_none()
                     {
-                        extras::follow_chat(&mpv, token, s.region.clone(), chat.0.clone());
+                        let on = Arc::new(AtomicBool::new(true));
+                        extras::follow_chat(&mpv, token, s.region.clone(), on.clone());
+                        chat = Some(ChatSwitch(on));
                     }
                 }
-                Some("off") => chat.0.store(false, Ordering::SeqCst),
+                Some("off") => chat = None,
                 _ => {}
             }
             if let Some(page) = messages.want("cattube-comments") {
@@ -902,7 +904,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             }
             let answer = messages.want("cattube-card-result");
             if let Some(until) = card_until {
-                if matches!(answer, Some("cancel" | "stop")) {
+                if matches!(answer, Some("cancel")) {
                     ended.positions.push((cur.id.clone(), place.0, place.1));
                     return Ok(Exit::Back);
                 }
@@ -950,6 +952,8 @@ fn playing_height(mpv: &Mpv, limit: u32) -> u32 {
     }
 }
 
+/// On until it is dropped. Each start of the chat has its own, so a thread
+/// that still waits for YouTube never goes on beside the next one.
 struct ChatSwitch(Arc<AtomicBool>);
 
 impl Drop for ChatSwitch {
@@ -972,13 +976,8 @@ mod tests {
 
     #[test]
     fn the_newest_message_counts() {
-        let m = messages(&[
-            &["cattube-quality", "720"],
-            &["cattube-input"],
-            &["cattube-quality", "1080"],
-        ]);
+        let m = messages(&[&["cattube-quality", "720"], &["cattube-quality", "1080"]]);
         assert_eq!(m.want("cattube-quality"), Some("1080"));
-        assert_eq!(m.want("cattube-input"), None);
         assert_eq!(m.want("cattube-chat"), None);
     }
 
