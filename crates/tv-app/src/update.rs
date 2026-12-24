@@ -134,7 +134,9 @@ pub fn launch(update: &Update, setup: &Path) -> Result<(), Failure> {
     if sum != update.sum {
         return Err(failed(DAMAGED, &format!("the installer is now {sum}")));
     }
+    // How this start draws is no matter for the one after the update.
     std::process::Command::new(setup)
+        .env_remove(crate::restart::RENDERER)
         .spawn()
         .map(drop)
         .map_err(|e| failed(NOT_OPENED, &e))
