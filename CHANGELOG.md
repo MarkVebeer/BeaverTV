@@ -12,6 +12,7 @@ This version has no new functions. It makes the app hold up when something goes 
 - **Updates show their progress**, and can be tried again when the download fails.
 - Messages say what is wrong and what to do: whether a server is off, slow, has moved, or is not a Jellyfin server, and why a game in Moonlight did not start.
 - Jellyfin: the player shows the series above the name of the episode.
+- Jellyfin: Left and Right stop at the ends of the control bar, as in YouTube.
 
 ### Fixed
 

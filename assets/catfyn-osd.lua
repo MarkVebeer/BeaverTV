@@ -832,7 +832,7 @@ local function on_left()
     if shown and on_bar then
         scrub(-1)
     elseif shown then
-        focus = (focus - 2) % #visible_buttons() + 1
+        focus = math.max(1, focus - 1)
         render()
         arm_hide()
     else
@@ -847,7 +847,7 @@ local function on_right()
     if shown and on_bar then
         scrub(1)
     elseif shown then
-        focus = focus % #visible_buttons() + 1
+        focus = math.min(#visible_buttons(), focus + 1)
         render()
         arm_hide()
     else
