@@ -1079,17 +1079,6 @@ impl Item {
             &self.name
         }
     }
-
-    /// Line under the title: "S1 · E3 · Name", a year, or "".
-    pub fn subtitle(&self) -> String {
-        match self.kind() {
-            Kind::Episode => match self.episode_label() {
-                Some(l) => format!("{l} · {}", self.name),
-                None => self.name.clone(),
-            },
-            _ => self.year.map(|y| y.to_string()).unwrap_or_default(),
-        }
-    }
 }
 
 fn num(v: &Json, k: &str) -> Option<f64> {

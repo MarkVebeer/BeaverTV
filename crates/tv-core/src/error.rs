@@ -14,17 +14,6 @@ impl Error {
             message: message.into(),
         }
     }
-
-    /// Prefix the message with context, e.g. `"sign-in: no answer"`.
-    pub fn context(self, context: impl fmt::Display) -> Self {
-        Self {
-            message: format!("{context}: {}", self.message),
-        }
-    }
-
-    pub fn message(&self) -> &str {
-        &self.message
-    }
 }
 
 impl fmt::Display for Error {
@@ -49,15 +38,4 @@ macro_rules! bail {
     ($($arg:tt)*) => {
         return Err($crate::error::Error::msg(format!($($arg)*)))
     };
-}
-
-/// Extension trait to attach context to any `Result` whose error is displayable.
-pub trait ResultExt<T> {
-    fn context(self, context: impl fmt::Display) -> Result<T>;
-}
-
-impl<T, E: fmt::Display> ResultExt<T> for std::result::Result<T, E> {
-    fn context(self, context: impl fmt::Display) -> Result<T> {
-        self.map_err(|e| Error::msg(format!("{context}: {e}")))
-    }
 }

@@ -146,7 +146,7 @@ mod tests {
             .run()
             .unwrap_err();
         assert_eq!(
-            error.message(),
+            error.to_string(),
             "definitely-not-a-real-tool-xyz is not installed"
         );
     }

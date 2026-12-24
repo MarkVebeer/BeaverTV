@@ -189,10 +189,6 @@ impl Osk {
         OskEvent::Edited
     }
 
-    pub fn page(&self) -> Page {
-        self.page
-    }
-
     /// Text as it should be displayed (bullets when masked).
     pub fn display_text(&self) -> String {
         if self.masked {
@@ -462,10 +458,10 @@ mod tests {
         let key = k.focused_key();
         assert_eq!(key.kind, KeyKind::Shift, "{key:?}");
         k.handle(Action::Ok);
-        assert_eq!(k.page(), Page::Upper);
+        assert_eq!(k.page, Page::Upper);
         k.handle(Action::Up); // row 3, upper
         k.handle(Action::Ok);
-        assert_eq!(k.page(), Page::Lower);
+        assert_eq!(k.page, Page::Lower);
         assert_eq!(k.text(), "qwZ");
     }
 
@@ -562,7 +558,7 @@ mod tests {
         k.set_focus(1, 6);
         k.handle(Action::OkLong);
         k.handle(Action::Ok);
-        assert_eq!((k.text(), k.page()), ("őxÚ", Page::Lower));
+        assert_eq!((k.text(), k.page), ("őxÚ", Page::Lower));
     }
 
     #[test]

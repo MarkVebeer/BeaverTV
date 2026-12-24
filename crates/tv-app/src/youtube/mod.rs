@@ -477,7 +477,6 @@ impl YouTube {
                             Ok(()) => match r {
                                 ytc::Rating::Like => "Liked".into(),
                                 ytc::Rating::Dislike => "Disliked".into(),
-                                ytc::Rating::None => "Rating removed".into(),
                             },
                             Err(e) => e,
                         })

@@ -176,12 +176,11 @@ fn items_parse() {
     let e = &items[0];
     assert_eq!(e.kind(), Kind::Episode);
     assert_eq!(e.title(), "Show");
-    assert_eq!(e.subtitle(), "S1 · E2 · Pilot");
     assert_eq!(e.progress(), Some(0.25));
     assert_eq!(e.backdrop_item.as_deref(), Some("s1"));
     assert!(e.playable() && e.has_primary);
     let m = &items[1];
-    assert_eq!((m.kind(), m.subtitle().as_str()), (Kind::Movie, "2024"));
+    assert_eq!((m.kind(), m.year), (Kind::Movie, Some(2024)));
     assert_eq!(m.backdrop_item.as_deref(), Some("m1"));
     assert_eq!(m.pills(), ["2024", "1 h 45 min", "PG-13", "★ 7.8"]);
     // Latest replies are a bare array.

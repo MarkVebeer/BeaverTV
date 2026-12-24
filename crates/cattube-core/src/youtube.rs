@@ -763,12 +763,11 @@ pub fn next_body(ctx: &str, video_id: &str) -> Option<String> {
     })
 }
 
-/// Like, dislike or take either back.
+/// Like or dislike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rating {
     Like,
     Dislike,
-    None,
 }
 
 /// (endpoint, body) for rating a video.
@@ -776,7 +775,6 @@ pub fn rate(ctx: &str, video_id: &str, r: Rating) -> Option<(String, String)> {
     let ep = match r {
         Rating::Like => "like/like",
         Rating::Dislike => "like/dislike",
-        Rating::None => "like/removelike",
     };
     is_video_id(video_id).then(|| {
         (
