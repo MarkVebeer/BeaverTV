@@ -38,7 +38,7 @@ To quit the app, press the menu button on the home screen and choose **Exit Beav
 - One press is one step, and the selected item always stands out. Back returns to the exact tile you came from, and Home always leads to the home screen.
 - Works with keyboard-style remotes, air mice and game controllers.
 - The picture is always 16:9, centered on wider screens.
-- Videos play inside the app, on the graphics card, with a control bar made for a remote.
+- Videos play inside the app, on the graphics card, with a control bar made for a remote: clear icons, and the name of the selected button below it.
 - Subtitles in four sizes, and a delay for the ones that come too early or too late.
 - When the network or a server goes away, the app says so and offers to try again. A video goes on at the same place once the connection is back.
 
@@ -90,7 +90,7 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 
 **Subtitles** on the control bar has **Size** and **Delay** above the tracks. Left and Right change them. OK sets the delay back to zero. The size is kept for all videos, the delay is only for this one.
 
-**Speed** changes how fast a video plays. The button shows the speed when it is not the normal one.
+**Speed** changes how fast a video plays. The button shows the speed instead of its icon when it is not the normal one.
 
 **Quality** in Jellyfin starts with the original file. For a smaller one the server converts the video while it plays, so a change or a long jump takes a moment, and the server has work to do. How long depends on the server. **Bandwidth**, the first line, is a limit in Mbps: Left and Right change it, OK or Back takes it. On *Auto*, 1080p gets up to 15 Mbps, 720p up to 6 and 480p up to 3. A file that is already small enough plays as it is. The Jellyfin user has to be allowed to convert videos.
 
