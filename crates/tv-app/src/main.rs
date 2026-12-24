@@ -60,7 +60,7 @@ fn apps(ctx: &egui::Context, window: isize) -> Vec<App> {
         },
         App {
             name: "Jellyfin",
-            subtitle: "Movies and shows",
+            subtitle: "Films and series",
             icon: "jellyfin",
             tint: VIOLET,
             section: Box::new(Jellyfin::new(ctx, VIOLET)),

@@ -24,7 +24,7 @@ pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
         theme::rgba(theme::INK, 200),
         Weight::Semibold,
     );
-    widgets::title(c, 64.0, 92.0, "Settings", 30.0);
+    widgets::title(c, 50.0, 92.0, "Settings", 30.0);
     let rows = setting_rows(v.accounts.list.len(), v.prefs.sponsorblock);
     let groups = setting_groups(&rows);
     let shown = groups

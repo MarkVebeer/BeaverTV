@@ -111,7 +111,7 @@ Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at s
 <details>
 <summary><b>YouTube</b></summary>
 
-1. Open the YouTube tile and choose **Sign in** at the top right.
+1. Open the YouTube tile, choose **Sign in** at the top right, then **Add an account**.
 2. The app shows a code. Enter it at `google.com/device` on your phone.
 3. The app signs in by itself.
 

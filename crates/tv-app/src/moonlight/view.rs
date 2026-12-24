@@ -57,14 +57,14 @@ fn tiles(c: &Canvas, s: &State, images: &Images, now: f64) {
             MARGIN,
             166.0,
             Align2::LEFT_CENTER,
-            "Moonlight is not installed on this PC",
+            "Moonlight is not installed on this PC. Get it from moonlight-stream.org",
             22.0,
             theme::text2(),
             Weight::Medium,
         );
         let again = ListRow {
             title: "Try again",
-            subtitle: "Get it from moonlight-stream.org",
+            subtitle: "When it is installed",
             value: "",
             kind: Some(RowKind::Action),
             icon: Some("refresh"),
@@ -338,7 +338,7 @@ fn settings(c: &Canvas, settings: &Settings, index: usize) {
             ),
             Line::Hdr => (
                 "HDR",
-                "If the game, both PCs and the screen can",
+                "If the game, both PCs and the screen support it",
                 "hdr",
                 RowKind::Toggle(Some(settings.hdr)),
             ),

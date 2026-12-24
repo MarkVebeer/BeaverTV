@@ -36,6 +36,10 @@ pub(super) fn draw_connect(c: &C, f: &Fin, servers: &Scan<jf::Server>, index: us
     if matches!(servers, Scan::Busy) {
         widgets::busy_line(c, 340.0, y + 6.0, "Looking for servers…", true, now);
         y += 44.0;
+    } else if servers.items().is_empty() {
+        let text = "No server found on this network";
+        widgets::busy_line(c, 340.0, y + 6.0, text, false, now);
+        y += 44.0;
     }
     // Row 0 of the state is the switch between server kinds, which only
     // exists with Plex.
@@ -168,21 +172,21 @@ pub(super) fn draw_entry(
     busy: bool,
     now: f64,
 ) {
-    let panel = c.r(240.0, 70.0, 800.0, 590.0);
+    let panel = c.r(240.0, 110.0, 800.0, 480.0);
     c.glass(panel, 32.0);
     c.text(
         640.0,
-        118.0,
+        156.0,
         Align2::CENTER_CENTER,
         &c.fit(title, 700.0, 24.0, Weight::Semibold),
         24.0,
         theme::text(),
         Weight::Semibold,
     );
-    widgets::keyboard(c, osk, 280.0, 160.0, 720.0, placeholder, !busy, "fin-osk");
+    widgets::keyboard(c, osk, 280.0, 196.0, 720.0, placeholder, !busy, "fin-osk");
     if busy {
-        widgets::busy_line(c, 280.0, 620.0, "Signing in…", true, now);
+        widgets::busy_line(c, 280.0, 554.0, "Signing in…", true, now);
     } else {
-        error_line(c, f, 628.0);
+        error_line(c, f, 554.0);
     }
 }

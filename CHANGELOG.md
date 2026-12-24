@@ -24,6 +24,7 @@ This version has no new functions. It makes the app hold up when something goes 
 - Jellyfin: many libraries, seasons or accounts no longer run off the screen.
 - YouTube: a failed update of yt-dlp no longer breaks the one that works. Comments and related videos can be loaded again with OK. Removing an account keeps the other one in use.
 - Settings and sign-ins survive a power cut or a full disk.
+- The on-screen keyboard no longer cuts passwords and addresses at 63 characters.
 
 ### Security
 

@@ -18,6 +18,7 @@ const PIECE: usize = 64 * 1024;
 
 pub const DISK_FULL: &str = "The disk is full. Free some space";
 const BROKE_OFF: &str = "The download broke off";
+const TOO_SLOW: &str = "The download took too long";
 
 /// Save the file at `url` as `out`. `progress` hears how many bytes there are
 /// so far, and how many it will be, when the server says.
@@ -46,7 +47,7 @@ fn save_within(
     let mut file = File::create(out).map_err(|e| not_written(&e))?;
     let (mut done, mut all) = (0, None);
     loop {
-        match pieces.recv_timeout(stall).map_err(|_| http::TOO_SLOW)?? {
+        match pieces.recv_timeout(stall).map_err(|_| TOO_SLOW)?? {
             Piece::Length(length) => all = length,
             Piece::Data(data) => {
                 file.write_all(&data).map_err(|e| not_written(&e))?;
@@ -102,7 +103,7 @@ pub fn text(url: &str) -> Result<String, String> {
     get(url)?
         .body_mut()
         .read_to_string()
-        .map_err(|e| http::unanswered(&e))
+        .map_err(|e| unanswered(&e))
 }
 
 /// Where `url` leads to in the end.
@@ -122,13 +123,22 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         .user_agent("BeaverTV")
         .build()
         .into();
-    let reply = agent.get(url).call().map_err(|e| http::unanswered(&e))?;
+    let reply = agent.get(url).call().map_err(|e| unanswered(&e))?;
     match reply.status().as_u16() {
         200 => Ok(reply),
         status => {
             tv_platform::log!("{url} answered {status}");
             Err("GitHub has a problem right now".into())
         }
+    }
+}
+
+/// As [`http::unanswered`], which speaks of YouTube.
+fn unanswered(e: &ureq::Error) -> String {
+    match http::unanswered(e) {
+        no_internet if no_internet == http::NO_INTERNET => no_internet,
+        slow if slow == http::TOO_SLOW => TOO_SLOW.into(),
+        _ => "GitHub didn't answer properly".into(),
     }
 }
 
@@ -177,7 +187,7 @@ mod tests {
         let url = server("abc", 9, Duration::from_secs(3));
         let stall = Duration::from_millis(500);
         let hung = save_within(stall, &url, &out, &mut |_, _| ());
-        assert_eq!(hung, Err(http::TOO_SLOW.into()));
+        assert_eq!(hung, Err(TOO_SLOW.into()));
         std::fs::remove_file(out).unwrap();
     }
 }

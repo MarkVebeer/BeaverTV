@@ -333,15 +333,20 @@ fn header(c: &C, v: &View, focus: Option<usize>) {
                 15.0,
                 widgets::mix(theme::accent(), theme::on_accent(), t),
             );
-            c.text(
-                x + 26.0,
-                cy,
-                Align2::CENTER_CENTER,
-                &name.chars().take(1).collect::<String>().to_uppercase(),
-                15.0,
-                widgets::mix(theme::on_accent(), theme::accent(), t),
-                Weight::Semibold,
-            );
+            let ink = widgets::mix(theme::on_accent(), theme::accent(), t);
+            if v.accounts.active().is_none() {
+                icons::draw(c, "person", x + 26.0, cy, 15.0, ink);
+            } else {
+                c.text(
+                    x + 26.0,
+                    cy,
+                    Align2::CENTER_CENTER,
+                    &name.chars().take(1).collect::<String>().to_uppercase(),
+                    15.0,
+                    ink,
+                    Weight::Semibold,
+                );
+            }
         }
     }
     c.text(
@@ -722,8 +727,8 @@ fn draw_browse(c: &C, v: &View) {
     if section.needs_sign_in() && v.accounts.active().is_none() {
         message(
             c,
-            &format!("Sign in to see {}", section.label()),
-            "Choose the tab to sign in with a code",
+            &format!("Sign in to see your {}", section.label().to_lowercase()),
+            "Press OK on the tab to sign in with a code",
         );
         return;
     }

@@ -471,9 +471,8 @@ mod tests {
         }
     }
 
-    /// Needs the internet.
     #[test]
-    #[ignore]
+    #[ignore = "needs the internet"]
     fn github_answers() {
         let found = check();
         println!("{found:?}");

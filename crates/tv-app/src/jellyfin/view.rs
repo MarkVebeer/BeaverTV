@@ -278,14 +278,16 @@ fn header(c: &C, f: &Fin, accounts: &Accounts) {
     widgets::focus_pill(c, rect, 24.0, t);
     let x = 1216.0 - w;
     let cy = y + 26.0;
-    c.circle(x + 26.0, cy, 15.0, theme::accent());
+    // The initial's disc swaps colours on the accent pill.
+    let (disc, ink) = (theme::accent(), theme::on_accent());
+    c.circle(x + 26.0, cy, 15.0, widgets::mix(disc, ink, t));
     c.text(
         x + 26.0,
         cy,
         Align2::CENTER_CENTER,
         &name.chars().take(1).collect::<String>().to_uppercase(),
         15.0,
-        theme::on_accent(),
+        widgets::mix(ink, disc, t),
         Weight::Semibold,
     );
     c.text(
