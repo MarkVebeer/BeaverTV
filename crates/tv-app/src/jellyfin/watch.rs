@@ -8,16 +8,20 @@
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
 use super::relay::Relay;
+use super::reports::{Reporter, Unsent};
 use super::server::{self, Stream, Wish};
 use super::settings::{Settings, Subtitles, language, quality_words};
+use super::stall::{self, Stall};
 use crate::passthrough;
 use crate::playback::{Exit, wait_for};
 use crate::skip::{Part, Skipper, Step};
-use catfyn_core::jellyfin::{self as jf, Account, Flag, Item, Kind, Report};
+use catfyn_core::jellyfin::{self as jf, Account, Item, Kind, Report};
 use catfyn_core::quality::{Quality, Source, same_language};
 use catfyn_core::upnext::{self, UpNext};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use tv_player::{Client, EndReason, Event, Media, PlayOptions, Player, Subtitle};
 
@@ -31,6 +35,11 @@ const OSD: &str = "catfyn_osd";
 const MAX_SUBS: usize = 12;
 /// How often the player may crash in one visit.
 const CRASHES: u32 = 3;
+/// How long to wait for a server that went away in the middle.
+const COMES_BACK: Duration = Duration::from_secs(60);
+/// A video that breaks twice this close together does not get further.
+const SAME_PLACE: f64 = 5.0;
+const LOST: &str = "Lost the connection to the server. Your place is saved";
 
 pub struct Watch {
     pub device: String,
@@ -51,6 +60,16 @@ pub struct Watch {
     pub picked: Box<dyn Fn(Track) + Send>,
     /// Where pictures are kept.
     pub cache: PathBuf,
+    /// What the server has not heard yet.
+    pub unsent: Unsent,
+    /// Where the connection was lost.
+    pub broke: Option<Break>,
+}
+
+pub struct Break {
+    place: f64,
+    /// The server has to be back before the video can go on.
+    wait: bool,
 }
 
 #[derive(Default)]
@@ -112,10 +131,13 @@ impl Watch {
     /// the last position, which can be a little after this returns.
     /// After [`Exit::Again`] it can be called again, with a new mpv.
     pub fn run(&mut self, player: &mut Player, reported: impl FnOnce() + Send + 'static) -> Exit {
-        let reports = Reporter::start(self.device.clone(), self.account.clone(), reported);
+        let (device, account) = (self.device.clone(), self.account.clone());
+        let reports = Reporter::start(device, account, self.unsent.clone(), reported);
         let (device, account) = (self.device.clone(), self.account.clone());
         let prefs = match wait_for(player, move || server::play_prefs(&device, &account)) {
-            Ok(prefs) => prefs,
+            Ok(Ok(prefs)) => prefs,
+            // The next requests would only wait as long.
+            Ok(Err(e)) => return Exit::Failed(e.text),
             Err(exit) => return exit,
         };
         if let Ok(client) = player.client() {
@@ -165,7 +187,11 @@ impl Watch {
         // An episode before this one is still on screen while this loads, and
         // the server may still convert it.
         let before = std::mem::take(&mut self.converting.session);
-        let opened = self.open(player, prefs, item, from_start);
+        if self.place.is_none() && !from_start {
+            self.place = self.unsent.place(&self.account, &item.id);
+        }
+        let back = self.wait_for_server(player);
+        let opened = back.and_then(|()| self.open(player, prefs, item, from_start));
         reports.converted(&before);
         let stream = match opened {
             Ok(stream) => stream,
@@ -197,6 +223,7 @@ impl Watch {
         let mut credits_offered = false;
         let mut codecs = passthrough::codecs(self.speed);
         let mut sound_logged = codecs.is_empty();
+        let mut stall = Stall::default();
         let clock = Instant::now();
         let mut last_report = Instant::now();
         let leave = |last: f64, exit: Exit| {
@@ -206,6 +233,7 @@ impl Watch {
         loop {
             let mut moves = Vec::new();
             let mut skip_now = false;
+            let mut lost = false;
             let mut happened = player.wait_event(TICK);
             while let Some(event) = happened {
                 match event {
@@ -218,13 +246,14 @@ impl Watch {
                     Event::Ended {
                         reason, position, ..
                     } => {
-                        let exit = match reason {
-                            EndReason::Failed(_) => Exit::Failed(
-                                "Lost the connection to the server. Your place is saved".into(),
-                            ),
-                            _ => Exit::Back,
-                        };
-                        return leave(position.unwrap_or(last), exit);
+                        last = position.unwrap_or(last);
+                        match reason {
+                            EndReason::Failed(_) if self.new_place(last) => lost = true,
+                            EndReason::Failed(_) => {
+                                return leave(last, Exit::Failed(self.lost_text().into()));
+                            }
+                            _ => return leave(last, Exit::Back),
+                        }
                     }
                     Event::Message(args) => {
                         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -235,14 +264,8 @@ impl Watch {
                             (self.picked)(track);
                         }
                         if self.other_video(&args, &stream) {
-                            self.place = Some(last);
-                            self.converting.paused = player.state().paused;
-                            // The last picture stays until the new video is
-                            // there, and the server is free for that one.
-                            let hold = ["script-message".into(), "tv-hold".into(), "yes".into()];
-                            let _ = client.send(&hold);
-                            let _ = player.set_paused(true);
-                            osd(&client, &["catfyn-loading", "yes"]);
+                            // The server is free for the new video.
+                            self.hold(&client, player, last);
                             reports.converted(&session);
                             return After::Play {
                                 item: item.clone().into(),
@@ -281,6 +304,35 @@ impl Watch {
 
             let state = player.state();
             last = state.position.unwrap_or(last);
+            let on = |name| client.get_property(name).ok().and_then(|v| v.as_bool()) == Some(true);
+            let number = |name| client.get_property(name).ok().and_then(|v| v.as_f64());
+            let ended = on("eof-reached");
+            let waiting = !ended && !state.paused && on("paused-for-cache");
+            let waiting = waiting.then(|| (last, number("demuxer-cache-time").unwrap_or(-1.0)));
+            lost |= stall.look(waiting, Instant::now(), || {
+                let (device, account) = (self.device.clone(), self.account.clone());
+                background(move || server::signed_in(&device, &account).is_ok())
+            });
+            lost |= ended && stall::cut_off(last, state.duration) && self.new_place(last);
+            if lost {
+                tv_platform::log!("lost the connection in {} at {last:.0} s", item.id);
+                reports.send(item, Report::Stopped, last, state.paused, &session);
+                self.hold(&client, player, last);
+                osd(
+                    &client,
+                    &["catfyn-toast", "Lost the connection. Trying again…"],
+                );
+                self.broke = Some(Break {
+                    place: last,
+                    wait: true,
+                });
+                reports.converted(&session);
+                return After::Play {
+                    item: item.clone().into(),
+                    from_start: false,
+                    streak,
+                };
+            }
             if let Ok(speed) = client.get_property("speed") {
                 self.speed = speed.as_f64().unwrap_or(self.speed);
             }
@@ -344,10 +396,6 @@ impl Watch {
                         yes_no(&plan.next),
                     ],
                 );
-                if self.settings.autoplay && plan.next.is_some() {
-                    // Stay on the last frame at the end: the card decides.
-                    let _ = client.set_property("file-local-options/keep-open", "yes");
-                }
             }
             if card.is_none()
                 && self.settings.autoplay
@@ -362,12 +410,7 @@ impl Watch {
                 let now = clock.elapsed().as_secs_f64();
                 moves.extend(card.handle(upnext::Event::Tick { pos: last, now }));
             }
-            let at_end = self.settings.autoplay
-                && plan.next.is_some()
-                && client
-                    .get_property("eof-reached")
-                    .is_ok_and(|v| v.as_bool() == Some(true));
-            if at_end {
+            if ended {
                 match &mut card {
                     Some(card) => moves.extend(card.handle(upnext::Event::Ended)),
                     None => return leave(last, Exit::Back),
@@ -416,6 +459,57 @@ impl Watch {
                 }
             }
         }
+    }
+
+    /// Keep the last picture until the video is open again at `place`.
+    fn hold(&mut self, client: &Client, player: &Player, place: f64) {
+        self.place = Some(place);
+        self.converting.paused = player.state().paused;
+        let _ = client.send(&["script-message".into(), "tv-hold".into(), "yes".into()]);
+        let _ = player.set_paused(true);
+        osd(client, &["catfyn-loading", "yes"]);
+    }
+
+    /// The connection was not lost here before.
+    fn new_place(&self, place: f64) -> bool {
+        let same = |b: &Break| (b.place - place).abs() < SAME_PLACE;
+        !self.broke.as_ref().is_some_and(same)
+    }
+
+    fn lost_text(&self) -> &'static str {
+        if self.account.incognito {
+            "Lost the connection to the server"
+        } else {
+            LOST
+        }
+    }
+
+    /// After the connection was lost: returns when the server answers again.
+    fn wait_for_server(&mut self, player: &Player) -> Result<(), Exit> {
+        if !self
+            .broke
+            .as_mut()
+            .is_some_and(|b| std::mem::take(&mut b.wait))
+        {
+            return Ok(());
+        }
+        let (device, account) = (self.device.clone(), self.account.clone());
+        let answer = wait_for(player, move || {
+            let since = Instant::now();
+            loop {
+                match server::signed_in(&device, &account) {
+                    Err(e) if e.status != Some(401) && since.elapsed() < COMES_BACK => {}
+                    answer => return answer,
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })?;
+        answer.map_err(|e| {
+            Exit::Failed(match e.status {
+                Some(401) => e.text,
+                _ => self.lost_text().into(),
+            })
+        })
     }
 
     /// The viewer picked a quality or a sound that this stream does not have,
@@ -522,9 +616,21 @@ impl Watch {
         if stream.conversion.is_none() {
             return Ok(());
         }
-        let headers = jf::headers(&self.device, Some(&self.account.token));
+        let (device, account) = (self.device.clone(), self.account.clone());
+        let session = self.converting.session.clone();
         let (url, start) = (stream.url.clone(), self.start(stream, from_start));
-        let relay = wait_for(player, move || Relay::start(&url, &headers, start))?;
+        let left = Arc::new(AtomicBool::new(false));
+        let gone = left.clone();
+        let relay = wait_for(player, move || {
+            let headers = jf::headers(&device, Some(&account.token));
+            let relay = Relay::start(&url, &headers, start);
+            if gone.load(Ordering::SeqCst) {
+                // This started the conversion after it was ended.
+                server::stop_converting(&device, &account, &session);
+            }
+            relay
+        })
+        .inspect_err(|_| left.store(true, Ordering::SeqCst))?;
         self.converting.relay = relay.map_err(Exit::Failed)?;
         if let Some(relay) = &self.converting.relay {
             stream.url.clone_from(&relay.url);
@@ -592,10 +698,16 @@ impl Watch {
 /// mpv options for one video. The token travels over the pipe to mpv, never
 /// on a command line.
 fn options(device: &str, token: &str, prefs: &jf::PlayPrefs) -> Vec<(String, String)> {
-    let mut v = vec![(
-        "http-header-fields-append".to_string(),
-        format!("Authorization: {}", jf::auth_value(device, Some(token))),
-    )];
+    let mut v = vec![
+        (
+            "http-header-fields-append".to_string(),
+            format!("Authorization: {}", jf::auth_value(device, Some(token))),
+        ),
+        // The last picture stays at the end. It may be no end at all, and the
+        // card for the next episode can still show.
+        ("keep-open".into(), "yes".into()),
+        ("keep-open-pause".into(), "no".into()),
+    ];
     // Which subtitles inside the video start on follows the user's setting
     // on the server.
     v.extend(jf::sub_args(prefs).iter().filter_map(|arg| {
@@ -881,7 +993,9 @@ fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> R
 fn thumbnail(cache: &Path, next: &Item, osd_width: f64) -> Option<Thumbnail> {
     let scale = (osd_width / 1920.0).clamp(0.5, 4.0);
     let (width, height) = ((256.0 * scale) as u32, (144.0 * scale) as u32);
-    let png = server::fetch_image(cache, &jf::still_url(next))?;
+    let server::Picture::Here(png) = server::fetch_image(cache, &jf::still_url(next)) else {
+        return None;
+    };
     let mut pixels = tv_ui::images::decode_png(&png)?
         .resize_to_fill(width, height, image::imageops::FilterType::Triangle)
         .to_rgba8()
@@ -896,76 +1010,6 @@ fn thumbnail(cache: &Path, next: &Item, osd_width: f64) -> Option<Thumbnail> {
         width,
         height,
     })
-}
-
-// ----------------------------------------------------------------- reports
-
-enum Note {
-    Position(String, Report, f64, bool, String),
-    Watched(String),
-    /// A conversion that nobody watches any more.
-    Converted(String),
-}
-
-/// Sends positions to the server in order, away from the player: a slow
-/// server must not hold up the buttons.
-struct Reporter {
-    notes: Sender<Note>,
-    /// An incognito account: the server hears nothing about what is watched.
-    silent: bool,
-}
-
-impl Reporter {
-    fn start(device: String, account: Account, done: impl FnOnce() + Send + 'static) -> Self {
-        let silent = account.incognito;
-        let (notes, queue) = channel();
-        std::thread::spawn(move || {
-            while let Ok(note) = queue.recv() {
-                match note {
-                    Note::Position(item, kind, pos, paused, session) => {
-                        server::report(&device, &account, &item, kind, pos, paused, &session);
-                    }
-                    Note::Converted(session) => {
-                        server::stop_converting(&device, &account, &session);
-                    }
-                    Note::Watched(item) => {
-                        let _ = server::mark(&device, &account, &item, Flag::Watched, true);
-                    }
-                }
-            }
-            if !silent {
-                done();
-            }
-        });
-        Self { notes, silent }
-    }
-
-    fn send(&self, item: &Item, kind: Report, pos: f64, paused: bool, session: &str) {
-        self.note(Note::Position(
-            item.id.clone(),
-            kind,
-            pos,
-            paused,
-            session.into(),
-        ));
-    }
-
-    /// The server can end this conversion, if there is one.
-    fn converted(&self, session: &str) {
-        if !session.is_empty() {
-            let _ = self.notes.send(Note::Converted(session.into()));
-        }
-    }
-
-    fn watched(&self, item: &Item) {
-        self.note(Note::Watched(item.id.clone()));
-    }
-
-    fn note(&self, note: Note) {
-        if !self.silent {
-            let _ = self.notes.send(note);
-        }
-    }
 }
 
 #[cfg(test)]

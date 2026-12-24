@@ -100,6 +100,8 @@ fn jellyfin_demo_changes_the_quality() {
         converting: Converting::default(),
         picked: Box::new(move |track| picks.send(track).unwrap()),
         cache: folder.clone(),
+        unsent: Unsent::default(),
+        broke: None,
     };
     let session = std::thread::spawn(move || watch.run(&mut player, || {}));
 

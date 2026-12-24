@@ -10,8 +10,10 @@
 
 mod http;
 mod relay;
+mod reports;
 mod server;
 mod settings;
+mod stall;
 mod view;
 mod watch;
 
@@ -21,6 +23,8 @@ use catfyn_core::fin::{Fin, FinEffect, HomeData, Row, Screen, Tab};
 use catfyn_core::jellyfin::{self as jf, About, Account, Accounts, Flag, Item, Server};
 use catfyn_core::scan::Scan;
 use eframe::egui;
+use reports::Unsent;
+use server::Reply;
 use settings::Settings;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,32 +43,37 @@ const OSD: &str = include_str!("../../../../assets/catfyn-osd.lua");
 const DISCOVERY: Duration = Duration::from_millis(2500);
 /// Pictures loading at the same time.
 const DOWNLOADS: usize = 6;
-const TOAST: Duration = Duration::from_secs(3);
+/// A message stays this long, and longer the more there is to read.
+const TOAST: Duration = Duration::from_millis(1500);
+const TOAST_LETTER: Duration = Duration::from_millis(50);
 /// How long to wait for the next letter before looking for what is typed.
 const TYPING: Duration = Duration::from_millis(400);
-/// How often to try again while the server cannot be reached.
+/// How long to wait before asking again for what did not load.
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 
 /// Answers from background threads.
 enum Msg {
     Servers(Vec<Server>),
-    Login(Result<Account, String>),
+    /// The answer to a password, and which attempt it is for.
+    Password(u64, Reply<Account>),
+    /// A Quick Connect code was approved.
+    Approved(Account),
     Quick(QuickMsg),
     /// What [`Jellyfin::load`] asked for: the account it belongs to (the user
     /// may have switched since), what it is, and the number of the request.
     Loaded(Account, String, u64, Box<Msg>),
-    Home(Result<HomeData, String>),
-    Library(String, Result<Vec<Item>, String>),
-    Seasons(String, Result<Vec<Item>, String>),
-    Episodes(String, Result<Vec<Item>, String>),
-    Item(Option<Box<(Item, About)>>),
+    Home(Reply<HomeData>),
+    Library(String, Reply<Vec<Item>>),
+    Seasons(String, Reply<Vec<Item>>),
+    Episodes(String, Reply<Vec<Item>>),
+    Item(Reply<Box<(Item, About)>>),
     /// Titles like the item with this id.
     Similar(String, Vec<Item>),
-    Collection(String, Result<Vec<Item>, String>),
-    Search(String, Result<Vec<Row>, String>),
+    Collection(String, Reply<Vec<Item>>),
+    Search(String, Reply<Vec<Row>>),
     /// The answer to a switch, and the account it was for.
-    Marked(Account, String, Flag, Result<(), String>),
-    Picture(String, Option<String>),
+    Marked(Account, String, Flag, Reply<()>),
+    Picture(String, server::Picture),
     /// The server knows where the last video stopped.
     Watched,
     /// A track or a quality was picked in the player.
@@ -89,6 +98,8 @@ pub struct Jellyfin {
     images: Images,
     /// Address to file; `None` when the server has no such picture.
     pictures: HashMap<String, Option<String>>,
+    /// Pictures that did not come because the server did not answer.
+    late: Vec<String>,
     /// Pictures the last frame wanted.
     wanted: RefCell<Vec<String>>,
     loading: HashSet<String>,
@@ -97,11 +108,14 @@ pub struct Jellyfin {
     requests: HashMap<String, u64>,
     /// What was typed last in the search, and when to look for it.
     typed: Option<(String, Instant)>,
+    unsent: Unsent,
     /// Set to true to end the running wait for a Quick Connect approval.
     quick_stop: Arc<AtomicBool>,
     toast: Option<(String, Instant)>,
-    /// When the server was last asked for the first screen.
-    asked: Instant,
+    /// The attempts to sign in with a password.
+    logins: u64,
+    /// When to ask again for what the server did not answer.
+    again: Option<Instant>,
 }
 
 impl Jellyfin {
@@ -120,20 +134,25 @@ impl Jellyfin {
             playback: Playback::new(ctx, player_config(accent)),
             images: Images::new(),
             pictures: HashMap::new(),
+            late: Vec::new(),
             wanted: RefCell::new(Vec::new()),
             loading: HashSet::new(),
             requests: HashMap::new(),
             typed: None,
+            unsent: Unsent::default(),
             quick_stop: Arc::default(),
             toast: None,
-            asked: Instant::now(),
+            logins: 0,
+            again: None,
         };
         section.carry_out(effects);
         section
     }
 
     fn say(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now() + TOAST));
+        let text = text.into();
+        let time = TOAST + TOAST_LETTER * text.chars().count() as u32;
+        self.toast = Some((text, Instant::now() + time));
     }
 
     fn save_accounts(&mut self) {
@@ -169,13 +188,15 @@ impl Jellyfin {
                 user,
                 password,
             } => {
-                self.jobs
-                    .spawn(move || Msg::Login(server::login(&device, &server, &user, &password)));
+                self.logins += 1;
+                let attempt = self.logins;
+                self.jobs.spawn(move || {
+                    Msg::Password(attempt, server::login(&device, &server, &user, &password))
+                });
             }
             FinEffect::QuickConnect(server) => self.quick_connect(device, server),
             FinEffect::QuickConnectStop => self.stop_quick_connect(),
             FinEffect::LoadHome => {
-                self.asked = Instant::now();
                 self.load("home".into(), move |a| Msg::Home(server::home(&device, a)));
             }
             FinEffect::LoadLibrary(id) => {
@@ -293,12 +314,12 @@ impl Jellyfin {
             let quick = match server::quick_start(&device, &server) {
                 Ok(Some(quick)) => quick,
                 Ok(None) => return send(Msg::Quick(QuickMsg::Off)),
-                Err(e) => return send(Msg::Quick(QuickMsg::Code(Err(e)))),
+                Err(e) => return send(Msg::Quick(QuickMsg::Code(Err(e.text)))),
             };
             send(Msg::Quick(QuickMsg::Code(Ok(quick.code.clone()))));
             match server::quick_finish(&device, &server, &quick, &stop) {
-                Some(Ok(account)) => send(Msg::Login(Ok(account))),
-                Some(Err(e)) => send(Msg::Quick(QuickMsg::Code(Err(e)))),
+                Some(Ok(account)) => send(Msg::Approved(account)),
+                Some(Err(e)) => send(Msg::Quick(QuickMsg::Code(Err(e.text)))),
                 None => {}
             }
         });
@@ -349,6 +370,8 @@ impl Jellyfin {
                 let _ = picks.send(Msg::Picked(track));
             }),
             cache: self.cache.clone(),
+            unsent: self.unsent.clone(),
+            broke: None,
         };
         self.toast = None;
         self.playback.run(move |player| {
@@ -360,18 +383,57 @@ impl Jellyfin {
         });
     }
 
+    /// The answer for the screens. When the server was not there, it is asked
+    /// again later. A refusal can mean that the sign-in is no good, which Home
+    /// finds out.
+    fn checked<T>(&mut self, reply: Reply<T>) -> Result<T, String> {
+        reply.map_err(|e| {
+            match e.status {
+                Some(401) => self.effect(FinEffect::LoadHome),
+                None | Some(500..) => self.again = Some(Instant::now() + TRY_AGAIN),
+                _ => {}
+            }
+            e.text
+        })
+    }
+
+    fn sign_in(&mut self, account: Account) {
+        self.stop_quick_connect();
+        self.accounts.add(account);
+        self.save_accounts();
+        let effects = self.fin.on_login(Ok(()));
+        self.carry_out(effects);
+    }
+
+    /// The server of the account in use, to sign in there again.
+    fn server(&self) -> Option<Server> {
+        self.accounts.active().map(|a| Server {
+            id: String::new(),
+            name: if a.server_name.is_empty() {
+                a.server.clone()
+            } else {
+                a.server_name.clone()
+            },
+            address: a.server.clone(),
+        })
+    }
+
     fn message(&mut self, msg: Msg) {
         match msg {
             Msg::Servers(list) => self.fin.on_discovered(list),
-            Msg::Login(result) => {
-                let result = result.map(|account| {
-                    self.stop_quick_connect();
-                    self.accounts.add(account);
-                    self.save_accounts();
-                });
-                let effects = self.fin.on_login(result);
-                self.carry_out(effects);
+            Msg::Password(attempt, result) => {
+                // Unless the user stopped waiting for it.
+                let waits = matches!(self.fin.screen(), Some(Screen::SignIn { busy: true, .. }));
+                if waits && attempt == self.logins {
+                    match result {
+                        Ok(account) => self.sign_in(account),
+                        Err(e) => {
+                            self.fin.on_login(Err(e.text));
+                        }
+                    }
+                }
             }
+            Msg::Approved(account) => self.sign_in(account),
             Msg::Quick(QuickMsg::Code(result)) => self.fin.on_quick_code(result),
             Msg::Quick(QuickMsg::Off) => self.fin.on_quick_off(),
             Msg::Loaded(account, what, number, msg) => {
@@ -379,29 +441,64 @@ impl Jellyfin {
                     self.message(*msg);
                 }
             }
-            Msg::Home(result) => self.fin.on_home(result),
-            Msg::Library(id, result) => self.fin.on_library(&id, result),
+            Msg::Home(Err(e)) if e.status == Some(401) => {
+                if let Some(server) = self.server() {
+                    self.fin.on_expired(server);
+                }
+            }
+            Msg::Home(result) => {
+                let result = self.checked(result);
+                if result.is_ok() {
+                    self.catch_up();
+                }
+                self.fin.on_home(result);
+            }
+            Msg::Library(id, result) => {
+                let result = self.checked(result);
+                self.fin.on_library(&id, result);
+            }
             Msg::Seasons(id, result) => {
+                let result = self.checked(result);
                 let effects = self.fin.on_seasons(&id, result);
                 self.carry_out(effects);
             }
-            Msg::Episodes(season, result) => self.fin.on_episodes(&season, result),
-            Msg::Item(item) => {
-                if let Some(answer) = item {
+            Msg::Episodes(season, result) => {
+                let result = self.checked(result);
+                self.fin.on_episodes(&season, result);
+            }
+            Msg::Item(result) => {
+                // The page shows what the card knew when there is no answer.
+                if let Ok(answer) = self.checked(result) {
                     self.fin.on_item(&answer.0, &answer.1);
                 }
             }
-            Msg::Collection(id, result) => self.fin.on_collection(&id, result),
-            Msg::Search(text, result) => self.fin.on_search(&text, result),
+            Msg::Collection(id, result) => {
+                let result = self.checked(result);
+                self.fin.on_collection(&id, result);
+            }
+            Msg::Search(text, result) => {
+                let result = self.checked(result);
+                self.fin.on_search(&text, result);
+            }
             Msg::Similar(id, list) => self.fin.on_similar(&id, &list),
             Msg::Marked(account, id, flag, result) => {
                 if self.in_use(&account) {
+                    let result = result.map_err(|e| e.text);
                     let effects = self.fin.on_marked(&id, flag, result);
                     self.carry_out(effects);
                 }
             }
-            Msg::Picture(url, path) => {
+            Msg::Picture(url, picture) => {
                 self.loading.remove(&url);
+                let path = match picture {
+                    server::Picture::Here(path) => Some(path),
+                    server::Picture::Missing => None,
+                    server::Picture::Later => {
+                        self.late.push(url.clone());
+                        self.again.get_or_insert(Instant::now() + TRY_AGAIN);
+                        None
+                    }
+                };
                 self.pictures.insert(url, path);
             }
             Msg::Picked(track) => {
@@ -415,6 +512,38 @@ impl Jellyfin {
         }
     }
 
+    /// The server is there: tell it what it missed.
+    fn catch_up(&mut self) {
+        let Some(account) = self.accounts.active().cloned() else {
+            return;
+        };
+        if self.playback.active() || !self.unsent.any(&account) {
+            return;
+        }
+        let (unsent, device) = (self.unsent.clone(), self.accounts.device_id.clone());
+        let (messages, ctx) = self.jobs.sender();
+        std::thread::spawn(move || {
+            if unsent.send(&device, &account) {
+                let _ = messages.send(Msg::Watched);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// The server may be back by now. What is on screen stays until it is.
+    fn ask_again(&mut self) {
+        self.again = None;
+        for url in std::mem::take(&mut self.late) {
+            self.pictures.remove(&url);
+        }
+        let mut effects = self.fin.retry();
+        let account = self.accounts.active();
+        if effects.is_empty() && account.is_some_and(|a| self.unsent.any(a)) {
+            effects.push(FinEffect::LoadHome);
+        }
+        self.carry_out(effects);
+    }
+
     /// Download what the last frame wanted, a few at a time.
     fn fetch_pictures(&mut self) {
         for url in self.wanted.take() {
@@ -426,8 +555,8 @@ impl Jellyfin {
             }
             let cache = self.cache.clone();
             self.jobs.spawn(move || {
-                let path = server::fetch_image(&cache, &url);
-                Msg::Picture(url, path)
+                let picture = server::fetch_image(&cache, &url);
+                Msg::Picture(url, picture)
             });
         }
     }
@@ -507,13 +636,13 @@ impl Section for Jellyfin {
         for msg in self.jobs.drain() {
             self.message(msg);
         }
-        if matches!(self.fin.home, Scan::Failed(_)) {
-            // The server may be on by now. The message stays until then.
-            let left = TRY_AGAIN.saturating_sub(self.asked.elapsed());
+        if let Some(at) = self.again {
+            let left = at.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                self.effect(FinEffect::LoadHome);
+                self.ask_again();
+            } else {
+                ctx.request_repaint_after(left);
             }
-            ctx.request_repaint_after(left.max(Duration::from_secs(1)));
         }
         if let Some((text, at)) = self.typed.take() {
             let left = at.saturating_duration_since(Instant::now());
@@ -536,6 +665,8 @@ impl Section for Jellyfin {
             Exit::Home => Flow::Leave,
             Exit::Failed(why) => {
                 self.say(why);
+                // It may have been the sign-in.
+                self.effect(FinEffect::LoadHome);
                 Flow::Stay
             }
         }
