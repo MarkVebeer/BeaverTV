@@ -5,14 +5,16 @@ use crate::transport::Stream;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a command may take. mpv answers from its main loop, so this only
 /// runs out when mpv hangs.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+/// The same for an mpv that hangs already: one long wait is enough.
+const HUNG_TIMEOUT: Duration = Duration::from_millis(100);
 /// A longer line than this is not a reply we asked for.
 const MAX_LINE: usize = 4 * 1024 * 1024;
 
@@ -60,12 +62,45 @@ impl Value {
 }
 
 type Reply = Result<Json, String>;
-/// Commands waiting for a reply. `None` once the connection is gone.
-type Pending = Mutex<Option<HashMap<u64, SyncSender<Reply>>>>;
+
+struct Pending {
+    /// Commands without a reply, and who waits for it, if anyone does.
+    commands: HashMap<u64, Option<SyncSender<Reply>>>,
+    /// When mpv last said something, or when the oldest of the commands was
+    /// sent, if that was later.
+    heard: Instant,
+    /// See [`Client::give_up`].
+    given_up: bool,
+}
+
+impl Pending {
+    fn add(&mut self, id: u64, waiting: Option<SyncSender<Reply>>) {
+        if self.commands.is_empty() {
+            self.heard = Instant::now();
+        }
+        self.commands.insert(id, waiting);
+    }
+
+    fn silence(&self) -> Duration {
+        if self.commands.is_empty() {
+            return Duration::ZERO;
+        }
+        self.heard.elapsed()
+    }
+
+    fn timeout(&self) -> Duration {
+        if self.given_up || self.silence() >= REPLY_TIMEOUT {
+            HUNG_TIMEOUT
+        } else {
+            REPLY_TIMEOUT
+        }
+    }
+}
 
 struct Shared {
     stream: Stream,
-    pending: Pending,
+    /// `None` once the connection is gone.
+    pending: Mutex<Option<Pending>>,
 }
 
 impl Shared {
@@ -95,7 +130,11 @@ impl Client {
     ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             stream,
-            pending: Mutex::new(Some(HashMap::new())),
+            pending: Mutex::new(Some(Pending {
+                commands: HashMap::new(),
+                heard: Instant::now(),
+                given_up: false,
+            })),
         });
         let for_reader = shared.clone();
         let reader = std::thread::Builder::new()
@@ -139,6 +178,7 @@ impl Client {
     pub fn send(&self, args: &[Value]) -> io::Result<()> {
         let args: Vec<String> = args.iter().map(Value::encode).collect();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.expect(id, None)?;
         self.write(&format!("[{}]", args.join(",")), id)
     }
 
@@ -159,30 +199,44 @@ impl Client {
         self.command(&["get_property".into(), name.into()])
     }
 
+    /// How long mpv has left a command without an answer. Zero when it has
+    /// answered everything.
+    pub fn silence(&self) -> Duration {
+        let pending = self.shared.pending.lock().unwrap();
+        pending.as_ref().map_or(Duration::ZERO, Pending::silence)
+    }
+
+    /// Fail the commands that wait now, and wait only shortly for later ones
+    /// until mpv says something again.
+    pub fn give_up(&self) {
+        if let Some(pending) = self.shared.pending.lock().unwrap().as_mut() {
+            pending.given_up = true;
+            pending.commands.values_mut().for_each(|w| *w = None);
+        }
+    }
+
+    /// Returns how long to wait for the reply.
+    fn expect(&self, id: u64, waiting: Option<SyncSender<Reply>>) -> io::Result<Duration> {
+        let mut pending = self.shared.pending.lock().unwrap();
+        let pending = pending.as_mut().ok_or_else(closed)?;
+        let timeout = pending.timeout();
+        pending.add(id, waiting);
+        Ok(timeout)
+    }
+
     fn request(&self, command: &str) -> io::Result<Json> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (send, receive) = sync_channel(1);
-        self.shared
-            .pending
-            .lock()
-            .unwrap()
-            .as_mut()
-            .ok_or_else(closed)?
-            .insert(id, send);
+        let timeout = self.expect(id, Some(send))?;
         self.write(command, id)?;
-        match receive.recv_timeout(REPLY_TIMEOUT) {
+        match receive.recv_timeout(timeout) {
             Ok(Ok(data)) => Ok(data),
             Ok(Err(e)) => Err(io::Error::other(format!("mpv: {e}"))),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(closed()),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(pending) = self.shared.pending.lock().unwrap().as_mut() {
-                    pending.remove(&id);
-                }
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "mpv did not answer",
-                ))
-            }
+            Err(RecvTimeoutError::Disconnected) if self.shared.is_closed() => Err(closed()),
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "mpv did not answer",
+            )),
         }
     }
 
@@ -228,6 +282,10 @@ fn read_loop(shared: &Shared, on_event: &mut impl FnMut(Option<&Json>)) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return,
         };
+        if let Some(pending) = shared.pending.lock().unwrap().as_mut() {
+            pending.heard = Instant::now();
+            pending.given_up = false;
+        }
         buffer.extend_from_slice(&chunk[..count]);
         let mut start = 0;
         while let Some(end) = buffer[start..].iter().position(|b| *b == b'\n') {
@@ -258,7 +316,8 @@ fn handle_line(shared: &Shared, line: &[u8], on_event: &mut impl FnMut(Option<&J
         .lock()
         .unwrap()
         .as_mut()
-        .and_then(|p| p.remove(&(id as u64)));
+        .and_then(|p| p.commands.remove(&(id as u64)))
+        .flatten();
     if let Some(waiting) = waiting {
         let reply = match message.get("error").and_then(Json::as_str) {
             Some("success") => Ok(message.get("data").cloned().unwrap_or(Json::Null)),

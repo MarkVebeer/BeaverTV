@@ -353,9 +353,10 @@ impl Player {
         Ok(id)
     }
 
-    /// Ends the video. mpv closes its window and waits for the next one.
+    /// Ends the video. mpv closes its window and waits for the next one. This
+    /// does not wait for mpv: one that hangs must not keep the user there.
     pub fn stop(&self) -> io::Result<()> {
-        self.client()?.command(&["stop".into()]).map(|_| ())
+        self.client()?.send(&["stop".into()])
     }
 
     pub fn set_paused(&self, paused: bool) -> io::Result<()> {

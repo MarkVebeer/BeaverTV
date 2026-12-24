@@ -149,3 +149,37 @@ fn an_mpv_that_takes_nothing_holds_nobody_up() {
     drop(done);
     server.join().unwrap();
 }
+
+#[test]
+fn an_mpv_that_hangs_costs_one_long_wait() {
+    let address = unique_address();
+    let server = serve(&address, move |pipe| {
+        let mut out = pipe.try_clone().unwrap();
+        let mut lines = BufReader::new(pipe).lines().map_while(Result::ok);
+        for _ in 0..20 {
+            lines.next().unwrap();
+        }
+        // It is back.
+        let id = id_of(&lines.next().unwrap());
+        writeln!(out, "{{\"request_id\":{id},\"error\":\"success\"}}").unwrap();
+        let _ = lines.next();
+    });
+    let client = Client::new(Stream::connect(&address).unwrap(), |_| {}).unwrap();
+    assert_eq!(client.silence(), Duration::ZERO);
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| client.get_property("a").unwrap_err());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(client.silence() >= Duration::from_millis(200));
+        client.give_up();
+        assert_eq!(first.join().unwrap().kind(), std::io::ErrorKind::TimedOut);
+    });
+    for _ in 1..20 {
+        assert!(client.get_property("a").is_err());
+    }
+    assert!(started.elapsed() < Duration::from_secs(3));
+    client.get_property("a").unwrap();
+    assert!(client.silence() < Duration::from_secs(1));
+    drop(client);
+    server.join().unwrap();
+}

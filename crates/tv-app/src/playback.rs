@@ -15,7 +15,7 @@
 
 use eframe::egui;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -122,9 +122,15 @@ pub enum Exit {
 
 type Session = Box<dyn FnMut(&mut Player) -> Exit + Send>;
 
+/// An mpv that leaves a command this long without an answer hangs.
+const HANGS: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 struct Shared {
     active: AtomicBool,
+    /// The session that waits for mpv to start. Until then the user can call
+    /// it off.
+    waiting: Mutex<Option<u64>>,
     client: Mutex<Option<Arc<Client>>>,
     /// Straight to the session, not through mpv.
     events: OnceLock<Sender<Event>>,
@@ -136,13 +142,42 @@ impl Shared {
         self.client.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn waiting(&self) -> MutexGuard<'_, Option<u64>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn exit(&self) -> MutexGuard<'_, Option<Exit>> {
         self.exit.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Get out of the video without mpv's help.
+    fn leave(&self, how: Exit) {
+        // Not one moment between "it waits" and "it plays".
+        let mut waiting = self.waiting();
+        if waiting.take().is_some() {
+            *self.exit() = Some(how);
+            self.active.store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Some(events) = self.events.get() {
+            let event = if how == Exit::Home {
+                Event::Home
+            } else {
+                Event::Back
+            };
+            let _ = events.send(event);
+        }
+        if let Some(client) = &*self.client()
+            && client.silence() > HANGS
+        {
+            client.give_up();
+        }
     }
 }
 
 pub struct Playback {
-    sessions: Sender<Session>,
+    sessions: Sender<(u64, Session)>,
+    count: AtomicU64,
     shared: Arc<Shared>,
 }
 
@@ -157,11 +192,15 @@ impl Playback {
             window: WINDOW.get().copied(),
             ..config
         };
-        let (sessions, queue) = channel::<Session>();
+        let (sessions, queue) = channel();
         let shared = Arc::new(Shared::default());
         let (ctx, for_worker) = (ctx.clone(), shared.clone());
         std::thread::spawn(move || worker(&queue, &for_worker, config, &ctx));
-        Self { sessions, shared }
+        Self {
+            sessions,
+            count: AtomicU64::new(0),
+            shared,
+        }
     }
 
     /// Watch something. Ignored while another session runs.
@@ -169,7 +208,9 @@ impl Playback {
         if self.shared.active.swap(true, Ordering::SeqCst) {
             return;
         }
-        if self.sessions.send(Box::new(session)).is_err() {
+        let id = self.count.fetch_add(1, Ordering::Relaxed);
+        *self.shared.waiting() = Some(id);
+        if self.sessions.send((id, Box::new(session))).is_err() {
             *self.shared.exit() = Some(Exit::Failed("The player stopped working".into()));
             self.shared.active.store(false, Ordering::SeqCst);
         }
@@ -199,24 +240,28 @@ impl Playback {
 
     /// End the video, as Back does with nothing open over it.
     pub fn leave(&self) {
-        if let Some(events) = self.shared.events.get() {
-            let _ = events.send(Event::Back);
-        }
+        self.shared.leave(Exit::Back);
     }
 
     /// Press a button in the player. Home goes past mpv, so it also gets the
-    /// user out when mpv hangs.
+    /// user out when mpv hangs. Back does then, and while mpv still starts:
+    /// there is nothing open that it could close first.
     pub fn key(&self, action: Action) {
         if action == Action::Home {
-            if let Some(events) = self.shared.events.get() {
-                let _ = events.send(Event::Home);
-            }
-            return;
+            return self.shared.leave(Exit::Home);
+        }
+        if action == Action::Back && (self.shared.waiting().is_some() || self.hangs()) {
+            return self.shared.leave(Exit::Back);
         }
         let Some(key) = key_name(action) else { return };
         if let Some(client) = &*self.shared.client() {
             let _ = client.send(&["keypress".into(), key.into()]);
         }
+    }
+
+    fn hangs(&self) -> bool {
+        let client = self.shared.client();
+        client.as_ref().is_some_and(|c| c.silence() > HANGS)
     }
 }
 
@@ -233,21 +278,20 @@ fn key_name(action: Action) -> Option<&'static str> {
     })
 }
 
-fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui::Context) {
+fn worker(queue: &Receiver<(u64, Session)>, shared: &Shared, config: Config, ctx: &egui::Context) {
     let mut player = Player::new(config);
     let _ = shared.events.set(player.sender());
     start(&mut player, shared);
-    while let Ok(mut session) = queue.recv() {
+    while let Ok((id, mut session)) = queue.recv() {
         let exit = loop {
-            // mpv may have gone since the last video. Home counts from the
-            // moment that this one was asked for.
+            // mpv may have gone since the last video.
             let error = start(&mut player, shared);
-            let mut home = false;
-            while let Some(event) = player.poll_event() {
-                home |= event == Event::Home;
+            // What came before this is over. Later buttons are for the video.
+            while player.poll_event().is_some() {}
+            if shared.waiting().take_if(|w| *w == id).is_none() {
+                break None;
             }
             let exit = match error {
-                _ if home => Exit::Home,
                 Some(e) => Exit::Failed(no_player(&e)),
                 None => {
                     if let Ok(client) = player.client() {
@@ -258,8 +302,23 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
                 }
             };
             if exit != Exit::Again {
-                break exit;
+                break Some(exit);
             }
+            *shared.waiting() = Some(id);
+            // The user may have left just before that.
+            let left = std::iter::from_fn(|| player.poll_event()).find_map(|event| match event {
+                Event::Back => Some(Exit::Back),
+                Event::Home => Some(Exit::Home),
+                _ => None,
+            });
+            if left.is_some() && shared.waiting().take().is_some() {
+                break left;
+            }
+        };
+        // The user left before the video.
+        let Some(mut exit) = exit else {
+            set_playing(None);
+            continue;
         };
         set_playing(None);
         // Without waiting: an mpv that hangs must not keep the user here.
@@ -270,7 +329,12 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
             tv_platform::log!("playback failed: {why}");
         }
         // What this video left behind is not for the next one.
-        while player.poll_event().is_some() {}
+        while let Some(event) = player.poll_event() {
+            // An mpv that hangs can fail the video before the button counts.
+            if event == Event::Home && matches!(exit, Exit::Failed(_)) {
+                exit = Exit::Home;
+            }
+        }
         *shared.exit() = Some(exit);
         shared.active.store(false, Ordering::SeqCst);
         ctx.request_repaint();
@@ -377,6 +441,10 @@ mod tests {
             },
         );
         playback.run(|_| panic!("nothing can play"));
+        ending(&playback)
+    }
+
+    fn ending(playback: &Playback) -> Exit {
         let start = Instant::now();
         loop {
             if let Some(exit) = playback.finished() {
@@ -386,6 +454,32 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_video_can_be_left_before_mpv_is_there() {
+        let (sessions, queue) = channel();
+        let playback = Playback {
+            sessions,
+            count: AtomicU64::new(0),
+            shared: Arc::default(),
+        };
+        for (button, exit) in [(Action::Back, Exit::Back), (Action::Home, Exit::Home)] {
+            playback.run(|_| panic!("the user has left"));
+            playback.key(Action::Ok);
+            assert!(playback.active());
+            playback.key(button);
+            assert_eq!(playback.finished(), Some(exit));
+        }
+        // The next video does not suffer from it.
+        playback.run(|_| panic!("nothing can play"));
+        let config = Config {
+            mpv: Some(r"C:\no-such-folder\mpv.exe".into()),
+            ..Config::default()
+        };
+        let shared = playback.shared.clone();
+        std::thread::spawn(move || worker(&queue, &shared, config, &egui::Context::default()));
+        assert!(matches!(ending(&playback), Exit::Failed(_)));
     }
 
     #[test]
