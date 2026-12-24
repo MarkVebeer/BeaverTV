@@ -25,7 +25,11 @@ pub fn write(path: &Path, tmp: &Path, text: &str) -> io::Result<()> {
 
 /// Read what [`write`] wrote, or a plain file.
 pub fn read(path: &Path) -> io::Result<String> {
-    let text = std::fs::read_to_string(path)?;
+    let text = crate::fs::patiently(|| std::fs::read_to_string(path))?;
+    reveal(text)
+}
+
+fn reveal(text: String) -> io::Result<String> {
     let Some(hex) = text.strip_prefix(MARK) else {
         return Ok(text);
     };
@@ -34,27 +38,42 @@ pub fn read(path: &Path) -> io::Result<String> {
     String::from_utf8(convert(&hidden, false)?).map_err(|_| invalid())
 }
 
-/// Like [`read`], and encrypts a plain file on the way. A file that cannot be
-/// read is set aside as `.unreadable`, so the next sign-in does not write
-/// over it.
+/// Like [`read`], and encrypts a plain file on the way. A damaged file, or one
+/// from another PC, is set aside as `.unreadable`, so the next sign-in does
+/// not write over it.
 pub fn load(path: &Path, tmp: &Path) -> Option<String> {
-    match read(path) {
+    let text = match crate::fs::patiently(|| std::fs::read_to_string(path)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            // It may be fine the next time, unless there is no text in it.
+            crate::log!("could not read {}: {e}", path.display());
+            if e.kind() == io::ErrorKind::InvalidData {
+                set_aside(path);
+            }
+            return None;
+        }
+    };
+    let plain = !text.starts_with(MARK);
+    match reveal(text) {
         Ok(text) => {
-            let plain = std::fs::read(path).is_ok_and(|b| !b.starts_with(MARK.as_bytes()));
             if plain && let Err(e) = write(path, tmp, &text) {
                 crate::log!("could not encrypt {}: {e}", path.display());
             }
             Some(text)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => {
-            crate::log!("could not read {}: {e}", path.display());
-            let mut aside = path.as_os_str().to_owned();
-            aside.push(".unreadable");
-            let _ = std::fs::rename(path, aside);
+            crate::log!("could not decrypt {}: {e}", path.display());
+            set_aside(path);
             None
         }
     }
+}
+
+fn set_aside(path: &Path) {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".unreadable");
+    let _ = std::fs::rename(path, aside);
 }
 
 fn convert(data: &[u8], hide: bool) -> io::Result<Vec<u8>> {
@@ -110,6 +129,7 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
     fn sign_ins_are_encrypted_and_old_files_still_work() {
@@ -130,6 +150,16 @@ mod tests {
         std::fs::write(&file, format!("{MARK}00ff\n")).unwrap();
         assert_eq!(load(&file, &tmp), None);
         assert!(!file.exists() && dir.join("a.conf.unreadable").exists());
+        // Another program has it open: it stays where it is.
+        write(&file, &tmp, "token").unwrap();
+        let open = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        assert_eq!(load(&file, &tmp), None);
+        drop(open);
+        assert_eq!(load(&file, &tmp).as_deref(), Some("token"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
