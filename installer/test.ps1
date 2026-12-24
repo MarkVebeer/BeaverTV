@@ -83,7 +83,14 @@ Stop-Process $running
 Start-Sleep 2
 Check 'the players end with the app' (-not (Get-Process mpv -ErrorAction SilentlyContinue))
 
+$local = $env:LOCALAPPDATA
+foreach ($file in 'catfyn\cache\images\a.png', 'cattube\cache\images\a.jpg', 'cattube\data\yt-dlp\yt-dlp.exe', 'cattube\data\positions\a') {
+    New-Item "$local\$file" -ItemType File -Force | Out-Null
+}
 Start-Process "$app\uninstall.exe" /S -Wait
 for ($i = 0; $i -lt 20 -and (Test-Path $app); $i++) { Start-Sleep 1 }
 Check 'uninstall' (-not (Test-Path $app) -and -not (StartsWithWindows 'BeaverTV'))
 Check 'the settings are still there' (Test-Path "$env:APPDATA\BeaverTV\moonlight.conf")
+Check 'the downloads are gone' (-not (Test-Path "$local\catfyn\cache") -and -not (Test-Path "$local\cattube\cache") -and
+    -not (Test-Path "$local\BeaverTV\cache") -and -not (Test-Path "$local\cattube\data\yt-dlp"))
+Check 'the places in videos stay' (Test-Path "$local\cattube\data\positions\a")

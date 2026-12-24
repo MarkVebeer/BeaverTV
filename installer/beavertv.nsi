@@ -186,7 +186,8 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-; Only what was installed. Sign-ins and settings stay.
+; What was installed and what the app has downloaded. Sign-ins and settings
+; stay, and so does the place in each video. An update does not come here.
 Section "Uninstall"
   !insertmacro WAIT_FOR_CLOSE "$INSTDIR\${EXE}" "${NAME}" "${CLOSE}"
   DeleteRegValue HKCU "${RUN}" "${NAME}"
@@ -198,5 +199,10 @@ Section "Uninstall"
   Delete "$INSTDIR\beavertv.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+  RMDir /r "$LOCALAPPDATA\BeaverTV\cache"
+  RMDir /r "$LOCALAPPDATA\catfyn\cache"
+  RMDir /r "$LOCALAPPDATA\cattube\cache"
+  RMDir /r "$LOCALAPPDATA\cattube\data\yt-dlp"
+  Delete "$LOCALAPPDATA\cattube\data\deno.exe"
   DeleteRegKey HKCU "${UNINSTALL}"
 SectionEnd
