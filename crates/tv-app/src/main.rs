@@ -129,7 +129,7 @@ impl Window {
         }
         let mut shell = Shell::new(&cc.egui_ctx, apps(&cc.egui_ctx, own));
         shell.start(&cc.egui_ctx);
-        cache::trim_later();
+        cache::keep_small();
         Self {
             shell,
             mapper: InputMapper::new(),

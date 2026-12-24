@@ -5,21 +5,26 @@ use std::time::{Duration, SystemTime};
 
 /// All pictures of YouTube and Jellyfin together.
 const LIMIT: u64 = 500 * 1024 * 1024;
+const LOOK_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// A picture in use is marked at most this often.
 const MARK_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 /// Delete the pictures that were not shown for the longest time, when there
-/// are too many. In the background, once the start is over.
-pub fn trim_later() {
+/// are too many. In the background, once the start is over, and then now and
+/// again: the app can run for months.
+pub fn keep_small() {
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(10));
         let folders = [
             cattube_core::env::cache_dir().join("images"),
             catfyn_core::env::cache_dir().join("images"),
         ];
-        let (count, bytes) = trim(&folders, LIMIT);
-        if count > 0 {
-            tv_platform::log!("deleted {count} old pictures, {} MB", bytes / 1024 / 1024);
+        loop {
+            let (count, bytes) = trim(&folders, LIMIT);
+            if count > 0 {
+                tv_platform::log!("deleted {count} old pictures, {} MB", bytes / 1024 / 1024);
+            }
+            std::thread::sleep(LOOK_EVERY);
         }
     });
 }

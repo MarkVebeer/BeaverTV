@@ -9,9 +9,10 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-/// A new file is started when the last one is larger than this.
+/// A new file is started when the last one is larger than this. The app can
+/// run for months.
 const FULL: u64 = 1024 * 1024;
 /// A longer line has nothing more to say.
 const LONGEST: usize = 2000;
@@ -36,9 +37,7 @@ pub fn folder() -> PathBuf {
 pub fn start() {
     let folder = folder();
     let _ = std::fs::create_dir_all(&folder);
-    let file = folder.join("beavertv.log");
-    turn_over(&file);
-    let _ = FILE.set(file);
+    let _ = FILE.set(folder.join("beavertv.log"));
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         crate::log!("panic: {panic}");
@@ -59,6 +58,9 @@ pub fn line(text: &str) {
     let Some(file) = FILE.get() else { return };
     // One write per line: the program that answers mpv writes here too.
     let line = format!("{} {text}\r\n", now());
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    turn_over(file);
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
