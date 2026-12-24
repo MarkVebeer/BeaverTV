@@ -2,6 +2,16 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.0.1
+
+### Changed
+
+- **The app starts faster and takes about half the memory.** It loads only Vulkan now, and DirectX 12 or OpenGL only on a PC without it.
+
+### Fixed
+
+- With **Match frame rate** on, the app could start again a few seconds after you left a video, when the graphics driver gave an error. The app now goes on after such an error instead of starting again.
+- The log names the exact error of the graphics driver.
 ## 1.0.0
 
 The first stable version. BeaverTV turns a Windows PC into a TV box: YouTube, Jellyfin and Moonlight in one full-screen app, for a remote or a controller.
