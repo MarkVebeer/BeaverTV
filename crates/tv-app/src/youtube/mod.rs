@@ -947,7 +947,12 @@ impl YouTube {
                     phone.ended(play, ended.finished);
                 }
             }
-            Msg::TvCode(r) => self.tube.on_tv_code(r),
+            Msg::TvCode(r) => {
+                if let (Ok(_), Some(phone)) = (&r, &self.phone) {
+                    phone.try_now();
+                }
+                self.tube.on_tv_code(r);
+            }
             Msg::Phone(ask) => self.phone_asks(ask),
         }
     }

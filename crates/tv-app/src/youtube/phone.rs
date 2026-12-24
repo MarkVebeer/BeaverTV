@@ -8,7 +8,7 @@
 
 use super::extras::Mpv;
 use super::http;
-use cattube_core::lounge::{self, Bind, Chunks, Command, Lost, Out, Playing, Queue, Screen, Token};
+use cattube_core::lounge::{self, Bind, Chunks, Command, Out, Playing, Queue, Screen, Token};
 use cattube_core::util;
 use cattube_core::youtube as yt;
 use std::io::BufRead;
@@ -24,7 +24,13 @@ pub const CODE_LIFE: Duration = Duration::from_secs(280);
 const NAME: &str = "BeaverTV";
 /// The wait before trying again, doubled up to the limit.
 const RETRY: Duration = Duration::from_secs(5);
-const RETRY_LIMIT: Duration = Duration::from_secs(300);
+const RETRY_LIMIT: Duration = Duration::from_secs(120);
+/// A connection that held this long was a good one: the waits start over.
+const STEADY: Duration = Duration::from_secs(60);
+/// YouTube never ends a good listen this soon.
+const TOO_SOON: Duration = Duration::from_secs(5);
+/// The thread looks around every second. A longer gap is the PC's sleep.
+const SLEPT: Duration = Duration::from_secs(30);
 /// How long a video may take to open before the phone hears that it hangs.
 const OPENING: Duration = Duration::from_secs(60);
 
@@ -53,6 +59,8 @@ enum Event {
     Started(u64),
     /// The video ended by itself (`true`) or was left.
     Ended(u64, bool),
+    /// The internet works, so do not wait any longer.
+    TryNow,
 }
 
 /// The section's end of the thread.
@@ -67,6 +75,11 @@ impl Phone {
     pub fn ended(&self, play: u64, finished: bool) {
         let _ = self.0.send(Event::Ended(play, finished));
     }
+
+    /// A request to YouTube has just worked.
+    pub fn try_now(&self) {
+        let _ = self.0.send(Event::TryNow);
+    }
 }
 
 /// Whether a code was ever asked for here. Before that nothing goes online.
@@ -78,13 +91,23 @@ pub fn start(config: PathBuf, mpv: NowPlaying, ask: impl Fn(Ask) + Send + 'stati
     let (tx, rx) = channel();
     let events = tx.clone();
     std::thread::spawn(move || {
-        let screen = keep_trying(|| screen(&config));
+        let mut retry = Retry::default();
+        let screen = loop {
+            match screen(&config) {
+                Ok(screen) => break screen,
+                Err(_) => retry.later(),
+            }
+            if let Err(RecvTimeoutError::Disconnected) = rx.recv_timeout(retry.left()) {
+                return;
+            }
+        };
         let seed = u32::from_str_radix(&random(2), 16).unwrap_or(0);
         Remote {
             screen,
             token: None,
             bind: Bind::new("", seed),
             round: 0,
+            listening: Instant::now(),
             events,
             ask: Box::new(ask),
             mpv,
@@ -171,14 +194,49 @@ fn random(n: usize) -> String {
     util::random_hex(n).unwrap_or_else(|_| format!("{:x}", now_ms()))
 }
 
-fn keep_trying<T>(mut work: impl FnMut() -> Result<T, String>) -> T {
-    let mut wait = RETRY;
-    loop {
-        match work() {
-            Ok(done) => return done,
-            Err(_) => std::thread::sleep(wait),
+/// When to connect again.
+struct Retry {
+    /// `None` while there is a connection.
+    at: Option<Instant>,
+    wait: Duration,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self {
+            at: Some(Instant::now()),
+            wait: RETRY,
         }
-        wait = (wait * 2).min(RETRY_LIMIT);
+    }
+}
+
+impl Retry {
+    fn left(&self) -> Duration {
+        let now = Instant::now();
+        self.at
+            .map_or(RETRY, |at| at.saturating_duration_since(now))
+    }
+
+    fn due(&self) -> bool {
+        self.at.is_some_and(|at| Instant::now() >= at)
+    }
+
+    fn later(&mut self) {
+        self.at = Some(Instant::now() + self.wait);
+        self.wait = (self.wait * 2).min(RETRY_LIMIT);
+    }
+
+    /// A listen has ended after this long. True when it is time for the next
+    /// one, false when the connection has to be made anew.
+    fn listen_ended(&mut self, status: u16, held: Duration) -> bool {
+        if held >= STEADY {
+            self.wait = RETRY;
+        }
+        if status == 200 && held >= TOO_SOON {
+            return true;
+        }
+        self.later();
+        false
     }
 }
 
@@ -198,6 +256,8 @@ struct Remote {
     bind: Bind,
     /// Which listening thread counts. Older ones end by themselves.
     round: u64,
+    /// When that thread started.
+    listening: Instant,
     events: Sender<Event>,
     ask: Box<dyn Fn(Ask) + Send>,
     mpv: NowPlaying,
@@ -213,33 +273,26 @@ struct Remote {
 
 impl Remote {
     fn run(mut self, events: &Receiver<Event>) {
-        let mut retry_at = Some(Instant::now());
-        let mut wait = RETRY;
+        let mut retry = Retry::default();
         loop {
-            if retry_at.is_some_and(|at| Instant::now() >= at) {
+            if retry.due() {
                 if self.connect() {
-                    retry_at = None;
-                    wait = RETRY;
+                    retry.at = None;
                 } else {
-                    retry_at = Some(Instant::now() + wait);
-                    wait = (wait * 2).min(RETRY_LIMIT);
+                    retry.later();
                 }
             }
+            let since = Instant::now();
             match events.recv_timeout(Duration::from_secs(1)) {
                 Ok(Event::Messages(round, messages)) if round == self.round => {
                     self.handle(&messages);
                 }
                 Ok(Event::Closed(round, status)) if round == self.round => {
-                    match (status, lounge::lost(status)) {
-                        // YouTube ends each listen after a while.
-                        (200, _) => self.listen(),
-                        (_, Lost::Token) => {
-                            self.token = None;
-                            retry_at = Some(Instant::now() + RETRY);
-                        }
-                        (_, Lost::Session | Lost::Retry) => {
-                            retry_at = Some(Instant::now() + RETRY);
-                        }
+                    if lounge::token_ended(status) {
+                        self.token = None;
+                    }
+                    if retry.listen_ended(status, self.listening.elapsed()) {
+                        self.listen();
                     }
                 }
                 Ok(Event::Started(play)) => {
@@ -248,8 +301,15 @@ impl Remote {
                     }
                 }
                 Ok(Event::Ended(play, finished)) => self.ended(play, finished),
+                Ok(Event::TryNow) if retry.at.is_some() => retry = Retry::default(),
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if since.elapsed() >= SLEPT {
+                // The connection from before the sleep is dead, and can take
+                // minutes to notice it.
+                self.round += 1;
+                retry = Retry::default();
             }
             self.report();
         }
@@ -271,7 +331,7 @@ impl Remote {
         let url = self.bind.init_url(&self.screen, &random(6));
         let (status, body) = http::form(&url, lounge::INIT_BODY);
         if status != 200 {
-            if lounge::lost(status) == Lost::Token {
+            if lounge::token_ended(status) {
                 self.token = None;
             }
             return false;
@@ -293,6 +353,7 @@ impl Remote {
             return;
         };
         self.round += 1;
+        self.listening = Instant::now();
         let (round, events) = (self.round, self.events.clone());
         std::thread::spawn(move || {
             let (status, lines) = http::lines(&url);
@@ -541,6 +602,22 @@ mod tests {
             state,
             cpn: String::new(),
         }
+    }
+
+    #[test]
+    fn a_connection_that_fails_is_not_asked_for_at_once() {
+        let mut retry = Retry::default();
+        assert!(retry.due());
+        // YouTube ends a listen after a while: the next one follows.
+        assert!(retry.listen_ended(200, Duration::from_secs(20)));
+        // At once, again and again: not in a tight loop.
+        for wait in [5, 10, 20, 40, 80, 120, 120] {
+            assert_eq!(retry.wait, Duration::from_secs(wait));
+            assert!(!retry.listen_ended(200, Duration::ZERO) && !retry.due());
+        }
+        // It held for a while before the network broke.
+        assert!(!retry.listen_ended(0, STEADY));
+        assert!(retry.left() <= RETRY);
     }
 
     #[test]

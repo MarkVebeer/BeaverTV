@@ -5,7 +5,7 @@
 //! so the phone's controls stay in step.
 //!
 //! Pure: request bodies, addresses and the parsing of replies; the app
-//! sends them with `curl`. Facts (checked against YouTube's servers):
+//! sends them. Facts (checked against YouTube's servers):
 //!
 //! | Step | Request (`https://www.youtube.com/api/lounge/…`) |
 //! |---|---|
@@ -144,7 +144,9 @@ pub fn parse_token(text: &str, now_ms: u64) -> Option<Token> {
 
 /// Numbers come as numbers or as strings.
 fn num(j: &Json) -> Option<f64> {
-    j.as_f64().or_else(|| j.as_str()?.trim().parse().ok())
+    j.as_f64()
+        .or_else(|| j.as_str()?.trim().parse().ok())
+        .filter(|n| n.is_finite())
 }
 
 pub fn pairing_code_url() -> String {
@@ -401,23 +403,10 @@ impl Bind {
 
 pub const INIT_BODY: &str = "count=0";
 
-/// What a failed bind means (HTTP status).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lost {
-    /// The session is gone (400 "Unknown SID", 404, 410): open a new one.
-    Session,
-    /// The token expired (401): fetch a new one, then a new session.
-    Token,
-    /// Network trouble or anything else: wait, then try again.
-    Retry,
-}
-
-pub fn lost(status: u16) -> Lost {
-    match status {
-        400 | 404 | 410 => Lost::Session,
-        401 | 403 => Lost::Token,
-        _ => Lost::Retry,
-    }
+/// Whether a request with this HTTP status needs a new token. After any other
+/// error a new session is enough.
+pub fn token_ended(status: u16) -> bool {
+    matches!(status, 401 | 403)
 }
 
 // ---------------------------------------------------------------------------
@@ -842,8 +831,7 @@ mod tests {
         let (_, body2) = b.send(&screen(), "z", &[state_change(&p)]).unwrap();
         assert!(body2.starts_with("count=1&ofs=2&req0__sc=onStateChange"));
         assert_eq!(now_playing(None, &q).fields, vec![]);
-        assert_eq!(lost(400), Lost::Session);
-        assert_eq!(lost(401), Lost::Token);
+        assert!(token_ended(401) && !token_ended(400) && !token_ended(0));
         assert_eq!(cpn(&[0, 1, 63, 62]), "AB_-");
     }
 }
