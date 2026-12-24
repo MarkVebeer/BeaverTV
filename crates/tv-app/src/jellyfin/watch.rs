@@ -307,10 +307,14 @@ impl Watch {
             let on = |name| client.get_property(name).ok().and_then(|v| v.as_bool()) == Some(true);
             let ended = on("eof-reached");
             let waiting = !ended && !state.paused && on("paused-for-cache");
-            lost |= stall.look(waiting, Instant::now(), || {
+            let stalled = stall.look(waiting, Instant::now(), || {
                 let (device, account) = (self.device.clone(), self.account.clone());
                 background(move || server::signed_in(&device, &account).is_ok())
             });
+            if stalled && !self.new_place(last) {
+                return leave(last, Exit::Failed(self.lost_text().into()));
+            }
+            lost |= stalled;
             lost |= ended && stall::cut_off(last, state.duration) && self.new_place(last);
             if lost {
                 tv_platform::log!("lost the connection in {} at {last:.0} s", item.id);
