@@ -73,7 +73,19 @@ fn tiles(c: &Canvas, s: &State, images: &Images, now: f64) {
         return widgets::list_row(c, c.r(MARGIN, 206.0, 520.0, 66.0), &again, 1.0);
     }
     let b = &s.browse;
-    let scroll = c.anim("moon-rows", b.row() as f32 * ROW_STEP);
+    // Whole rows scroll away, and no more than needed to see the last one.
+    let bottom = |first: usize| {
+        let last = b.rows().len() - 1;
+        let height = b.rows().last().map_or(0.0, |r| match s.host(&r.id) {
+            Some(_) => TILE_H,
+            None => 32.0,
+        });
+        ROW_TOP + (last - first) as f32 * ROW_STEP + height
+    };
+    let first = (0..b.row())
+        .find(|r| bottom(*r) <= 690.0)
+        .unwrap_or(b.row());
+    let scroll = c.anim("moon-rows", first as f32 * ROW_STEP);
     let list = c.clipped(0.0, 100.0, 1280.0, 620.0);
     for (r, row) in b.rows().iter().enumerate() {
         let y = ROW_TOP + r as f32 * ROW_STEP - scroll;
@@ -82,7 +94,7 @@ fn tiles(c: &Canvas, s: &State, images: &Images, now: f64) {
         }
         let here = r == b.row();
         // Rows that scrolled past fade out instead of being cut.
-        let past = list.anim(("moon-past", &row.id), f32::from(u8::from(r < b.row())));
+        let past = list.anim(("moon-past", &row.id), f32::from(u8::from(r < first)));
         if past > 0.99 {
             continue;
         }

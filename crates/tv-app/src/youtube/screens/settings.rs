@@ -11,6 +11,9 @@ use tv_ui::icons;
 use tv_ui::theme::{self, Weight};
 use tv_ui::widgets::{self, ListRow, RowKind};
 
+/// Rows that fit in the panel.
+const ROWS: usize = 7;
+
 pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool, asks: bool) {
     backdrop(c, v, None);
     let k = ease(c, "tube-settings-in", 0.35);
@@ -69,6 +72,7 @@ pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool, asks
     let Some((group, range)) = groups.get(shown).cloned() else {
         return;
     };
+    let at = index.saturating_sub(range.start);
     let panel = c.r(330.0, 140.0, 898.0, 552.0);
     c.glass(panel, 28.0);
     c.text(
@@ -80,10 +84,20 @@ pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool, asks
         theme::text(),
         Weight::Semibold,
     );
+    if range.len() > ROWS {
+        c.text(
+            1196.0,
+            176.0,
+            Align2::RIGHT_CENTER,
+            &format!("{} of {}", at + 1, range.len()),
+            15.0,
+            theme::text3(),
+            Weight::Medium,
+        );
+    }
     let (x, w, h, step) = (354.0, 850.0, 60.0, 68.0);
-    let at = index.saturating_sub(range.start);
     // Whole rows scroll away, so no half row shows under the title.
-    let target = (at as f32 - 5.0).max(0.0) * step;
+    let target = at.saturating_sub(5).min(range.len().saturating_sub(ROWS)) as f32 * step;
     let scroll = c.anim(("tube-settings-scroll", shown), target);
     let list = c.clipped(330.0, 204.0, 898.0, 480.0);
     let p = v.prefs;
