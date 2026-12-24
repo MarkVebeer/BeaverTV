@@ -46,7 +46,7 @@ end
 -- The popup is there for a while, then only the button on the control bar.
 local SKIP_SECS = 10
 local skip = { label = nil, popup = false, since = 0, timer = nil }
-skip.button = { label = "Skip", group = "play", hidden = true, act = function() skip.now() end }
+skip.button = { label = "Skip", icon = "skip", group = "play", hidden = true, act = function() skip.now() end }
 
 function skip.close()
     skip.popup = false
@@ -254,10 +254,10 @@ local function language(code)
     return LANGUAGES[code:lower():match("^%a+")] or code
 end
 
--- The button for the speed, and what its menu offers. The button says when it
--- is not the normal one ("Speed 1.5×").
+-- The button for the speed, and what its menu offers. The button shows
+-- it instead of the icon when it is not the normal one ("1.5×").
 local speeds = {}
-speeds.button = { label = "Speed", group = "track", act = function() open_menu("speed") end }
+speeds.button = { label = "Speed", icon = "speed", group = "track", act = function() open_menu("speed") end }
 
 function speeds.items()
     local now, items = mp.get_property_number("speed", 1), {}
@@ -274,6 +274,7 @@ end
 mp.observe_property("speed", "number", function(_, sp)
     local normal = not sp or math.abs(sp - 1) < 0.001
     speeds.button.label = normal and "Speed" or string.format("Speed %g×", sp)
+    speeds.button.value = not normal and string.format("%g×", sp) or nil
 end)
 
 -- The app pauses a video while the screen changes its rate (`tv-hold yes` and
