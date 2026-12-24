@@ -631,8 +631,9 @@ fn follow(
             let mut crashed = false;
             // Why the video has to be loaded again.
             let mut trouble = None;
-            // Loading a video starts it, so remember that it was paused.
-            let paused = player.state().paused
+            // Loading a video starts it, so remember that it was paused. mpv
+            // also pauses at the end, which nobody asked for.
+            let paused = (player.state().paused && mpv.flag("eof-reached") != Some(true))
                 || loading.as_ref().is_some_and(|l| l.paused)
                 || offline.as_ref().is_some_and(|o| o.paused);
             let mut event = player.wait_event(TICK);
