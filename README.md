@@ -11,7 +11,7 @@ YouTube, Jellyfin and Moonlight in one full-screen app, made for a remote or a c
 ![Platform: Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22C55E)](LICENSE)
 
-[Install](#install) · [Features](#features) · [Controls](#controls) · [Set up](#set-up) · [Troubleshooting](#troubleshooting) · [Development](docs/development.md)
+[Install](#install) · [Features](#features) · [Controls](#controls) · [Set up](#set-up) · [Troubleshooting](#troubleshooting) · [Security](#security) · [How it was made](#how-it-was-made) · [Development](docs/development.md)
 
 <img src="docs/home.jpg" alt="The home screen: three large tiles for YouTube, Jellyfin and Moonlight, with YouTube selected" width="860">
 
@@ -164,7 +164,7 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%LOCALAPPDATA%\cattube\cache`, `%LOCALAPPDATA%\catfyn\cache` | Pictures from YouTube and Jellyfin, at most about 500 MB after a start |
 | `%LOCALAPPDATA%\BeaverTV\logs` | The log |
 
-Sign-ins are encrypted by Windows (DPAPI). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
+Sign-ins are encrypted by Windows ([more about security](#security)). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
 
 ## Troubleshooting
 
@@ -195,6 +195,35 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 - The app asks GitHub for a new version at the start and every 10 minutes. The request says nothing about you or your PC. It cannot be turned off.
 - On PCs with Modern Standby, **Sleep** turns the screens off, and Windows does the rest.
 - The installer is not signed, so Windows warns about an unknown publisher.
+
+## Security
+
+The app holds the sign-ins of your accounts and downloads programs, so these parts got the most care:
+
+- **Passwords are never stored.** YouTube signs in with a code on your phone, and the app does not see the password at all. Jellyfin has Quick Connect. If you type a password instead, it goes to your server once, and only the token that comes back is kept. With an `http://` address that connection is not encrypted, so use `https://` for a server outside your home.
+- **Sign-ins are encrypted** by Windows (DPAPI). They are left out of the log, and are never on a command line, where other programs could read them.
+- **A sign-in only goes where it belongs.** The Jellyfin token is sent to the address of your own server and nowhere else, also when that server points to another one. Signing out ends the token on the server too.
+- **Downloads are checked.** yt-dlp, Deno and updates of the app are only used when their SHA-256 checksum matches the published one. An update is checked again right before it opens.
+- **No administrator rights, no ads, no tracking.** The app has no server of its own. It talks to YouTube and Google, your Jellyfin server, SponsorBlock, Return YouTube Dislike, and GitHub for updates.
+- **Known holes are looked for.** Every change is checked against the list of known security problems in Rust libraries.
+
+What this does not mean: no outside expert has audited the app, and the installer is not signed. The code is open, so you can check all of it. If you find a security problem, please [open an issue](https://github.com/MarkVebeer/beavertv/issues) without the details that would let others use it, and I will get in touch.
+
+## How it was made
+
+You will see Claude, the AI of Anthropic, as co-author on nearly every commit. That is on purpose: Claude wrote most of the code, and I don't want to hide it.
+
+It is not an app that came out of one prompt. I decide what BeaverTV is and how it behaves, and Claude builds it to that:
+
+- **Plan first.** There was a written plan before the first line of code: what the app does, what it leaves out, and how every button works. New versions start with a plan too, and nothing is built until I have agreed to it.
+- **Fixed rules.** One press is one step, Back returns to the exact tile, and Home always leads home. Every screen has to follow them.
+- **Built on work that exists.** The YouTube and Jellyfin engines come from open source projects, named under [Credits](#credits). mpv plays the videos.
+- **Small steps.** Each commit is one change with a sentence that says why, so the history can be read and checked.
+- **Tests.** Hundreds of automated tests run on Windows with every change, together with a strict code check. They also cover what goes wrong: a server that disappears, a player that hangs, a full disk.
+- **Reviews.** Before 1.0.0 the whole code was searched for bugs several times, by separate Claude sessions that had not written it. What they found is in the [changelog](CHANGELOG.md).
+- **A real TV.** I use the app on my own PC with a remote and a controller, and what bothers me there gets fixed. I also decide when a version comes out.
+
+It can still have bugs. If you find one, [tell me](https://github.com/MarkVebeer/beavertv/issues).
 
 ## Credits
 
