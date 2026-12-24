@@ -22,8 +22,7 @@
 --   bandwidth. The app opens the video again for another quality:
 --   `script-message catfyn-quality HEIGHT MBPS`. It says what is picked with the
 --   same message, and with `catfyn-sounds [INDEX LABEL LANG yes|no]…` which
---   sounds there are when the video that plays has only one of them. External subtitle
---   files get their server names from --script-opts=catfyn_osd-subs=a;b.
+--   sounds there are when the video that plays has only one of them.
 --   Next episode: Catfyn's player loop decides everything (when
 --   the credits start, the countdown, "Are you still watching?") and tells
 --   this script what to draw with `script-message-to catfyn_osd
@@ -31,8 +30,7 @@
 --   [THUMB W H] | hide`. While the card shows, Left / Right move between its two
 --   buttons, OK presses one, Back cancels; the choice goes back as
 --   `script-message catfyn-card-result play|cancel|continue|stop`. Every
---   key also sends `catfyn-input` (the "still watching" counter). New
---   subtitle names for the next episode arrive as `catfyn-subs A;B`.
+--   key also sends `catfyn-input` (the "still watching" counter).
 --
 -- Drawn as ASS on a 1920x1080 canvas (scaled by mpv), accent from
 -- --script-opts=catfyn_osd-accent=RRGGBB.
@@ -41,14 +39,8 @@ local mp = require "mp"
 local options = require "mp.options"
 local assdraw = require "mp.assdraw"
 
-local opts = { accent = "7c6cf0", subs = "" }
+local opts = { accent = "7c6cf0" }
 options.read_options(opts, "catfyn_osd")
-
--- Names for external subtitle tracks, in the order they were added.
-local sub_names = {}
-for name in string.gmatch(opts.subs, "[^;]+") do
-    sub_names[#sub_names + 1] = name
-end
 
 local menu = nil -- { kind = "sub"|"audio", items = {...}, index = n }
 local card = nil -- { kind = "next"|"still", label, left, focus, thumb }
@@ -307,6 +299,9 @@ local function draw_timeline(a, pos, dur)
     a:append(string.format("{\\an9\\pos(1800,950)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
 end
 
+-- The title ends before "Ends at 23:59".
+local TITLE_W = 1400
+
 render = function()
     subtitles.lift(shown)
     if not shown and not menu then
@@ -332,17 +327,17 @@ render = function()
 
     local a = assdraw.ass_new()
     draw_shade(a)
-    -- Title: "Series · S1:E3 · Name" becomes a small "Series · S1:E3"
+    -- Title: "Series · S1 · E3 · Name" becomes a small "Series · S1 · E3"
     -- over the episode's name.
-    local clean = title:gsub("[{}]", "")
-    local series, ep, name = clean:match("^(.-) · (S%d+:E%d+) · (.+)$")
+    title = clean(title)
+    local series, ep, name = title:match("^(.-) · (S%d+ · E%d+) · (.+)$")
     if series then
         a:new_event()
-        a:append("{\\an1\\pos(120,852)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. series .. " · " .. ep)
-        clean = name
+        a:append("{\\an1\\pos(120,852)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. fit(series .. " · " .. ep, 28, TITLE_W))
+        title = name
     end
     a:new_event()
-    a:append("{\\an1\\pos(120,904)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. clean)
+    a:append("{\\an1\\pos(120,904)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. fit(title, 44, TITLE_W))
     -- When it ends, like a TV guide.
     if dur > 0 then
         local speed = mp.get_property_number("speed", 1)
@@ -396,11 +391,8 @@ end
 
 -- ---------------------------------------------------------------- menus
 
-local function track_label(t, external_n)
+local function track_label(t)
     local label = t.title
-    if (not label or label == "") and t.external and sub_names[external_n] then
-        label = sub_names[external_n]
-    end
     if not label or label == "" then
         label = t.lang and t.lang ~= "" and t.lang or ("Track " .. tostring(t.id))
     elseif t.lang and t.lang ~= "" and not label:lower():find(t.lang:lower(), 1, true) then
@@ -495,12 +487,10 @@ local function build_menu(kind)
     if converted then
         for i, s in ipairs(sounds) do items[i] = s end
     end
-    local external_n = 0
     for _, t in ipairs(converted and {} or tracks) do
         if (kind == "sub" and t.type == "sub") or (kind == "audio" and t.type == "audio") then
-            if t.external then external_n = external_n + 1 end
             items[#items + 1] = {
-                label = track_label(t, external_n),
+                label = track_label(t),
                 id = tostring(t.id),
                 selected = t.selected == true,
                 lang = t.lang,
@@ -594,8 +584,7 @@ render_menu = function(a)
             a:round_rect_cw(px + 38, y + (rh - 8) / 2 - 7, px + 52, y + (rh - 8) / 2 + 7, 7)
             a:draw_stop()
         end
-        local label = it.label:gsub("[{}]", "")
-        if #label > 34 then label = label:sub(1, 33) .. "…" end
+        local label = fit(clean(it.label), 28, pw - 70 - 32)
         a:new_event()
         a:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs28\\b%d\\1c&H%s&\\1a&H00&}%s",
             px + 70, math.floor(y + (rh - 8) / 2), focused and 1 or 0,
@@ -734,14 +723,6 @@ mp.register_script_message("catfyn-episodes", function(has_prev, has_next)
     show_button(buttons[1], has_prev == "yes")
     show_button(buttons[2], has_next == "yes")
     if shown then render() end
-end)
-
--- Subtitle names of the next episode's external tracks (same player).
-mp.register_script_message("catfyn-subs", function(names)
-    sub_names = {}
-    for name in string.gmatch(names or "", "[^;]+") do
-        sub_names[#sub_names + 1] = name
-    end
 end)
 
 local function card_ok()
