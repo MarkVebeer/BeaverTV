@@ -21,6 +21,9 @@ const PORT: u32 = 47989;
 /// A PC on the home network answers much sooner.
 const PATIENCE: Duration = Duration::from_secs(3);
 
+/// Moonlight gives up by itself before this, unless it hangs.
+const LIST: Duration = Duration::from_secs(40);
+
 /// Every Moonlight writes its whole list of PCs back. Two at the same time
 /// could undo a pairing, so the ones without a stream wait for each other.
 static MOONLIGHT: Mutex<()> = Mutex::new(());
@@ -216,10 +219,14 @@ fn info(xml: &str) -> Option<Info> {
 pub fn fetch(program: &Path, uuid: &str) -> Fetched {
     let output = {
         let _alone = one_at_a_time();
-        Command::new(program).args(["list", uuid, "--csv"]).output()
+        process::output(Command::new(program).args(["list", uuid, "--csv"]), LIST)
     };
-    let Ok(output) = output else {
-        return Fetched::NoAnswer;
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => {
+            tv_platform::log!("Moonlight did not list the games: {e}");
+            return Fetched::NoAnswer;
+        }
     };
     if !output.status.success() {
         // Moonlight translates the other message, but not this one. Its code

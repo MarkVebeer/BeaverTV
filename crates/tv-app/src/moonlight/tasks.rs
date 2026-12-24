@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+use tv_platform::process::Held;
 use tv_platform::windows;
 
 const LOOK_EVERY: Duration = Duration::from_millis(10);
@@ -24,30 +25,30 @@ const CLOSE: Duration = Duration::from_secs(20);
 
 /// Moonlight with its window off the screen. It ends with this value.
 struct Hidden {
-    child: Child,
+    program: Held,
     app: isize,
 }
 
 impl Hidden {
     fn start(mut command: Command, app: isize) -> std::io::Result<Self> {
-        let child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
-        Ok(Self { child, app })
+        let program = Held::start(command.stdin(Stdio::null()).stdout(Stdio::null()))?;
+        Ok(Self { program, app })
     }
 
     /// Keep the window away and our own in front. Call it all the time.
     fn hide(&self) {
         let mut moved = false;
-        for window in windows::of_process(self.child.id()) {
+        for window in windows::of_process(self.program.id()) {
             moved |= window.move_away();
         }
-        if moved || windows::front_process() == self.child.id() {
+        if moved || windows::front_process() == self.program.id() {
             windows::bring_to_front(self.app);
         }
     }
 
     /// Whether it ended by itself, and well. `None` while it runs.
     fn ended(&mut self) -> Option<bool> {
-        match self.child.try_wait() {
+        match self.program.ended() {
             Ok(None) => None,
             Ok(Some(status)) => Some(status.success()),
             Err(_) => Some(false),
@@ -58,19 +59,10 @@ impl Hidden {
     fn close(&mut self) {
         let start = Instant::now();
         while self.ended().is_none() && start.elapsed() < Duration::from_secs(8) {
-            for window in windows::of_process(self.child.id()) {
+            for window in windows::of_process(self.program.id()) {
                 window.close();
             }
             std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-}
-
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        if self.ended().is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
         }
     }
 }
@@ -121,6 +113,9 @@ pub fn pair(
     stop: &AtomicBool,
 ) -> Option<Result<(), String>> {
     let _alone = hosts::one_at_a_time();
+    if stop.load(Ordering::SeqCst) {
+        return None;
+    }
     let mut command = Command::new(program);
     command
         .args(["pair", pc, "--pin", pin])
@@ -129,7 +124,7 @@ pub fn pair(
         Ok(moonlight) => moonlight,
         Err(e) => return Some(Err(format!("Moonlight did not start ({e})"))),
     };
-    let steps = read_steps(&mut moonlight.child);
+    let steps = read_steps(&mut moonlight.program.child);
     let start = Instant::now();
     let mut waiting = false;
     let mut last: Option<Instant> = None;
