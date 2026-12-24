@@ -48,6 +48,10 @@ def rust_libraries():
             file.read_text(encoding="utf-8", errors="replace").strip()
             for file in sorted(folder.iterdir())
             if file.is_file() and re.match(r"(?i)(licen[cs]e|copying|notice|unlicense|ofl)", file.name)
+        ] + [
+            # The fonts of egui have theirs beside them.
+            f"{file.stem}\n\n" + file.read_text(encoding="utf-8", errors="replace").strip()
+            for file in sorted((folder / "fonts").glob("*.txt"))
         ]
         about = f"{package['name']} {package['version']} ({package['license'] or 'see below'})"
         where = package["repository"] or package["homepage"] or ""
