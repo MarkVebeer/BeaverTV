@@ -5,7 +5,7 @@
 //! Windows 10 and 11 bring.
 
 use super::auth;
-use cattube_core::process::{Cmd, Runner, SystemRunner};
+use cattube_core::process::Cmd;
 use cattube_core::youtube as yt;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -264,7 +264,10 @@ pub fn fetch_many(urls: &[String]) -> Vec<String> {
             "-K".to_string(),
             list.display().to_string(),
         ];
-        let _ = SystemRunner.run(&Cmd::new("curl").args(args).timeout(Duration::from_secs(30)));
+        let _ = Cmd::new("curl")
+            .args(args)
+            .timeout(Duration::from_secs(30))
+            .run();
     }
     let out = (0..urls.len())
         .map(|i| std::fs::read_to_string(dir.join(i.to_string())).unwrap_or_default())

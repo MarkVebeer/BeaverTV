@@ -1,27 +1,22 @@
 //! Running external system tools safely.
 //!
-//! Every external command CatTube runs goes through [`Cmd`] and a [`Runner`]:
-//!
-//! * no shell is involved (arguments are passed as an argv list, so server
-//!   passwords and paths can never be interpreted as shell syntax);
-//! * stdin is closed, so tools such as `bluetoothctl` can never sit waiting
-//!   for interactive input;
-//! * every command has a timeout, so a hung daemon can never freeze the UI.
-//!
-//! Tests and the installer dry-run mode substitute a fake [`Runner`].
+//! * No shell is involved: arguments are passed as a list, so nothing in them
+//!   can be read as shell syntax.
+//! * The input is closed, so no tool can wait for a key.
+//! * Every command has a timeout, also when something that it started stays.
 
 use crate::error::{Error, Result};
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Default timeout for quick status queries (`nmcli radio wifi`, ...).
-pub const QUICK: Duration = Duration::from_secs(4);
-/// Timeout for slower interactive operations (Wi-Fi scan / connect).
-pub const SLOW: Duration = Duration::from_secs(45);
-/// Timeout for very long installer operations (`pacstrap`).
-pub const VERY_LONG: Duration = Duration::from_secs(60 * 60 * 3);
+/// How long a command may take when nothing else is said.
+const QUICK: Duration = Duration::from_secs(4);
+/// How long the output may stay open after the command has ended. A program
+/// that it started can hold it.
+const REST: Duration = Duration::from_secs(2);
 
 /// A fully specified external command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,50 +54,64 @@ impl Cmd {
         self
     }
 
-    /// Human-readable rendering for logs and the dry-run plan. Arguments that
-    /// contain spaces or quotes are single-quoted. This is for display only;
-    /// it is never passed to a shell.
-    pub fn display(&self) -> String {
-        let mut out = quote_for_display(&self.program);
-        for a in &self.args {
-            out.push(' ');
-            out.push_str(&quote_for_display(a));
-        }
-        out
-    }
-
-    /// Like [`Cmd::display`] but replaces the argument following `password`
-    /// with `********`, for logs that might be exported.
-    pub fn display_redacted(&self) -> String {
-        let mut redacted = self.clone();
-        let mut hide_next = false;
-        for a in &mut redacted.args {
-            if hide_next {
-                *a = "********".into();
-                hide_next = false;
-            } else if a == "password" {
-                hide_next = true;
+    /// Run it to its end, or stop it when its time is over.
+    pub fn run(&self) -> Result<Output> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        tv_platform::process::hide_console(&mut command);
+        let mut child = command.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::msg(format!("{} is not installed", self.program))
+            } else {
+                Error::msg(format!("could not start {}: {e}", self.program))
             }
-        }
-        redacted.display()
+        })?;
+        // Read while it runs, or a full pipe would hold it up.
+        let stdout = child.stdout.take().map(read);
+        let stderr = child.stderr.take().map(read);
+        let start = Instant::now();
+        let (code, timed_out) = loop {
+            match child.try_wait()? {
+                Some(status) => break (status.code(), false),
+                None if start.elapsed() >= self.timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break (None, true);
+                }
+                None => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let text = |from: Option<Receiver<Vec<u8>>>| {
+            let bytes = from.and_then(|f| f.recv_timeout(REST).ok());
+            String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+        };
+        Ok(Output {
+            code,
+            stdout: text(stdout),
+            stderr: text(stderr),
+            timed_out,
+        })
     }
 }
 
-fn quote_for_display(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c))
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
+fn read(mut from: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (to, all) = channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = from.read_to_end(&mut bytes);
+        let _ = to.send(bytes);
+    });
+    all
 }
 
 /// Result of running a [`Cmd`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
-    /// Exit code if the process exited normally.
+    /// `None` when it was stopped.
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
@@ -111,319 +120,50 @@ pub struct Output {
 
 impl Output {
     pub fn success(&self) -> bool {
-        !self.timed_out && self.code == Some(0)
+        self.code == Some(0)
     }
 
-    /// Convenience constructor used by fakes in tests.
-    pub fn ok(stdout: impl Into<String>) -> Self {
-        Self {
-            code: Some(0),
-            stdout: stdout.into(),
-            ..Self::default()
-        }
-    }
-
-    pub fn failed(code: i32, stderr: impl Into<String>) -> Self {
-        Self {
-            code: Some(code),
-            stderr: stderr.into(),
-            ..Self::default()
-        }
-    }
-
-    /// Short description of why a command failed, for error messages.
+    /// Why it failed, for the log.
     pub fn failure_reason(&self) -> String {
-        if self.timed_out {
-            return "timed out".into();
-        }
-        let detail = self.stderr.trim();
-        let detail = if detail.is_empty() {
-            self.stdout.trim()
-        } else {
-            detail
-        };
-        let last_line = detail.lines().last().unwrap_or("").trim();
-        match (self.code, last_line.is_empty()) {
-            (Some(c), true) => format!("exit code {c}"),
-            (Some(c), false) => format!("exit code {c}: {last_line}"),
-            (None, true) => "terminated by a signal".into(),
-            (None, false) => format!("terminated by a signal: {last_line}"),
+        let said = self.stderr.trim();
+        match self.code {
+            _ if self.timed_out => format!("timed out {said}"),
+            Some(code) => format!("exit code {code}: {said}"),
+            None => format!("ended early: {said}"),
         }
     }
-}
-
-/// Something that can execute commands. The real implementation is
-/// [`SystemRunner`]; tests use scripted fakes.
-pub trait Runner {
-    fn run(&mut self, cmd: &Cmd) -> Result<Output>;
-
-    /// Run and require exit code 0.
-    fn run_ok(&mut self, cmd: &Cmd) -> Result<Output> {
-        let out = self.run(cmd)?;
-        if out.success() {
-            Ok(out)
-        } else {
-            Err(Error::msg(format!(
-                "{} failed ({})",
-                cmd.program,
-                out.failure_reason()
-            )))
-        }
-    }
-}
-
-/// Executes commands on the real system.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemRunner;
-
-impl Runner for SystemRunner {
-    fn run(&mut self, cmd: &Cmd) -> Result<Output> {
-        run_with_timeout(cmd)
-    }
-}
-
-fn command(cmd: &Cmd) -> Command {
-    let mut c = Command::new(&cmd.program);
-    c.args(&cmd.args);
-    tv_platform::process::hide_console(&mut c);
-    c
-}
-
-/// Spawn `cmd`, capture stdout/stderr, kill it if it exceeds its timeout.
-pub fn run_with_timeout(cmd: &Cmd) -> Result<Output> {
-    let mut child = command(cmd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::msg(format!("{} is not installed", cmd.program))
-            } else {
-                Error::msg(format!("could not start {}: {e}", cmd.program))
-            }
-        })?;
-
-    // Drain pipes on helper threads so a chatty process cannot block on a
-    // full pipe while we wait for it.
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let out_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(s) = stdout.as_mut() {
-            let _ = s.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(s) = stderr.as_mut() {
-            let _ = s.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let start = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None if start.elapsed() >= cmd.timeout => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            None => thread::sleep(Duration::from_millis(10)),
-        }
-    };
-
-    let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
-    Ok(Output {
-        code: if timed_out {
-            None
-        } else {
-            status.and_then(|s| s.code())
-        },
-        stdout,
-        stderr,
-        timed_out,
-    })
-}
-
-/// Like [`run_with_timeout`], but hands every stdout line (split on `\n`
-/// and `\r`, so progress output from pacman/curl arrives as it happens) to
-/// `on_line` while the command runs. The full output is still returned.
-pub fn run_with_lines(cmd: &Cmd, on_line: &mut dyn FnMut(&str)) -> Result<Output> {
-    use std::sync::mpsc;
-    let mut child = command(cmd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::msg(format!("{} is not installed", cmd.program))
-            } else {
-                Error::msg(format!("could not start {}: {e}", cmd.program))
-            }
-        })?;
-    let (tx, rx) = mpsc::channel::<String>();
-    let mut stdout = child.stdout.take();
-    let out_thread = thread::spawn(move || {
-        let mut all = Vec::new();
-        let mut line = Vec::new();
-        let mut buf = [0u8; 4096];
-        if let Some(s) = stdout.as_mut() {
-            while let Ok(n) = s.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                all.extend_from_slice(&buf[..n]);
-                for &b in &buf[..n] {
-                    if b == b'\n' || b == b'\r' {
-                        if !line.is_empty() {
-                            let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
-                            line.clear();
-                        }
-                    } else {
-                        line.push(b);
-                    }
-                }
-            }
-        }
-        if !line.is_empty() {
-            let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
-        }
-        all
-    });
-    let mut stderr = child.stderr.take();
-    let err_thread = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(s) = stderr.as_mut() {
-            let _ = s.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let start = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        while let Ok(l) = rx.try_recv() {
-            on_line(&l);
-        }
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None if start.elapsed() >= cmd.timeout => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            None => thread::sleep(Duration::from_millis(50)),
-        }
-    };
-    let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
-    while let Ok(l) = rx.try_recv() {
-        on_line(&l);
-    }
-    let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
-    Ok(Output {
-        code: if timed_out {
-            None
-        } else {
-            status.and_then(|s| s.code())
-        },
-        stdout,
-        stderr,
-        timed_out,
-    })
 }
 
 pub use tv_platform::process::find_executable;
-
-#[cfg(test)]
-pub mod fake {
-    //! Scripted runner for unit tests.
-    use super::*;
-    use std::collections::VecDeque;
-
-    /// Returns queued responses in order and records every command it saw.
-    #[derive(Default)]
-    pub struct FakeRunner {
-        pub seen: Vec<Cmd>,
-        pub responses: VecDeque<Output>,
-        /// Response used when the queue is empty.
-        pub default: Output,
-    }
-
-    impl FakeRunner {
-        pub fn new() -> Self {
-            Self {
-                default: Output::ok(""),
-                ..Self::default()
-            }
-        }
-        pub fn push(&mut self, out: Output) -> &mut Self {
-            self.responses.push_back(out);
-            self
-        }
-    }
-
-    impl Runner for FakeRunner {
-        fn run(&mut self, cmd: &Cmd) -> Result<Output> {
-            self.seen.push(cmd.clone());
-            Ok(self
-                .responses
-                .pop_front()
-                .unwrap_or_else(|| self.default.clone()))
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn missing_program_is_a_readable_error() {
-        let err = run_with_timeout(&Cmd::new("definitely-not-a-real-tool-xyz")).unwrap_err();
+    fn a_missing_program_is_a_readable_error() {
+        let error = Cmd::new("definitely-not-a-real-tool-xyz")
+            .run()
+            .unwrap_err();
         assert_eq!(
-            err.message(),
+            error.message(),
             "definitely-not-a-real-tool-xyz is not installed"
         );
     }
 
     #[test]
-    fn display_quotes_and_redacts() {
-        let c =
-            Cmd::new("nmcli").args(["device", "wifi", "connect", "My Net", "password", "s3cret"]);
-        assert_eq!(
-            c.display(),
-            "nmcli device wifi connect 'My Net' password s3cret"
-        );
-        assert_eq!(
-            c.display_redacted(),
-            "nmcli device wifi connect 'My Net' password '********'"
-        );
-    }
-
-    #[test]
-    fn windows_commands_run_and_time_out() {
-        let out = run_with_timeout(&Cmd::new("cmd").args(["/c", "echo hi& exit 3"])).unwrap();
-        assert_eq!(out.stdout.trim(), "hi");
-        assert_eq!(out.code, Some(3));
-        let mut lines = Vec::new();
-        run_with_lines(&Cmd::new("cmd").args(["/c", "echo a& echo b"]), &mut |l| {
-            lines.push(l.trim().to_string())
-        })
-        .unwrap();
-        assert_eq!(lines, ["a", "b"]);
-        // `pause` waits for a key; its stdin is closed, so it ends at once.
+    fn commands_run_and_time_out() {
+        let cmd = |line: &str| Cmd::new("cmd").args(["/c", line]);
+        let out = cmd("echo hi& exit 3").run().unwrap();
+        assert_eq!((out.stdout.trim(), out.code), ("hi", Some(3)));
+        // `pause` waits for a key; its input is closed, so it ends at once.
         let start = Instant::now();
-        run_with_timeout(&Cmd::new("cmd").args(["/c", "pause"])).unwrap();
+        cmd("pause").run().unwrap();
         assert!(start.elapsed() < Duration::from_secs(3));
-        let hung = Cmd::new("ping")
-            .args(["-n", "10", "127.0.0.1"])
-            .timeout(Duration::from_millis(200));
-        assert!(run_with_timeout(&hung).unwrap().timed_out);
+        // What the command started goes on and holds the output.
+        let start = Instant::now();
+        let hung = cmd("ping -n 20 127.0.0.1").timeout(Duration::from_millis(200));
+        assert!(hung.run().unwrap().timed_out);
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

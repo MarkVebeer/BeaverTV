@@ -6,7 +6,7 @@
 
 use super::{download, now};
 use cattube_core::player::{self, DENO, Tool, YT_DLP};
-use cattube_core::process::{Cmd, Runner, SystemRunner, find_executable};
+use cattube_core::process::{Cmd, find_executable};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -269,9 +269,9 @@ fn check(tool: &Tool, zip: &Path, sums: &str) -> Result<(), String> {
 }
 
 fn unzip(zip: &Path, to: &Path) -> Result<(), String> {
-    let said = match SystemRunner.run(&player::unzip_cmd(zip, to)) {
+    let said = match player::unzip_cmd(zip, to).run() {
         Ok(done) if done.success() => return Ok(()),
-        Ok(done) => format!("{} {}", done.failure_reason(), done.stderr),
+        Ok(done) => done.failure_reason(),
         Err(e) => e.to_string(),
     };
     tv_platform::log!("tar failed: {said}");
@@ -330,7 +330,7 @@ fn run_version(program: &Path) -> Option<String> {
     let ask = Cmd::new(program.display().to_string())
         .arg("--version")
         .timeout(FIRST_START);
-    let said = SystemRunner.run(&ask).ok().filter(|o| o.success())?;
+    let said = ask.run().ok().filter(|o| o.success())?;
     Some(said.stdout.lines().next()?.trim().to_string())
 }
 

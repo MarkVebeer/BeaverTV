@@ -7,7 +7,7 @@
 
 use super::{http, tools};
 use cattube_core::player;
-use cattube_core::process::{Cmd, Output, Runner, SystemRunner};
+use cattube_core::process::{Cmd, Output};
 use cattube_core::youtube as yt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -161,11 +161,10 @@ impl Link {
 /// So they are tried, asked for once more, and then asked for as usual.
 fn yt_dlp(data: &Path, args: &[String]) -> cattube_core::Result<Output> {
     let run = |args: Vec<String>| {
-        SystemRunner.run(
-            &Cmd::new(player::yt_dlp_path(data).display().to_string())
-                .args(args)
-                .timeout(TIMEOUT),
-        )
+        Cmd::new(player::yt_dlp_path(data).display().to_string())
+            .args(args)
+            .timeout(TIMEOUT)
+            .run()
     };
     if let Some(quick) = quick(args) {
         for _ in 0..2 {
