@@ -318,12 +318,14 @@ impl Section for Moonlight {
             }
             return Flow::Stay;
         }
+        let missing = !self.state.installed;
         let effects = self.state.handle(action);
-        if self.carry_out(ctx, effects) {
-            Flow::Leave
-        } else {
-            Flow::Stay
+        let looked = effects.contains(&Effect::Refresh);
+        let leave = self.carry_out(ctx, effects);
+        if missing && looked && !self.state.installed {
+            self.say("Moonlight is still not there. Install it first");
         }
+        if leave { Flow::Leave } else { Flow::Stay }
     }
 
     fn update(&mut self, ctx: &egui::Context) -> Flow {
