@@ -231,7 +231,8 @@ impl Watch {
         let mut codecs = passthrough::codecs(self.speed);
         let mut sound_logged = codecs.is_empty();
         let mut stall = Stall::default();
-        let clock = Instant::now();
+        // The countdown's clock, which stands still in a pause.
+        let (mut clock, mut looked) = (Duration::ZERO, Instant::now());
         let mut last_report = Instant::now();
         let leave = |last: f64, exit: Exit| {
             reports.send(item, Report::Stopped, last, false, &session);
@@ -415,8 +416,12 @@ impl Watch {
                 let credits = upnext::credits_start(segments.as_deref(), Some(runtime));
                 card = Some(UpNext::new(credits, self.settings.countdown, streak));
             }
+            if !state.paused || ended {
+                clock += looked.elapsed();
+            }
+            looked = Instant::now();
             if let Some(card) = &mut card {
-                let now = clock.elapsed().as_secs_f64();
+                let now = clock.as_secs_f64();
                 moves.extend(card.handle(upnext::Event::Tick { pos: last, now }));
             }
             if ended {
