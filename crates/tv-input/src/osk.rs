@@ -84,6 +84,9 @@ pub enum OskEvent {
     Unhandled,
 }
 
+/// Longer than any password, address or search, so that nothing typed is lost.
+const MAX_LEN: usize = 256;
+
 #[derive(Debug, Clone)]
 pub struct Osk {
     page: Page,
@@ -97,10 +100,10 @@ pub struct Osk {
     in_field: bool,
     /// The accents of the focused key are open, and this one is selected.
     accent: Option<usize>,
-    pub max_len: usize,
+    max_len: usize,
     pub masked: bool,
     /// Label for the Done key ("Connect", "Search", ...).
-    pub done_label: String,
+    done_label: String,
 }
 
 impl Osk {
@@ -113,7 +116,7 @@ impl Osk {
             cursor: 0,
             in_field: false,
             accent: None,
-            max_len: 63, // WPA2 passphrase maximum
+            max_len: MAX_LEN,
             masked,
             done_label: done_label.into(),
         }
@@ -204,8 +207,7 @@ impl Osk {
         (self.row, self.col)
     }
 
-    /// Move focus to a key (pointer hover/click). Out-of-range positions
-    /// are clamped, so a stale hit-test can never panic.
+    /// Move focus to a key. A position outside the page means its last one.
     pub fn set_focus(&mut self, row: usize, col: usize) {
         let rows = self.rows();
         self.row = row.min(rows.len() - 1);

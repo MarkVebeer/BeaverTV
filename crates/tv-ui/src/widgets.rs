@@ -630,82 +630,47 @@ pub fn toast(c: &Canvas, text: &str, alpha: f32) {
 }
 
 /// Text field showing the on-screen keyboard's text with a caret.
-/// `pill`: fully rounded with a leading search icon (Search page).
-pub fn text_field(c: &Canvas, rect: Rect, osk: &Osk, placeholder: &str, focused: bool, pill: bool) {
+fn text_field(c: &Canvas, rect: Rect, osk: &Osk, placeholder: &str, focused: bool) {
+    const RADIUS: f32 = 16.0;
+    const SIZE: f32 = 19.0;
     let (x, y) = c.to_design(rect.min);
     let (w, h) = c.dsize(rect);
-    let radius = if pill { h / 2.0 } else { 16.0 };
     if focused {
-        c.shadow(rect, radius, 0.0, 30.0, theme::accent_a(55));
+        c.shadow(rect, RADIUS, 0.0, 30.0, theme::accent_a(55));
     }
-    c.fill(rect, radius, theme::rgba(theme::BLACK, 70));
-    c.fill(
-        rect,
-        radius,
-        theme::rgba(theme::WHITE, if focused { 16 } else { 10 }),
-    );
-    c.outline(
-        rect,
-        radius,
-        if focused { 1.5 } else { 1.0 },
-        if focused {
-            theme::accent_a(190)
-        } else {
-            theme::border()
-        },
-    );
-    let size = if pill { 22.0 } else { 19.0 };
-    let mut tx = x + 20.0;
-    if pill {
-        icons::draw(c, "search", x + 34.0, y + h / 2.0, 22.0, theme::text2());
-        tx = x + 62.0;
-    }
-    let cy = y + h / 2.0;
-    let caret = |c: &Canvas, cx: f32| {
-        if focused {
-            c.segment(
-                (cx, cy - size * 0.62),
-                (cx, cy + size * 0.62),
-                2.0,
-                theme::accent(),
-            );
-        }
-    };
-    let (before, after) = osk.display_split();
-    let shown = osk.display_text();
-    let field_focus = focused && osk.in_field();
-    if field_focus {
-        c.outline(rect, radius, 2.0, theme::accent());
-    }
-    if shown.is_empty() {
-        c.text(
-            tx,
-            cy,
-            Align2::LEFT_CENTER,
-            placeholder,
-            size,
-            theme::text3(),
-            Weight::Regular,
-        );
-        caret(c, tx - 2.0);
+    let (light, line, edge) = if focused {
+        (16, 1.5, theme::accent_a(190))
     } else {
-        let fitted = c.fit(&shown, w - (tx - x) - 40.0, size, Weight::Medium);
-        c.text(
-            tx,
-            cy,
-            Align2::LEFT_CENTER,
-            &fitted,
-            size,
-            theme::text(),
-            Weight::Medium,
-        );
-        // The caret sits after the text before it; clamp when the
-        // field was shortened with an ellipsis.
-        let fitted_chars = fitted.chars().count();
-        let shown_before: String = before.chars().take(fitted_chars).collect();
-        let cx = tx + c.text_width(&shown_before, size, Weight::Medium) + 2.0;
-        let _ = after;
-        caret(c, cx);
+        (10, 1.0, theme::border())
+    };
+    c.fill(rect, RADIUS, theme::rgba(theme::BLACK, 70));
+    c.fill(rect, RADIUS, theme::rgba(theme::WHITE, light));
+    c.outline(rect, RADIUS, line, edge);
+    if focused && osk.in_field() {
+        c.outline(rect, RADIUS, 2.0, theme::accent());
+    }
+    let (left, cy, room) = (x + 20.0, y + h / 2.0, w - 60.0);
+    let (before, after) = osk.display_split();
+    // The caret stays in sight: a long text moves out on the left.
+    let mut before = before.as_str();
+    while c.text_width(before, SIZE, Weight::Medium) > room {
+        let mut chars = before.chars();
+        chars.next();
+        before = chars.as_str();
+    }
+    let text = format!("{before}{after}");
+    let (shown, color, weight) = if text.is_empty() {
+        (placeholder, theme::text3(), Weight::Regular)
+    } else {
+        (text.as_str(), theme::text(), Weight::Medium)
+    };
+    let shown = c.fit(shown, room, SIZE, weight);
+    c.text(left, cy, Align2::LEFT_CENTER, &shown, SIZE, color, weight);
+    if focused {
+        let gap = if text.is_empty() { -2.0 } else { 2.0 };
+        let cx = left + c.text_width(before, SIZE, Weight::Medium) + gap;
+        let half = SIZE * 0.62;
+        c.segment((cx, cy - half), (cx, cy + half), 2.0, theme::accent());
     }
 }
 
@@ -830,7 +795,7 @@ pub fn keyboard(
     focused: bool,
     id: &str,
 ) {
-    text_field(c, c.r(x, y, w, 54.0), osk, placeholder, focused, false);
+    text_field(c, c.r(x, y, w, 54.0), osk, placeholder, focused);
     keys(c, osk, x, y + 68.0, w, focused, id);
 }
 
