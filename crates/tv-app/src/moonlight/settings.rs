@@ -135,8 +135,7 @@ impl Settings {
     }
 
     pub fn save(self) -> std::io::Result<()> {
-        std::fs::create_dir_all(dirs::config_dir(dirs::APP))?;
-        std::fs::write(path(), self.to_conf())
+        tv_platform::fs::write_settings(&path(), &self.to_conf())
     }
 }
 

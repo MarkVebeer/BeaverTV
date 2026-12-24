@@ -294,7 +294,6 @@ impl Menu {
     }
 
     fn save(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(dirs::config_dir(dirs::APP))?;
         let name = self.open_at.map_or("Home", |i| self.apps[i]);
         let on_off = |on| if on { "on" } else { "off" };
         let rate = on_off(self.match_rate);
@@ -303,7 +302,7 @@ impl Menu {
         let text = format!(
             "open_at = {name}\ndim_minutes = {dim}\nmatch_frame_rate = {rate}\naudio_passthrough = {sound}\n"
         );
-        std::fs::write(settings_path(), text)
+        tv_platform::fs::write_settings(&settings_path(), &text)
     }
 
     /// The next step of an update: look, download, or start the installer.

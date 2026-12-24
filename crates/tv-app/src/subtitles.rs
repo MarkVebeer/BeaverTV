@@ -28,10 +28,7 @@ fn parse(size: &str) -> Option<f64> {
 }
 
 fn save(file: &Path, size: f64) -> std::io::Result<()> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    std::fs::write(file, format!("size = {size}\n"))
+    tv_platform::fs::write_settings(file, &format!("size = {size}\n"))
 }
 
 fn load(file: &Path) -> f64 {
