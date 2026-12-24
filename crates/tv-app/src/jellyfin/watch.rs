@@ -746,7 +746,7 @@ fn options(device: &str, token: &str, prefs: &jf::PlayPrefs) -> Vec<(String, Str
 fn subtitle(sub: &jf::ExternalSub) -> Subtitle {
     Subtitle {
         url: sub.url.clone(),
-        title: jf::sub_display_name(sub),
+        title: sub.title.clone(),
         lang: sub.language.clone(),
         select: sub.chosen,
     }

@@ -329,7 +329,7 @@ local function set_osd(text)
     end
     if toast then
         local c = assdraw.ass_new()
-        render_toast(c, shown and 640 or 948)
+        render_toast(c, shown and 590 or 948)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
     -- The bold of the app is Inter SemiBold, a font of its own to mpv.

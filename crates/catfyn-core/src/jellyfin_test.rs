@@ -294,22 +294,6 @@ fn subtitle_prefs_follow_the_server_user() {
             "--subs-with-matching-audio=forced"
         ]
     );
-    let s = ExternalSub {
-        index: None,
-        chosen: false,
-        url: String::new(),
-        title: "Eng,lish; forced=1".into(),
-        language: "eng".into(),
-    };
-    assert_eq!(sub_display_name(&s), "English forced1");
-    let s = ExternalSub {
-        index: None,
-        chosen: false,
-        url: String::new(),
-        title: "  ".into(),
-        language: "spa".into(),
-    };
-    assert_eq!(sub_display_name(&s), "Subtitles (spa)");
 }
 
 #[test]
@@ -376,7 +360,9 @@ fn next_episode_lookup() {
     // the whole series in order, its credits segments, watched.
     assert_eq!(
         series_episodes_url(&a, "ser1"),
-        format!("http://10.0.0.5:8096/Shows/ser1/Episodes?UserId=u1&isMissing=false&Fields={ITEM_FIELDS}")
+        format!(
+            "http://10.0.0.5:8096/Shows/ser1/Episodes?UserId=u1&isMissing=false&Fields={ITEM_FIELDS}"
+        )
     );
     assert_eq!(
         segments_url(&a, "ep5"),

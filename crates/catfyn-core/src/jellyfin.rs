@@ -1240,29 +1240,6 @@ pub fn image_cache_path(cache: &Path, url: &str) -> PathBuf {
 
 // --------------------------------------------------------------------- mpv
 
-/// "English (eng)"-style label for the Subtitles list, without the
-/// characters mpv's `--script-opts` parser or the list separator use.
-pub fn sub_display_name(sub: &ExternalSub) -> String {
-    let clean = |t: &str| -> String {
-        t.chars()
-            .filter(|c| !c.is_control() && !matches!(c, ',' | ';' | '=' | '|'))
-            .take(40)
-            .collect()
-    };
-    let title = clean(&sub.title);
-    let title = if title.trim().is_empty() {
-        "Subtitles".to_string()
-    } else {
-        title.trim().to_string()
-    };
-    let lang = clean(&sub.language);
-    if lang.is_empty() || title.to_lowercase().contains(&lang.to_lowercase()) {
-        title
-    } else {
-        format!("{title} ({lang})")
-    }
-}
-
 /// mpv's track-selection options for a subtitle mode. mpv picks the
 /// subtitle track at start from `--slang`, `--subs-fallback` (what to do
 /// when no track matches) and `--subs-with-matching-audio` (what to show
