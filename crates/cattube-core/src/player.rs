@@ -1,14 +1,13 @@
 //! Playing a video: mpv with yt-dlp finding the streams.
 //!
-//! YouTube changes often, and a yt-dlp from a distribution goes stale
-//! within weeks, so CatTube keeps its own copy (the official
-//! release) up to date in its data folder.
-//! Full quality (above 360p) needs YouTube's
-//! script challenges solved, which yt-dlp does with a JavaScript runtime:
-//! the system's Deno or Node if there is one, else CatTube's own Deno.
+//! YouTube changes often, and an old yt-dlp stops working within weeks, so
+//! the app keeps its own copy up to date in its data folder. Everything above
+//! 360p needs YouTube's script challenges solved, which yt-dlp does with a
+//! JavaScript runtime: the system's Deno or Node, else a Deno of our own.
 //!
-//! The quality choice: a highest resolution, a preferred codec (AV1, VP9 or AVC) and HDR on or off;
-//! yt-dlp falls back to the next best format when that one is missing.
+//! The quality is a highest resolution, a preferred codec (AV1, VP9 or AVC)
+//! and HDR on or off. yt-dlp takes the next best format when that one is
+//! missing.
 
 use crate::process::Cmd;
 use std::path::{Path, PathBuf};

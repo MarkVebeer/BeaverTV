@@ -1,4 +1,4 @@
-//! CatTube's logic, independent of the window: YouTube's TV interface, the
+//! The YouTube section's logic, without a window: YouTube's TV interface, the
 //! screens' state, the player (mpv) and the on-screen keyboard. Everything
 //! here is unit-tested without a display or a network.
 

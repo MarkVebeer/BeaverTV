@@ -1,8 +1,7 @@
-//! CatTube's screens on our canvas: pure presentation of
-//! `cattube_core::tube::Tube`. Pictures come from YouTube through the app's
+//! Draws `cattube_core::tube::Tube`. Pictures come from YouTube through the app's
 //! image cache ([`Pics`]).
 //!
-//! The look follows CatosTV rather than YouTube's own TV app: the focused
+//! The look follows the rest of the app, not YouTube's own TV app: the focused
 //! video large over its own picture, a frosted pill tab bar whose accent
 //! pill slides with focus, and rows of rounded 16:9 cards that lift under
 //! focus, the title under each (as on YouTube).
@@ -166,7 +165,6 @@ pub fn draw(c: &C, v: &View) {
             draw_menu(&panel, v, tile, details, *index);
         }
         Some(Screen::SignIn { code }) => draw_sign_in(c, v, code),
-        // The phone remote is not part of this app.
         Some(Screen::TvCode { code }) => draw_tv_code(c, v, code),
         Some(Screen::Settings { index, groups }) => draw_settings(c, v, *index, *groups),
     }
@@ -1545,8 +1543,6 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
                     "",
                 )
             }
-            // Not offered by `setting_rows`.
-            SettingRow::Language => continue,
             SettingRow::LinkPhone => (
                 "Link a phone".into(),
                 "Pick and control videos from the YouTube app".into(),

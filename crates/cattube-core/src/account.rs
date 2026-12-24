@@ -332,7 +332,7 @@ impl Accounts {
     pub fn to_conf(&self) -> String {
         let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
         let mut s = format!(
-            "# CatTube accounts (contains sign-in tokens)\ndevice_id = {}\nactive = {}\n",
+            "# YouTube accounts (contains sign-in tokens)\ndevice_id = {}\nactive = {}\n",
             clean(&self.device_id),
             self.active
         );

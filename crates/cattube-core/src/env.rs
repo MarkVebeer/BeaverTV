@@ -1,4 +1,4 @@
-//! Where CatTube keeps its files, and small environment helpers.
+//! Where the YouTube section keeps its files.
 
 use std::path::PathBuf;
 
@@ -7,16 +7,12 @@ pub fn config_dir() -> PathBuf {
     tv_platform::dirs::config_dir("cattube")
 }
 
-/// `%LOCALAPPDATA%\cattube\cache`: pictures from the server.
+/// `%LOCALAPPDATA%\cattube\cache`: pictures and YouTube's answers.
 pub fn cache_dir() -> PathBuf {
     tv_platform::dirs::cache_dir("cattube")
 }
 
-/// Short-lived files (request headers).
+/// Short-lived files.
 pub fn runtime_dir() -> PathBuf {
     tv_platform::dirs::runtime_dir()
-}
-
-pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
 }

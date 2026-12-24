@@ -59,7 +59,7 @@ impl Screen {
 
     pub fn to_conf(&self) -> String {
         format!(
-            "# CatTube phone remote: this TV's screen (kept so paired phones find it)\nscreen_id = {}\nscreen_secret = {}\ndevice_id = {}\nname = {}\n",
+            "# Phone remote: this TV's screen (kept so paired phones find it)\nscreen_id = {}\nscreen_secret = {}\ndevice_id = {}\nname = {}\n",
             self.id, self.secret, self.device_id, self.name
         )
     }
@@ -637,7 +637,7 @@ pub fn previous_next(q: &Queue) -> Out {
     }
 }
 
-/// The phone shows CatTube's own "up next" off: it follows its queue.
+/// The phone shows this app's own "up next" off: it follows its queue.
 pub fn autoplay_off() -> Out {
     Out {
         name: "onAutoplayModeChanged",

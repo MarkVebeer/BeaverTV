@@ -1,7 +1,7 @@
-//! CatTube's screens and navigation (a pure state machine, like the
-//! shell's): input goes to [`Tube::handle`], which returns [`Effect`]s the
-//! app performs (requests, playback) and feeds back with the `on_*`
-//! methods. Drawing lives in the app's `ui/tube.rs`.
+//! The YouTube screens and how to move in them, as a pure state machine:
+//! input goes to [`Tube::handle`], which returns [`Effect`]s. The app performs
+//! them (requests, playback) and answers with the `on_*` methods. Drawing is
+//! in the app's `youtube/screens.rs`.
 //!
 //! ```text
 //! Browse     tabs: Home · Subscriptions · History · Playlists · Channels
@@ -128,7 +128,6 @@ pub enum SettingRow {
     Speed,
     Subtitles,
     SubtitleLanguage,
-    Language,
     Autoplay,
     Buffer,
     /// The country recommendations are for.
@@ -188,7 +187,6 @@ pub fn group_of(row: SettingRow) -> SettingGroup {
         SettingRow::Speed
         | SettingRow::Subtitles
         | SettingRow::SubtitleLanguage
-        | SettingRow::Language
         | SettingRow::Autoplay
         | SettingRow::Buffer
         | SettingRow::Region
@@ -214,7 +212,7 @@ pub fn setting_groups(rows: &[SettingRow]) -> Vec<(SettingGroup, std::ops::Range
     out
 }
 
-/// The rows this app has. CatTube also had Language, for its translations.
+/// The rows of Settings, in order.
 pub fn setting_rows(accounts: usize, sponsorblock: bool) -> Vec<SettingRow> {
     let mut v: Vec<SettingRow> = (0..accounts).map(SettingRow::Account).collect();
     v.extend([
@@ -323,8 +321,6 @@ pub enum Effect {
     Setting(SettingRow, i32),
     Close,
     Toast(String),
-    /// Back to the video playing behind (the Now playing bar).
-    ShowPlayer,
 }
 
 /// What the app knows that the screens need.
@@ -333,8 +329,6 @@ pub struct Ctx {
     pub signed_in: bool,
     pub accounts: usize,
     pub sponsorblock: bool,
-    /// A video plays behind CatTube's list (Back in the player hid it).
-    pub playing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -353,8 +347,6 @@ pub struct Tube {
     pub on_refresh: bool,
     /// New recommendations are on their way.
     pub refreshing: bool,
-    /// The Now playing bar has focus (only while `Ctx::playing`).
-    pub now_playing: bool,
     pub error: Option<String>,
     /// What was searched lately, newest first: shown in Search while the
     /// box is empty.
@@ -387,7 +379,6 @@ impl Tube {
             header_index: 0,
             on_refresh: false,
             refreshing: false,
-            now_playing: false,
             error: None,
             recent: Vec::new(),
         };
@@ -403,15 +394,14 @@ impl Tube {
 
     /// Typing goes to a keyboard.
     pub fn text_mode(&self) -> bool {
-        !self.now_playing
-            && matches!(
-                self.stack.last(),
-                Some(Screen::Search {
-                    in_results: false,
-                    suggestion: None,
-                    ..
-                })
-            )
+        matches!(
+            self.stack.last(),
+            Some(Screen::Search {
+                in_results: false,
+                suggestion: None,
+                ..
+            })
+        )
     }
 
     /// The page the Browse screen shows.
@@ -482,13 +472,6 @@ impl Tube {
         self.current()
             .and_then(|p| p.items().first())
             .is_some_and(|p| !p.shelves.is_empty())
-    }
-
-    /// Home shows the player as a card above the rows (not the bottom strip).
-    fn resume_card(&self, ctx: Ctx) -> bool {
-        ctx.playing
-            && self.section == Section::Home
-            && matches!(self.screen(), Some(Screen::Browse))
     }
 
     /// Focus on the current tab's pill in the top bar.
@@ -575,62 +558,6 @@ impl Tube {
         ctx: Ctx,
         resumable: &dyn Fn(&str) -> bool,
     ) -> Vec<Effect> {
-        // The pinned player strip owns focus until Up returns to browsing.
-        // On Home it is a card between the top bar and the rows instead.
-        // A video menu over the Home feed keeps its focus.
-        if self.now_playing {
-            let home_menu = self.section == Section::Home
-                && matches!(self.stack.as_slice(), [Screen::Browse, Screen::Menu { .. }]);
-            if !ctx.playing || home_menu {
-                self.now_playing = false;
-            } else {
-                let card = self.resume_card(ctx);
-                match action {
-                    Action::Ok | Action::OkLong | Action::Back => return vec![Effect::ShowPlayer],
-                    Action::Up if card => {
-                        self.now_playing = false;
-                        self.focus_header();
-                    }
-                    Action::Up => {
-                        self.now_playing = false;
-                        self.header =
-                            matches!(self.screen(), Some(Screen::Browse)) && !self.has_rows();
-                    }
-                    // Down from the card: the rows, where focus was left.
-                    Action::Down if card && self.has_rows() => {
-                        self.now_playing = false;
-                        self.header = false;
-                    }
-                    _ => {}
-                }
-                return vec![];
-            }
-        }
-        if ctx.playing {
-            let bottom = match self.screen() {
-                Some(Screen::Browse) if !self.header => self
-                    .current()
-                    .and_then(|p| p.items().first())
-                    .map(|p| (p, self.row)),
-                Some(Screen::Page { page, row, .. }) => page.items().first().map(|p| (p, *row)),
-                Some(Screen::Search {
-                    results,
-                    row,
-                    in_results: true,
-                    ..
-                }) if !self.header => results.items().first().map(|p| (p, *row)),
-                _ => None,
-            }
-            .is_some_and(|(p, row)| row + 1 >= p.shelves.len() && p.continuation.is_none());
-            // Home's card is above the rows: Down at the last row stays there.
-            if (action == Action::Down && bottom && !self.resume_card(ctx))
-                || (action == Action::Back && self.stack.len() == 1)
-            {
-                self.now_playing = true;
-                self.header = false;
-                return vec![];
-            }
-        }
         // The top bar over Search (Up from the search field).
         if self.header && matches!(self.stack.last(), Some(Screen::Search { .. })) {
             return self.handle_search_header(action, ctx);
@@ -979,15 +906,8 @@ impl Tube {
                 Action::Left => self.header_index = self.header_index.saturating_sub(1),
                 Action::Right => self.header_index = (self.header_index + 1).min(n_tabs),
                 Action::Down => {
-                    // Home: the card first, the rows one more Down away.
-                    if self.resume_card(ctx) {
+                    if self.has_rows() {
                         self.header = false;
-                        self.now_playing = true;
-                    } else if self.has_rows() {
-                        self.header = false;
-                    } else if ctx.playing {
-                        self.header = false;
-                        self.now_playing = true;
                     }
                 }
                 Action::Ok | Action::OkLong => {
@@ -1013,11 +933,6 @@ impl Tube {
                     }
                     return eff;
                 }
-                // Back past the tabs: to the bar, not out of CatTube.
-                Action::Back if ctx.playing && self.stack.len() == 1 => {
-                    self.header = false;
-                    self.now_playing = true;
-                }
                 Action::Back => return self.back(),
                 _ => {}
             }
@@ -1025,7 +940,6 @@ impl Tube {
         }
         let Some(page) = self.current().and_then(|p| p.items().first()).cloned() else {
             match action {
-                Action::Up | Action::Back if self.resume_card(ctx) => self.now_playing = true,
                 Action::Up | Action::Back => self.header = true,
                 Action::Ok if signed_out(self.current()) => return self.sign_in(),
                 Action::Ok if matches!(self.current(), Some(Scan::Failed(_))) => {
@@ -1044,11 +958,6 @@ impl Tube {
         self.row = row;
         self.cols = cols;
         match m {
-            // Up from the first row: Home's card, else the tabs.
-            RowMove::Up if self.resume_card(ctx) => {
-                self.now_playing = true;
-                vec![]
-            }
             RowMove::Up => {
                 self.focus_header();
                 vec![]
@@ -1108,7 +1017,7 @@ impl Tube {
         {
             let empty = scan.items().first().is_none_or(|p| p.shelves.is_empty());
             self.pages.insert(browse_id.to_string(), scan);
-            if self.section.browse_id() == Some(browse_id) && empty && !self.now_playing {
+            if self.section.browse_id() == Some(browse_id) && empty {
                 self.header = true;
             }
         }
@@ -1546,17 +1455,11 @@ mod tests {
         signed_in: false,
         accounts: 0,
         sponsorblock: true,
-        playing: false,
     };
     const IN: Ctx = Ctx {
         signed_in: true,
         accounts: 1,
         sponsorblock: true,
-        playing: false,
-    };
-    const PLAYING: Ctx = Ctx {
-        playing: true,
-        ..IN
     };
     fn no(_: &str) -> bool {
         false
@@ -1592,193 +1495,6 @@ mod tests {
     }
 
     #[test]
-    fn the_now_playing_bar_goes_back_to_the_video() {
-        let (mut t, _) = Tube::open(IN);
-        t.on_page("FEwhat_to_watch", ok(page(&[&["a", "b"], &["c", "d"]])));
-        t.handle(Down, IN, &no);
-        t.handle(Right, IN, &no);
-        // The video was hidden (as `Msg::PlayerHidden` does): Home's card
-        // has focus, OK goes back to the same video.
-        t.now_playing = true;
-        t.header = false;
-        assert_eq!(t.handle(Ok, PLAYING, &no), vec![Effect::ShowPlayer]);
-        assert_eq!(t.handle(OkLong, PLAYING, &no), vec![Effect::ShowPlayer]);
-        // Up: the top bar, on Home's pill.
-        assert_eq!(t.handle(Up, PLAYING, &no), vec![]);
-        assert!(t.header && !t.now_playing);
-        assert_eq!(t.header_index, 0);
-        // Down: the card, then the rows where focus was left.
-        t.handle(Down, PLAYING, &no);
-        assert!(t.now_playing && !t.header);
-        t.handle(Down, PLAYING, &no);
-        assert!(!t.now_playing && !t.header);
-        assert_eq!((t.row, t.cols.as_slice()), (1, &[0, 1][..]));
-        assert_eq!(t.focused().unwrap().id, "d");
-        // Down at the last row stays there: the card is above, not below.
-        assert_eq!(t.handle(Down, PLAYING, &no), vec![]);
-        assert!(!t.now_playing);
-        assert_eq!(t.focused().unwrap().id, "d");
-        // Up from the first row: the card.
-        t.handle(Up, PLAYING, &no);
-        assert_eq!(t.focused().unwrap().id, "a");
-        t.handle(Up, PLAYING, &no);
-        assert!(t.now_playing && !t.header);
-        // Back on a row: the card; Back on the card: the video.
-        t.handle(Down, PLAYING, &no);
-        assert_eq!(t.handle(Back, PLAYING, &no), vec![]);
-        assert!(t.now_playing);
-        assert_eq!(t.handle(Back, PLAYING, &no), vec![Effect::ShowPlayer]);
-        // Back on the tabs: the card too.
-        t.handle(Up, PLAYING, &no);
-        assert_eq!(t.handle(Back, PLAYING, &no), vec![]);
-        assert!(t.now_playing && !t.header);
-        // The video ended: the card is gone, keys work as before.
-        t.handle(Down, IN, &no);
-        assert!(!t.now_playing && !t.header);
-        assert_eq!(t.focused().unwrap().id, "d");
-        t.handle(Up, IN, &no);
-        t.handle(Up, IN, &no);
-        assert!(t.header && !t.now_playing);
-        t.handle(Down, IN, &no);
-        assert!(!t.header && !t.now_playing);
-    }
-
-    #[test]
-    fn other_tabs_keep_the_bottom_strip() {
-        let (mut t, _) = Tube::open(IN);
-        t.select(Section::Subscriptions, PLAYING);
-        t.on_page("FEsubscriptions", ok(page(&[&["a"], &["b", "c"]])));
-        assert!(!t.header);
-        t.handle(Down, PLAYING, &no);
-        t.handle(Right, PLAYING, &no);
-        // Down from the last row: the strip; Up: back to that row.
-        t.handle(Down, PLAYING, &no);
-        assert!(t.now_playing);
-        assert_eq!(t.handle(Ok, PLAYING, &no), vec![Effect::ShowPlayer]);
-        t.handle(Up, PLAYING, &no);
-        assert!(!t.now_playing && !t.header);
-        assert_eq!(t.focused().unwrap().id, "c");
-        // The tabs and the rows stay next to each other.
-        t.handle(Up, PLAYING, &no);
-        t.handle(Up, PLAYING, &no);
-        assert!(t.header && !t.now_playing);
-        t.handle(Down, PLAYING, &no);
-        assert!(!t.header && !t.now_playing);
-        assert_eq!(t.focused().unwrap().id, "a");
-    }
-
-    #[test]
-    fn the_home_card_without_rows() {
-        let feeds: [Option<Result<Page, String>>; 3] = [
-            None,
-            Some(ok(Page::default())),
-            Some(Err("No connection".into())),
-        ];
-        for feed in feeds {
-            let (mut t, _) = Tube::open(IN);
-            let what = format!("{feed:?}");
-            if let Some(r) = feed {
-                t.on_page("FEwhat_to_watch", r);
-            }
-            t.now_playing = true;
-            t.header = false;
-            // Nothing below the card: Down stays on it.
-            assert_eq!(t.handle(Down, PLAYING, &no), vec![], "{what}");
-            assert!(t.now_playing, "{what}");
-            // The tabs and the card are the two stops.
-            t.handle(Up, PLAYING, &no);
-            assert!(t.header && !t.now_playing, "{what}");
-            t.handle(Down, PLAYING, &no);
-            assert!(t.now_playing && !t.header, "{what}");
-            t.handle(Up, PLAYING, &no);
-            assert_eq!(t.handle(Back, PLAYING, &no), vec![], "{what}");
-            assert!(t.now_playing, "{what}");
-            assert_eq!(t.handle(Ok, PLAYING, &no), vec![Effect::ShowPlayer]);
-            // Focus left on the empty list (a refresh took the rows): Up
-            // and Back reach the card.
-            for key in [Up, Back] {
-                t.now_playing = false;
-                t.header = false;
-                assert_eq!(t.handle(key, PLAYING, &no), vec![], "{what}");
-                assert!(t.now_playing && !t.header, "{what} {key:?}");
-            }
-        }
-        // A failed Home: OK on its tab tries again, then the rows come in
-        // under the card.
-        let (mut t, _) = Tube::open(IN);
-        t.on_page("FEwhat_to_watch", Err("No connection".into()));
-        assert!(t.header);
-        assert_eq!(
-            t.handle(Ok, PLAYING, &no),
-            vec![Effect::Load("FEwhat_to_watch".into())]
-        );
-        t.on_page("FEwhat_to_watch", ok(page(&[&["a"]])));
-        t.handle(Down, PLAYING, &no);
-        assert!(t.now_playing);
-        t.handle(Down, PLAYING, &no);
-        assert!(!t.now_playing && !t.header);
-        assert_eq!(t.focused().unwrap().id, "a");
-    }
-
-    #[test]
-    fn a_menu_over_home_keeps_its_focus() {
-        let (mut t, _) = Tube::open(IN);
-        t.on_page("FEwhat_to_watch", ok(page(&[&["aaaaaaaaaaa"]])));
-        assert_eq!(
-            t.handle(OkLong, PLAYING, &no),
-            vec![Effect::Details("aaaaaaaaaaa".into())]
-        );
-        // The player hid with the menu open: the menu keeps the keys.
-        t.now_playing = true;
-        t.header = false;
-        assert_eq!(t.handle(Down, PLAYING, &no), vec![]);
-        assert!(!t.now_playing);
-        assert!(matches!(t.screen(), Some(Screen::Menu { index: 1, .. })));
-        // Back closes it onto its row; Up from there is the card.
-        assert_eq!(t.handle(Back, PLAYING, &no), vec![]);
-        assert!(matches!(t.screen(), Some(Screen::Browse)));
-        assert!(!t.now_playing && !t.header);
-        assert_eq!(t.focused().unwrap().id, "aaaaaaaaaaa");
-        t.handle(Up, PLAYING, &no);
-        assert!(t.now_playing);
-        assert_eq!(t.handle(Ok, PLAYING, &no), vec![Effect::ShowPlayer]);
-    }
-
-    #[test]
-    fn player_strip_preserves_channel_focus_and_search_pagination() {
-        let (mut t, _) = Tube::open(IN);
-        t.open_page("UCchannel".into());
-        t.on_page("UCchannel", ok(page(&[&["a", "b"], &["c", "d"]])));
-        t.handle(Down, PLAYING, &no);
-        t.handle(Right, PLAYING, &no);
-        t.handle(Down, PLAYING, &no);
-        assert!(t.now_playing);
-        assert_eq!(t.handle(Ok, PLAYING, &no), vec![Effect::ShowPlayer]);
-        t.handle(Up, PLAYING, &no);
-        assert!(!t.now_playing);
-        assert_eq!(t.focused().unwrap().id, "d");
-        t.select(Section::Search, IN);
-        let mut reply = page(&[&["a", "b"]]);
-        reply.continuation = Some("next".into());
-        t.on_search(ok(reply));
-        if let Some(Screen::Search { in_results, .. }) = t.stack.last_mut() {
-            *in_results = true;
-        }
-        assert_eq!(
-            t.handle(Down, PLAYING, &no),
-            vec![Effect::SearchMore("next".into())]
-        );
-        assert!(!t.now_playing);
-        if let Some(Screen::Search { in_results, .. }) = t.stack.last_mut() {
-            *in_results = false;
-        }
-        assert!(t.text_mode());
-        t.now_playing = true;
-        assert!(!t.text_mode());
-        assert_eq!(t.handle(Back, PLAYING, &no), vec![Effect::ShowPlayer]);
-    }
-
-    #[test]
     fn refreshed_history_preserves_the_selected_video() {
         let (mut t, _) = Tube::open(IN);
         t.on_page("FEwhat_to_watch", ok(page(&[&["a", "b", "c"]])));
@@ -1792,9 +1508,6 @@ mod tests {
         );
         t.handle(Back, IN, &no);
         assert_eq!(t.focused().unwrap().id, "b");
-        t.now_playing = true;
-        t.replace_page("FEwhat_to_watch", ok(Page::default()));
-        assert!(!t.header && t.now_playing);
     }
 
     #[test]

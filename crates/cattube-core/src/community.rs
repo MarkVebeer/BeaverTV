@@ -10,7 +10,7 @@
 use crate::mpv::{Json, parse_json};
 
 /// SponsorBlock's categories, in the order Settings lists them, with
-/// whether CatTube skips each by default.
+/// whether each is skipped by default.
 pub const CATEGORIES: [(&str, &str, bool); 9] = [
     ("sponsor", "Sponsor", true),
     ("selfpromo", "Unpaid or self promotion", true),

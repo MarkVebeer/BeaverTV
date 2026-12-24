@@ -1,4 +1,4 @@
-//! The YouTube section: CatTube's screens inside our app.
+//! The YouTube section.
 //!
 //! What is on screen and what a button does is decided in
 //! `cattube_core::tube`, which answers with [`Effect`]s. This file carries
@@ -246,7 +246,6 @@ impl YouTube {
             signed_in: self.accounts.active().is_some(),
             accounts: self.accounts.list.len(),
             sponsorblock: self.prefs.sponsorblock,
-            playing: false,
         }
     }
 
@@ -504,14 +503,12 @@ impl YouTube {
             Effect::Setting(row, d) => self.setting(row, d),
             Effect::Close => self.leave = true,
             Effect::Toast(t) => self.toast(&t),
-            // The phone remote and the video behind the lists are CatosTV's.
             Effect::TvCode => {
                 self.go_online();
                 self.tv_code_at = Some(Instant::now());
                 let config = self.config.clone();
                 self.jobs.spawn(move || Msg::TvCode(phone::code(&config)));
             }
-            Effect::ShowPlayer => {}
         }
     }
 
@@ -613,10 +610,7 @@ impl YouTube {
                 self.get_tools(true);
                 return;
             }
-            SettingRow::Account(_)
-            | SettingRow::AddAccount
-            | SettingRow::Language
-            | SettingRow::LinkPhone => return,
+            SettingRow::Account(_) | SettingRow::AddAccount | SettingRow::LinkPhone => return,
         }
         self.save_prefs();
     }

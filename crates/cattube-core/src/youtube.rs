@@ -3,7 +3,7 @@
 //! into plain [`Tile`]s, [`Shelf`]s and [`Details`].
 //!
 //! Pure: it builds requests and reads replies; the app's jobs send them
-//! with `curl`. Facts (checked against live replies, kept in `testdata/`):
+//! (`youtube/http.rs`). Facts (checked against live replies, kept in `testdata/`):
 //!
 //! | What | Request (`POST https://www.youtube.com/youtubei/v1/…`) |
 //! |---|---|
@@ -26,7 +26,7 @@ use crate::mpv::{Json, json_string, parse_json};
 use std::collections::HashSet;
 
 pub const API: &str = "https://www.youtube.com/youtubei/v1";
-/// The YouTube TV app's client (CatTube presents itself as that app).
+/// The YouTube TV app's client. This app presents itself as that one.
 pub const CLIENT_NAME: &str = "TVHTML5";
 pub const CLIENT_NUMBER: &str = "7";
 pub const CLIENT_VERSION: &str = "7.20260101.00.00";
@@ -175,7 +175,6 @@ fn path<'a>(v: &'a Json, keys: &[&str]) -> Option<&'a Json> {
     Some(cur)
 }
 
-/// The largest thumbnail of a `{thumbnails:[…]}` or `{sources:[…]}`.
 /// The text at `keys` in an answer.
 pub fn parse_json_path(body: &str, keys: &[&str]) -> Option<String> {
     path(&parse_json(body)?, keys)?.as_str().map(String::from)
@@ -861,7 +860,7 @@ pub fn fresh_first(p: &mut Page, seen: &HashSet<String>) {
         .sort_by_key(|s| s.tiles.iter().all(|t| seen.contains(&t.id)));
 }
 
-/// The browse ids of CatTube's sections.
+/// The browse ids of the tabs.
 pub mod feeds {
     pub const HOME: &str = "FEwhat_to_watch";
     pub const SUBSCRIPTIONS: &str = "FEsubscriptions";
@@ -905,8 +904,6 @@ pub fn explore(topics: Vec<(&str, Page)>, per_topic: usize) -> Page {
         continuation: None,
     }
 }
-
-// ---------------------------------------------------------------- history
 
 // -------------------------------------------------------------- live chat
 
