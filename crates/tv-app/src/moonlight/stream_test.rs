@@ -90,6 +90,14 @@ fn window(class: PCWSTR, ready: impl FnOnce(isize)) {
 fn stand_in() {
     match std::env::var(MODE).as_deref() {
         Ok("quits") => {}
+        // An access violation.
+        Ok("crashes") => std::process::exit(0xC000_0005_u32 as i32),
+        Ok("flashes") => window(w!("SDL_app"), |_| {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                std::process::exit(0);
+            });
+        }),
         Ok("slow") => {
             std::thread::sleep(Duration::from_secs(1));
             window(w!("SDL_app"), |_| {});
@@ -162,10 +170,16 @@ fn home_ends_the_stream_and_brings_the_app_back() {
     until("the end", SOON, || stream.exit().is_some());
     assert_eq!(stream.exit(), Some(&Exit::Home));
 
-    // Moonlight ends by itself.
-    let stream = start("quits", app);
+    // Moonlight ends by itself, before or right after there is a picture.
+    for mode in ["quits", "flashes"] {
+        let stream = start(mode, app);
+        until("the end", SOON, || stream.exit().is_some());
+        assert_eq!(stream.exit(), Some(&Exit::Back));
+        assert!(stream.never_came(), "{mode}");
+    }
+    let stream = start("crashes", app);
     until("the end", SOON, || stream.exit().is_some());
-    assert_eq!(stream.exit(), Some(&Exit::Back));
+    assert!(matches!(stream.exit(), Some(Exit::Failed(_))));
 
     // Back while it starts.
     let stream = start("streams", app);
@@ -173,6 +187,7 @@ fn home_ends_the_stream_and_brings_the_app_back() {
     stream.stop();
     until("the end", SOON, || stream.exit().is_some());
     assert_eq!(stream.exit(), Some(&Exit::Back));
+    assert!(!stream.never_came(), "the user ended it");
 
     // It hangs: the app is back at once, and Moonlight is stopped.
     let stream = start("hangs", app);
