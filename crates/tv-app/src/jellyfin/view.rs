@@ -102,9 +102,7 @@ fn focus_t(c: &C, id: impl std::hash::Hash + std::fmt::Debug, focused: bool) -> 
 }
 
 /// Full-screen backdrop: the (blurred) art of what has focus, cross-faded
-/// from the previous one, darkened with smooth left and bottom gradients
-/// (one mesh each: the stepped fills used before drew a visible seam,
-/// ).
+/// from the previous one, darkened with smooth left and bottom gradients.
 fn backdrop(c: &C, pics: &FinPics, server: &str, it: Option<&Item>) {
     let dark = theme::BG_BOTTOM;
     let url = it.and_then(|i| backdrop_url(server, i));
@@ -133,9 +131,8 @@ fn backdrop(c: &C, pics: &FinPics, server: &str, it: Option<&Item>) {
     c.fill(c.screen, 0.0, theme::rgba(dark, 60));
 }
 
-/// A card with a picture (or a monogram while it loads): 24 px corners;
-/// focus lifts it with a soft shadow and a sheen, unfocused it is
-/// flat.
+/// A card with a picture (or a monogram while it loads). Focus lifts it with a
+/// soft shadow and a sheen, unfocused it is flat.
 #[allow(clippy::too_many_arguments)]
 fn card(c: &C, pics: &FinPics, url: &str, x: f32, y: f32, w: f32, h: f32, t: f32, label: &str) {
     let rect = widgets::lifted(c, c.r(x, y, w, h), t);
@@ -192,6 +189,12 @@ fn card_state(c: &C, it: &Item, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
+/// How far a list `total` long moves, so that what is `long` at `at` shows in
+/// the middle of the `room` there is.
+fn scroll_to(at: f32, long: f32, total: f32, room: f32) -> f32 {
+    (at + (long - room) / 2.0).clamp(0.0, (total - room).max(0.0))
+}
+
 /// Brand, the pill tab bar (Home · each library · Search; the accent pill slides
 /// with focus) and the account button (Abyss-style).
 fn header(c: &C, f: &Fin, accounts: &Accounts) {
@@ -231,11 +234,23 @@ fn header(c: &C, f: &Fin, accounts: &Accounts) {
     let tabs_w: f32 = labels.iter().map(|l| widgets::tab_width(c, l)).sum::<f32>()
         + 6.0 * (labels.len() as f32 + 1.0);
     // Clear of the "Jellyfin" mark on the left and of the right side.
-    let cx = 640.0_f32
-        .min(right_edge - 20.0 - tabs_w / 2.0)
-        .max(200.0 + tabs_w / 2.0);
+    let (left, right) = (200.0, right_edge - 20.0);
+    let cx = 640.0_f32.min(right - tabs_w / 2.0).max(left + tabs_w / 2.0);
+    // Many libraries do not fit. The bar moves with the focus then.
+    let at = focus.filter(|i| *i < labels.len()).or(place(&f.tab));
+    let at = at.unwrap_or(0).min(labels.len() - 1);
+    let width = |label: &&str| widgets::tab_width(c, label) + 6.0;
+    let before: f32 = labels[..at].iter().map(width).sum();
+    let scroll = scroll_to(before, width(&labels[at]) + 6.0, tabs_w, right - left);
+    let scroll = c.anim("fin-tabs-scroll", scroll);
+    let bar = if tabs_w > right - left {
+        &c.clipped(left - 4.0, 0.0, right - left + 8.0, 100.0)
+            .translated(-scroll, 0.0)
+    } else {
+        c
+    };
     widgets::tab_bar(
-        c,
+        bar,
         "fin-tabs",
         cx,
         y,
@@ -245,6 +260,17 @@ fn header(c: &C, f: &Fin, accounts: &Accounts) {
         focus.filter(|i| *i < labels.len()),
         focus.is_some_and(|i| i >= labels.len()),
     );
+    // Cut off softly where the bar goes on.
+    let edge = |x: f32, from: u8, to: u8| {
+        let shade = |a| theme::rgba(theme::BG_BOTTOM, a);
+        c.hgradient(c.r(x, y, 44.0, 52.0), shade(from), shade(to));
+    };
+    if scroll > 1.0 {
+        edge(left - 4.0, 255, 0);
+    }
+    if scroll < tabs_w - (right - left) - 1.0 {
+        edge(right - 40.0, 0, 255);
+    }
     // Account button, top right.
     let Some(a) = acct else { return };
     let w = acct_w;
@@ -1058,15 +1084,26 @@ fn draw_series(
         let title_w = c.text_width(series.title(), 34.0, Weight::Semibold);
         watched_badge(c, 64.0 + title_w.min(880.0) + 26.0, 101.0, 11.0);
     }
-    // Seasons as chips.
-    let mut x = 64.0;
-    for (k, s) in seasons.items().iter().enumerate() {
-        let label = if s.name.is_empty() {
+    // Seasons as chips. They move when there are more than fit.
+    let names = seasons.items().iter().enumerate().map(|(k, s)| {
+        if s.name.is_empty() {
             format!("Season {}", k + 1)
         } else {
             s.name.clone()
-        };
-        let w = widgets::filter_chip_width(c, &label);
+        }
+    });
+    let chips: Vec<(String, f32)> = names
+        .map(|name| {
+            let width = widgets::filter_chip_width(c, &name);
+            (name, width)
+        })
+        .collect();
+    let length = |chips: &[(String, f32)]| chips.iter().map(|(_, w)| w + 12.0).sum::<f32>();
+    let long = chips.get(season).map_or(0.0, |(_, w)| *w);
+    let before = length(&chips[..season.min(chips.len())]);
+    let scroll = scroll_to(before, long, length(&chips) - 12.0, 1152.0);
+    let mut x = 64.0 - c.anim(("fin-season-scroll", &series.id), scroll);
+    for (k, (label, w)) in chips.into_iter().enumerate() {
         let t = focus_t(
             c,
             ("fin-season", k),
@@ -1170,7 +1207,6 @@ fn draw_series(
             theme::text2(),
             Weight::Regular,
         );
-        if y > 200.0 && y + rh < 720.0 {}
     }
 }
 
@@ -1480,6 +1516,15 @@ fn draw_settings(
     widgets::title(c, 64.0, 100.0, "Settings", 30.0);
     let accs = accounts.list.len();
     let (x, w, h, step) = (64.0, 760.0, 62.0, 72.0);
+    // More accounts than fit move the list. The playback rows come after a
+    // heading.
+    let row = index as f32 * step + if index > accs { 46.0 } else { 0.0 };
+    let rows = (accs + fin::SETTINGS_EXTRA) as f32 * step + 46.0;
+    let scroll = c.anim("fin-settings-scroll", scroll_to(row, h, rows, 506.0));
+    let page = c;
+    let c = &page
+        .clipped(0.0, 140.0, 1280.0, 580.0)
+        .translated(0.0, -scroll);
     let section = |y: f32, label: &str| widgets::section(c, x, y, label);
     let mut y = 166.0;
     section(y, "Accounts");
@@ -1579,6 +1624,7 @@ fn draw_settings(
         },
     );
     if let Some((i, opt)) = menu {
+        let c = page;
         let m = widgets::modal(c, 480.0, 300.0);
         let (mx, my) = c.to_design(m.min);
         let name = accounts
