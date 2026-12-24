@@ -40,18 +40,19 @@ fn reveal(text: String) -> io::Result<String> {
 
 /// Like [`read`], and encrypts a plain file on the way. A damaged file, or one
 /// from another PC, is set aside as `.unreadable`, so the next sign-in does
-/// not write over it.
-pub fn load(path: &Path, tmp: &Path) -> Option<String> {
+/// not write over it. An error means that the file is there and may be fine
+/// the next time: nothing may be written over it before that.
+pub fn load(path: &Path, tmp: &Path) -> io::Result<Option<String>> {
     let text = match crate::fs::patiently(|| std::fs::read_to_string(path)) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            // It may be fine the next time, unless there is no text in it.
             crate::log!("could not read {}: {e}", path.display());
             if e.kind() == io::ErrorKind::InvalidData {
                 set_aside(path);
+                return Ok(None);
             }
-            return None;
+            return Err(e);
         }
     };
     let plain = !text.starts_with(MARK);
@@ -60,12 +61,12 @@ pub fn load(path: &Path, tmp: &Path) -> Option<String> {
             if plain && let Err(e) = write(path, tmp, &text) {
                 crate::log!("could not encrypt {}: {e}", path.display());
             }
-            Some(text)
+            Ok(Some(text))
         }
         Err(e) => {
             crate::log!("could not decrypt {}: {e}", path.display());
             set_aside(path);
-            None
+            Ok(None)
         }
     }
 }
@@ -137,6 +138,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (file, tmp) = (dir.join("a.conf"), dir.join("a.tmp"));
         let on_disk = || std::fs::read_to_string(&file).unwrap();
+        let load = |file: &Path, tmp: &Path| super::load(file, tmp).unwrap();
         assert_eq!(load(&file, &tmp), None);
         // From an older version.
         std::fs::write(&file, "token = titok, árvíz").unwrap();
@@ -157,7 +159,7 @@ mod tests {
             .share_mode(0)
             .open(&file)
             .unwrap();
-        assert_eq!(load(&file, &tmp), None);
+        assert!(super::load(&file, &tmp).is_err());
         drop(open);
         assert_eq!(load(&file, &tmp).as_deref(), Some("token"));
         std::fs::remove_dir_all(dir).unwrap();

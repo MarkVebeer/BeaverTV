@@ -149,7 +149,9 @@ fn screen(config: &Path) -> Result<Screen, String> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = screen_path(config);
     let tmp = path.with_extension("tmp");
-    let kept = tv_platform::secret::load(&path, &tmp).and_then(|t| Screen::parse(&t));
+    let kept = tv_platform::secret::load(&path, &tmp)
+        .map_err(|e| format!("Could not read the link ({e})"))?
+        .and_then(|t| Screen::parse(&t));
     if let Some(s) = kept.filter(|s| !s.secret.is_empty()) {
         return Ok(s);
     }

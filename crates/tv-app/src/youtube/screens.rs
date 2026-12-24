@@ -167,7 +167,11 @@ pub fn draw(c: &C, v: &View) {
         }
         Some(Screen::SignIn { code }) => sign_in::draw_sign_in(c, v, code),
         Some(Screen::TvCode { code }) => sign_in::draw_tv_code(c, v, code),
-        Some(Screen::Settings { index, groups }) => settings::draw_settings(c, v, *index, *groups),
+        Some(Screen::Settings {
+            index,
+            groups,
+            asks,
+        }) => settings::draw_settings(c, v, *index, *groups, *asks),
     }
 }
 

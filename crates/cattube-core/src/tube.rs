@@ -162,6 +162,8 @@ pub enum Screen {
         index: usize,
         /// Focus is on the list of groups (else on the group's rows).
         groups: bool,
+        /// The account in the focused row asks if it should really sign out.
+        asks: bool,
     },
 }
 
@@ -669,7 +671,11 @@ impl Tube {
                 }
                 _ => vec![],
             },
-            Screen::Settings { index, groups } => {
+            Screen::Settings {
+                index,
+                groups,
+                asks,
+            } => {
                 let rows = setting_rows(ctx.accounts, ctx.sponsorblock);
                 let row = rows.get(*index).copied();
                 let all = setting_groups(&rows);
@@ -686,6 +692,16 @@ impl Tube {
                         _ => {}
                     }
                     return vec![];
+                }
+                if std::mem::take(asks) {
+                    // Any other button keeps the account.
+                    return match (action, row) {
+                        (Action::Ok, Some(SettingRow::Account(i))) => {
+                            *index = index.saturating_sub(1);
+                            vec![Effect::SignOut(i)]
+                        }
+                        _ => vec![],
+                    };
                 }
                 // Back, or Left on a row that has no value to change: the
                 // groups again.
@@ -728,9 +744,9 @@ impl Tube {
                         self.stack.truncate(1);
                         eff
                     }
-                    (Action::OkLong | Action::Options, Some(SettingRow::Account(i))) => {
-                        *index = index.saturating_sub(1);
-                        vec![Effect::SignOut(i)]
+                    (Action::OkLong | Action::Options, Some(SettingRow::Account(_))) => {
+                        *asks = true;
+                        vec![]
                     }
                     (Action::Ok, Some(SettingRow::AddAccount)) => self.sign_in(),
                     (Action::Ok, Some(SettingRow::LinkPhone)) => {
@@ -794,6 +810,7 @@ impl Tube {
                         self.stack.push(Screen::Settings {
                             index: 0,
                             groups: true,
+                            asks: false,
                         });
                         return vec![];
                     }

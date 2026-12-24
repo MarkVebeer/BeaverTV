@@ -197,8 +197,16 @@ pub fn parse_token(body: &str) -> TokenReply {
     }
 }
 
-/// `account/accounts_list` → the signed-in name and picture.
-pub fn parse_account_name(body: &str) -> Option<(String, String)> {
+/// Who an account is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Owner {
+    pub id: String,
+    pub name: String,
+    pub photo: String,
+}
+
+/// `account/accounts_list` → who is signed in.
+pub fn parse_owner(body: &str) -> Option<Owner> {
     let v = parse_json(body.trim())?;
     fn find<'a>(v: &'a Json, key: &str) -> Option<&'a Json> {
         match v {
@@ -207,6 +215,14 @@ pub fn parse_account_name(body: &str) -> Option<(String, String)> {
                 .find_map(|(k, x)| if k == key { Some(x) } else { find(x, key) }),
             Json::Arr(a) => a.iter().find_map(|x| find(x, key)),
             _ => None,
+        }
+    }
+    /// The text with this name, however deep. Some are inside an object of
+    /// the same name.
+    fn text_of(v: &Json, key: &str) -> Option<String> {
+        match find(v, key)? {
+            Json::Str(s) => Some(s.clone()).filter(|s| !s.is_empty()),
+            inner => text_of(inner, key),
         }
     }
     let item = find(&v, "accountItem").or_else(|| find(&v, "accountItemRenderer"))?;
@@ -220,7 +236,12 @@ pub fn parse_account_name(body: &str) -> Option<(String, String)> {
         .and_then(Json::as_str)
         .unwrap_or("")
         .to_string();
-    (!name.is_empty()).then_some((name, photo))
+    // Names and pictures can be the same.
+    let id = ["obfuscatedGaiaId", "datasyncIdToken", "clientCacheKey"]
+        .iter()
+        .find_map(|key| text_of(item, key))
+        .unwrap_or_default();
+    (!name.is_empty()).then_some(Owner { id, name, photo })
 }
 
 pub fn accounts_list_body(ctx: &str) -> String {
@@ -231,6 +252,8 @@ pub fn accounts_list_body(ctx: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Account {
+    /// What YouTube knows the account by. Empty when it did not say.
+    pub id: String,
     pub name: String,
     pub photo: String,
     pub refresh_token: String,
@@ -243,6 +266,8 @@ pub struct Accounts {
     pub device_id: String,
     pub list: Vec<Account>,
     pub active: usize,
+    /// The file with the accounts could not be read yet. They are in there.
+    pub unread: bool,
 }
 
 impl Accounts {
@@ -269,9 +294,9 @@ impl Accounts {
         self.active = self.active.min(self.list.len().saturating_sub(1));
     }
 
-    /// The name and picture of the account with this sign-in came. When it is
-    /// here twice, only the new sign-in stays: that one works.
-    pub fn name(&mut self, refresh_token: &str, name: String, photo: String) {
+    /// Who has this sign-in is known now. When the account is here twice, only
+    /// the new sign-in stays: that one works.
+    pub fn name(&mut self, refresh_token: &str, owner: Owner) {
         let Some(at) = self
             .list
             .iter()
@@ -279,10 +304,18 @@ impl Accounts {
         else {
             return;
         };
-        let twin = self
-            .list
-            .iter()
-            .position(|a| a.refresh_token != refresh_token && a.name == name && a.photo == photo);
+        let Owner { id, name, photo } = owner;
+        let new = self.list[at].name.is_empty();
+        let twin = self.list.iter().position(|a| {
+            a.refresh_token != refresh_token
+                && if a.id.is_empty() || id.is_empty() {
+                    // From before the ids were kept.
+                    new && a.name == name && a.photo == photo
+                } else {
+                    a.id == id
+                }
+        });
+        self.list[at].id = id;
         self.list[at].name = name;
         self.list[at].photo = photo;
         if let Some(twin) = twin {
@@ -316,6 +349,7 @@ impl Accounts {
             match (&mut cur, k) {
                 (None, "device_id") if v.len() <= 64 => acc.device_id = v,
                 (None, "active") => acc.active = v.parse().unwrap_or(0),
+                (Some(a), "id") => a.id = v,
                 (Some(a), "name") => a.name = v,
                 (Some(a), "photo") => a.photo = v,
                 (Some(a), "refresh_token") => a.refresh_token = v,
@@ -338,7 +372,8 @@ impl Accounts {
         );
         for a in &self.list {
             s.push_str(&format!(
-                "\n[account]\nname = {}\nphoto = {}\nrefresh_token = {}\n",
+                "\n[account]\nid = {}\nname = {}\nphoto = {}\nrefresh_token = {}\n",
+                clean(&a.id),
                 clean(&a.name),
                 clean(&a.photo),
                 clean(&a.refresh_token)
@@ -354,17 +389,32 @@ pub fn accounts_path(config: &Path) -> PathBuf {
 
 pub fn load(config: &Path) -> Accounts {
     let path = accounts_path(config);
-    let mut a = tv_platform::secret::load(&path, &path.with_extension("conf.tmp"))
-        .map(|t| Accounts::from_conf(&t))
-        .unwrap_or_default();
+    let mut a = match tv_platform::secret::load(&path, &path.with_extension("conf.tmp")) {
+        Ok(text) => text.map(|t| Accounts::from_conf(&t)).unwrap_or_default(),
+        Err(_) => Accounts {
+            unread: true,
+            ..Accounts::default()
+        },
+    };
     if a.device_id.is_empty() {
         a.device_id = crate::util::random_hex(16).unwrap_or_else(|_| "cattube".into());
     }
     a
 }
 
-/// Save atomically, encrypted for this Windows user (tokens).
-pub fn save(config: &Path, a: &Accounts) -> std::io::Result<()> {
+/// Save atomically, encrypted for this Windows user (tokens). Accounts that
+/// were not read yet come along first.
+pub fn save(config: &Path, a: &mut Accounts) -> std::io::Result<()> {
+    if a.unread {
+        let mut all = load(config);
+        if all.unread {
+            return Err(std::io::Error::other("another program uses the file"));
+        }
+        for new in std::mem::take(&mut a.list) {
+            all.add(new);
+        }
+        *a = all;
+    }
     std::fs::create_dir_all(config)?;
     let path = accounts_path(config);
     tv_platform::secret::write(&path, &path.with_extension("conf.tmp"), &a.to_conf())
@@ -468,6 +518,14 @@ mod tests {
         assert!(code_body(&cl, "dev").contains(r#""device_model":"ytlr::""#));
     }
 
+    fn owner(id: &str, name: &str) -> Owner {
+        Owner {
+            id: id.into(),
+            name: name.into(),
+            photo: "p.jpg".into(),
+        }
+    }
+
     fn account(refresh_token: &str) -> Account {
         Account {
             refresh_token: refresh_token.into(),
@@ -482,9 +540,9 @@ mod tests {
             ..Accounts::default()
         };
         a.add(account("1//a"));
-        a.name("1//a", "Kat".into(), "k.jpg".into());
+        a.name("1//a", owner("g1", "Kat"));
         a.add(account("1//b"));
-        a.name("1//b", "Tom".into(), "t.jpg".into());
+        a.name("1//b", owner("", "Tom"));
         assert_eq!(a.active, 1);
         assert_eq!(Accounts::from_conf(&a.to_conf()), a);
         // Another one goes: the one in use stays in use.
@@ -494,7 +552,7 @@ mod tests {
         assert_eq!(a.active().unwrap().name, "Tom");
         // The new sign-in of an account that is here takes its place.
         a.add(account("1//t2"));
-        a.name("1//t2", "Tom".into(), "t.jpg".into());
+        a.name("1//t2", owner("g2", "Tom"));
         let left: Vec<&str> = a.list.iter().map(|a| a.refresh_token.as_str()).collect();
         assert_eq!((left, a.active), (vec!["1//c", "1//t2"], 1));
         a.remove(1);
@@ -503,12 +561,71 @@ mod tests {
     }
 
     #[test]
+    fn accounts_that_look_alike_both_stay() {
+        let mut a = Accounts::default();
+        for (token, id) in [("1//a", ""), ("1//b", "")] {
+            a.add(account(token));
+            a.list[a.active].name = "Kat".into();
+            a.list[a.active].photo = "p.jpg".into();
+            a.list[a.active].id = id.into();
+        }
+        // Their ids come later.
+        a.name("1//a", owner("g1", "Kat"));
+        a.name("1//b", owner("g2", "Kat"));
+        assert_eq!(a.list.len(), 2);
+        // A new sign-in of the first one, with another picture by now.
+        a.add(account("1//c"));
+        a.name("1//c", owner("g1", "Kat"));
+        let left: Vec<&str> = a.list.iter().map(|a| a.refresh_token.as_str()).collect();
+        assert_eq!((left, a.active), (vec!["1//b", "1//c"], 1));
+    }
+
+    #[test]
+    fn accounts_in_a_locked_file_are_not_lost() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("cattube-locked-{}", std::process::id()));
+        let mut old = load(&dir);
+        old.add(account("1//old"));
+        save(&dir, &mut old).unwrap();
+        let open = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(accounts_path(&dir))
+            .unwrap();
+        let mut a = load(&dir);
+        assert!(a.unread && a.list.is_empty());
+        a.add(account("1//new"));
+        assert!(save(&dir, &mut a).is_err());
+        drop(open);
+        save(&dir, &mut a).unwrap();
+        assert_eq!((a.list.len(), a.active), (2, 1));
+        assert_eq!(load(&dir), a);
+        assert_eq!(a.device_id, old.device_id);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn account_name() {
         let body = r#"{"contents":[{"accountSectionListRenderer":{"contents":[{"accountItemSectionRenderer":{"contents":[{"accountItem":{"accountName":{"simpleText":"Kat Cat"},"accountPhoto":{"thumbnails":[{"url":"https://yt3/a=s48"},{"url":"https://yt3/a=s88"}]}}}]}}]}}]}"#;
         assert_eq!(
-            parse_account_name(body),
-            Some(("Kat Cat".into(), "https://yt3/a=s88".into()))
+            parse_owner(body),
+            Some(Owner {
+                id: String::new(),
+                name: "Kat Cat".into(),
+                photo: "https://yt3/a=s88".into()
+            })
         );
+        let with = |token: &str| {
+            let item =
+                format!(r#""accountItem":{{"serviceEndpoint":{{"supportedTokens":[{token}]}},"#);
+            parse_owner(&body.replace(r#""accountItem":{"#, &item))
+                .unwrap()
+                .id
+        };
+        let gaia = r#"{"accountStateToken":{"hasChannel":true,"obfuscatedGaiaId":"g1"}}"#;
+        assert_eq!(with(gaia), "g1");
+        let nested = r#"{"datasyncIdToken":{"datasyncIdToken":"d1"}}"#;
+        assert_eq!(with(nested), "d1");
         assert_eq!(
             device_uuid("0123456789abcdef0123456789abcdef"),
             "01234567-89ab-4def-a123-456789abcdef"

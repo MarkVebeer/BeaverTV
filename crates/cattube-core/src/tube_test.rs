@@ -490,6 +490,7 @@ fn settings_rows() {
     t.stack.push(Screen::Settings {
         index: 2,
         groups: false,
+        asks: false,
     });
     assert_eq!(
         t.handle(Right, IN, &no),
@@ -502,8 +503,23 @@ fn settings_rows() {
     t.stack.push(Screen::Settings {
         index: 0,
         groups: false,
+        asks: false,
     });
-    assert_eq!(t.handle(Options, IN, &no), vec![Effect::SignOut(0)]);
+    // Signing out takes a second press, and any other button keeps the account.
+    for other in [Back, Down, Left] {
+        assert!(t.handle(OkLong, IN, &no).is_empty());
+        assert!(t.handle(other, IN, &no).is_empty());
+        assert!(matches!(
+            t.screen(),
+            Some(Screen::Settings {
+                index: 0,
+                groups: false,
+                asks: false
+            })
+        ));
+    }
+    assert!(t.handle(Options, IN, &no).is_empty());
+    assert_eq!(t.handle(Ok, IN, &no), vec![Effect::SignOut(0)]);
 }
 
 #[test]
@@ -515,9 +531,10 @@ fn settings_move_between_groups_and_rows() {
     t.stack.push(Screen::Settings {
         index: 0,
         groups: true,
+        asks: false,
     });
     let idx = |t: &Tube| match t.screen() {
-        Some(Screen::Settings { index, groups }) => (*index, *groups),
+        Some(Screen::Settings { index, groups, .. }) => (*index, *groups),
         _ => (usize::MAX, false),
     };
     let rows = setting_rows(IN.accounts, IN.sponsorblock);

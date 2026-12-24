@@ -11,7 +11,7 @@ use tv_ui::icons;
 use tv_ui::theme::{self, Weight};
 use tv_ui::widgets::{self, ListRow, RowKind};
 
-pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
+pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool, asks: bool) {
     backdrop(c, v, None);
     let k = ease(c, "tube-settings-in", 0.35);
     mark(c, 50.0, 52.0, 32.0, (255.0 * k) as u8);
@@ -114,7 +114,11 @@ pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
                     } else {
                         a.name.clone()
                     },
-                    "OK uses it · hold OK to sign out".into(),
+                    if asks && *i == index {
+                        "Sign out? OK signs out, Back keeps the account".into()
+                    } else {
+                        "OK uses it · hold OK to sign out".into()
+                    },
                     if *i == v.accounts.active {
                         "In use".into()
                     } else {

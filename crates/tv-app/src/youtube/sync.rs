@@ -8,7 +8,6 @@
 use super::{api, auth, http};
 use cattube_core::sync::{Follow, Part, Tracking, Unsent, parse_unsent, unsent_text};
 use cattube_core::{lounge, util};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -156,9 +155,11 @@ fn change_unsent(data: &Path, change: impl FnOnce(&mut Vec<Unsent>)) {
     }
 }
 
-/// Tells accounts apart in a file without writing the sign-in into it.
+/// Tells accounts apart in a file without writing the sign-in into it (FNV-1a,
+/// which stays the same from version to version).
 fn key(refresh: &str) -> String {
-    let mut h = DefaultHasher::new();
-    refresh.hash(&mut h);
-    format!("{:016x}", h.finish())
+    let hash = refresh.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
 }

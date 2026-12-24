@@ -4,7 +4,7 @@
 
 use super::http::{self, request};
 use super::now;
-use cattube_core::account::{self, Client, DeviceCode, SIGNED_OUT, TokenReply};
+use cattube_core::account::{self, Client, DeviceCode, Owner, SIGNED_OUT, TokenReply};
 use cattube_core::mpv;
 use cattube_core::youtube as yt;
 use std::collections::HashMap;
@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 /// How much longer to wait when YouTube says that we ask too often.
 const SLOWER: Duration = Duration::from_secs(5);
+
+/// Nobody entered the code in time. It takes a new one.
+pub const CODE_EXPIRED: &str = "The code has expired";
 
 /// The sign-in cannot work before this app knows YouTube's new page.
 fn changed(what: &str) -> String {
@@ -130,7 +133,7 @@ fn wait_at(
             return Err("Cancelled".into());
         }
         if started.elapsed() > Duration::from_secs(code.expires_in) {
-            return Err("The code has expired".into());
+            return Err(CODE_EXPIRED.into());
         }
         // Without internet the code still works. It may be back next time.
         let Ok(reply) = ask(url, &account::poll_body(client, &code.device_code)) else {
@@ -148,7 +151,7 @@ fn wait_at(
                 refresh: Some(refresh),
             } => Ok((refresh, access, now() + expires_in)),
             TokenReply::Denied => Err("The sign-in was refused on the phone".into()),
-            TokenReply::Expired | TokenReply::Invalid => Err("The code has expired".into()),
+            TokenReply::Expired | TokenReply::Invalid => Err(CODE_EXPIRED.into()),
             _ => Err("YouTube didn't keep the sign-in".into()),
         };
     }
@@ -169,27 +172,49 @@ pub fn revoke(refresh: &str) -> bool {
     http::form(REVOKE_URL, &form).0 == 200
 }
 
-/// Access tokens by refresh token (they last an hour).
-static TOKENS: Mutex<Option<HashMap<String, (String, u64)>>> = Mutex::new(None);
+/// Earlier access tokens that are kept for each account.
+const EARLIER: usize = 8;
+
+/// An access token (they last an hour).
+struct Access {
+    token: String,
+    expires_at: u64,
+    /// The ones before it. A request that went out with one of them can still
+    /// come back refused.
+    earlier: Vec<String>,
+}
+
+/// By refresh token.
+static TOKENS: Mutex<Option<HashMap<String, Access>>> = Mutex::new(None);
 
 pub fn remember_token(refresh: &str, access: &str, expires_at: u64) {
-    TOKENS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    let mut tokens = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+    let known = tokens
         .get_or_insert_with(HashMap::new)
-        .insert(refresh.to_string(), (access.to_string(), expires_at));
+        .entry(refresh.to_string())
+        .or_insert_with(|| Access {
+            token: access.into(),
+            expires_at,
+            earlier: Vec::new(),
+        });
+    if known.token != access {
+        let old = std::mem::replace(&mut known.token, access.into());
+        known.earlier.insert(0, old);
+        known.earlier.truncate(EARLIER);
+    }
+    known.expires_at = expires_at;
 }
 
 /// A working token for the account with this refresh token.
 pub fn bearer(refresh: &str) -> Result<String, String> {
-    if let Some((a, exp)) = TOKENS
+    if let Some(known) = TOKENS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .and_then(|m| m.get(refresh).cloned())
-        && now() + 60 < exp
+        .and_then(|m| m.get(refresh))
+        && now() + 60 < known.expires_at
     {
-        return Ok(a);
+        return Ok(known.token.clone());
     }
     let mut reply = renew(account::TOKEN_URL, &client()?, refresh)?;
     if reply == TokenReply::OldClient {
@@ -215,25 +240,30 @@ fn renew(url: &str, client: &Client, refresh: &str) -> Result<TokenReply, String
 /// YouTube refused this access token: a new one for the same account. `None`
 /// when it is not known here.
 pub fn renewed(access: &str) -> Option<Result<String, String>> {
-    let refresh = {
-        let mut tokens = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
-        let tokens = tokens.as_mut()?;
-        let refresh = tokens
-            .iter()
-            .find(|(_, (known, _))| known == access)
-            .map(|(refresh, _)| refresh.clone())?;
-        tokens.remove(&refresh);
-        refresh
-    };
-    Some(bearer(&refresh))
+    owner_of_refused(access).map(|refresh| bearer(&refresh))
+}
+
+/// The refresh token of a refused access token, which is not used again.
+/// Several requests can be refused at the same time: the first one's new token
+/// is good for all of them.
+fn owner_of_refused(access: &str) -> Option<String> {
+    let mut tokens = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
+    let (refresh, known) = tokens
+        .as_mut()?
+        .iter_mut()
+        .find(|(_, a)| a.token == access || a.earlier.iter().any(|t| t == access))?;
+    if known.token == access {
+        known.expires_at = 0;
+    }
+    Some(refresh.clone())
 }
 
 pub fn token(refresh: Option<&str>) -> Result<Option<String>, String> {
     refresh.map(bearer).transpose()
 }
 
-/// The signed-in account's name and picture.
-pub fn account_name(ctx: &str, refresh: &str) -> Option<(String, String)> {
+/// Who is signed in with this.
+pub fn owner(ctx: &str, refresh: &str) -> Option<Owner> {
     let t = bearer(refresh).ok()?;
     let body = request(
         &yt::endpoint_url("account/accounts_list"),
@@ -241,7 +271,7 @@ pub fn account_name(ctx: &str, refresh: &str) -> Option<(String, String)> {
         Some(&t),
     )
     .ok()?;
-    account::parse_account_name(&body)
+    account::parse_owner(&body)
 }
 
 #[cfg(test)]
@@ -332,6 +362,18 @@ mod tests {
         assert!(wait(&url).unwrap_err().contains("refused"));
         let url = server(&[(400, r#"{"error":"expired_token"}"#)]);
         assert!(wait(&url).unwrap_err().contains("expired"));
+    }
+
+    #[test]
+    fn requests_that_are_refused_together_share_the_new_token() {
+        let later = now() + 3600;
+        remember_token("shared", "first", later);
+        assert_eq!(owner_of_refused("first").as_deref(), Some("shared"));
+        // One of them has renewed it, the other one hears "no" only now.
+        remember_token("shared", "second", later);
+        assert_eq!(owner_of_refused("first").as_deref(), Some("shared"));
+        assert_eq!(bearer("shared"), Ok("second".into()));
+        assert_eq!(owner_of_refused("unknown"), None);
     }
 
     #[test]

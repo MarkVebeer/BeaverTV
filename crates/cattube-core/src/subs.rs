@@ -49,7 +49,7 @@ pub fn parse_feed(xml: &str, now: i64) -> Vec<Upload> {
         let channel_id = between(entry, "<yt:channelId>", "</yt:channelId>").unwrap_or("");
         let title = between(entry, "<title>", "</title>").map(unescape);
         let published = between(entry, "<published>", "</published>")
-            .and_then(parse_time)
+            .and_then(crate::util::parse_time)
             .unwrap_or(0);
         let views = attr(entry, "<media:statistics", "views").and_then(|v| v.parse::<u64>().ok());
         let short =
@@ -160,29 +160,6 @@ fn unescape(s: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
-}
-
-/// "2026-10-22T19:14:45+00:00" → Unix seconds.
-fn parse_time(s: &str) -> Option<i64> {
-    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
-    let (h, mi, se) = (n(11..13)?, n(14..16)?, n(17..19)?);
-    // Offset "+05:30" / "-04:00" / "Z".
-    let off = match s.get(19..20) {
-        Some(sign @ ("+" | "-")) => {
-            let m = n(20..22)? * 60 + n(23..25)?;
-            if sign == "+" { m * 60 } else { -m * 60 }
-        }
-        _ => 0,
-    };
-    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + h * 3600 + mi * 60 + se - off)
 }
 
 fn ago(secs: i64) -> String {
@@ -317,6 +294,9 @@ mod tests {
         assert_eq!(ago(3 * 3600), "3 hours ago");
         assert_eq!(ago(86_400), "1 day ago");
         assert_eq!(ago(15 * 86_400), "2 weeks ago");
-        assert_eq!(parse_time("1970-01-02T00:00:00+00:00"), Some(86_400));
+        assert_eq!(
+            crate::util::parse_time("1970-01-02T00:00:00+00:00"),
+            Some(86_400)
+        );
     }
 }

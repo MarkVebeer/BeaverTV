@@ -46,6 +46,29 @@ pub fn grid_move(i: usize, action: Action, cols: usize, n: usize) -> Option<usiz
     })
 }
 
+/// "2026-10-22T19:14:45+00:00" → Unix seconds.
+pub fn parse_time(s: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (h, mi, se) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    // Offset "+05:30" / "-04:00" / "Z".
+    let off = match s.get(19..20) {
+        Some(sign @ ("+" | "-")) => {
+            let m = n(20..22)? * 60 + n(23..25)?;
+            if sign == "+" { m * 60 } else { -m * 60 }
+        }
+        _ => 0,
+    };
+    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + mi * 60 + se - off)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

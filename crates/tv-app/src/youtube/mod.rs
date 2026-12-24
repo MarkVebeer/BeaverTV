@@ -69,6 +69,8 @@ const OSD: &str = include_str!("../../../../assets/cattube-osd.lua");
 const TOAST: Duration = Duration::from_secs(4);
 /// How often a list that failed is asked for again.
 const TRY_AGAIN: Duration = Duration::from_secs(20);
+/// A sign-in code that ends sooner than this is not replaced by itself.
+const CODE_AT_LEAST: Duration = Duration::from_secs(60);
 /// The row on Home with videos to go on with, and how many it has.
 const CONTINUE_TITLE: &str = "Continue watching";
 const CONTINUE: usize = 12;
@@ -94,7 +96,7 @@ enum Msg {
     Votes(String, Option<(u64, u64)>),
     SignInCode(Result<(String, String), String>),
     SignedIn(Result<(String, String, u64), String>),
-    AccountName(String, Option<(String, String)>),
+    Owner(String, Option<account::Owner>),
     Done(String),
     /// A background job with nothing to show.
     Quiet,
@@ -231,10 +233,7 @@ impl YouTube {
             jobs,
         };
         youtube.get_tools(false);
-        // It did not come at the sign-in.
-        for account in youtube.accounts.list.iter().filter(|a| a.name.is_empty()) {
-            youtube.ask_name(account.refresh_token.clone());
-        }
+        youtube.ask_owners();
         // Loaded with the app, so the first list is there on opening.
         let c = youtube.ctx();
         for e in youtube.tube.reload(c) {
@@ -267,17 +266,40 @@ impl YouTube {
     }
 
     /// Whose sign-in this is.
-    fn ask_name(&self, refresh: String) {
+    fn ask_owner(&self, refresh: String) {
         let ctx = self.yt_ctx();
         self.jobs.spawn(move || {
-            let name = auth::account_name(&ctx, &refresh);
-            Msg::AccountName(refresh, name)
+            let owner = auth::owner(&ctx, &refresh);
+            Msg::Owner(refresh, owner)
         });
     }
 
+    /// The same for accounts where it did not come at the sign-in.
+    fn ask_owners(&self) {
+        for a in &self.accounts.list {
+            if a.name.is_empty() || a.id.is_empty() {
+                self.ask_owner(a.refresh_token.clone());
+            }
+        }
+    }
+
     fn save_accounts(&mut self) {
-        if let Err(e) = account::save(&self.config, &self.accounts) {
+        if let Err(e) = account::save(&self.config, &mut self.accounts) {
             self.toast(&format!("Could not save the account ({e})"));
+        }
+    }
+
+    /// Another program had the file with the accounts open when the app
+    /// started.
+    fn read_accounts(&mut self) {
+        if !self.accounts.unread || account::save(&self.config, &mut self.accounts).is_err() {
+            return;
+        }
+        self.reset_requests();
+        self.ask_owners();
+        let c = self.ctx();
+        for e in self.tube.reset(c) {
+            self.effect(e);
         }
     }
 
@@ -416,24 +438,33 @@ impl YouTube {
                         rctx.request_repaint();
                     };
                     let keep = || wait.load(Ordering::SeqCst) == generation;
-                    let code = auth::sign_in_code(&device);
-                    // A newer code must not be covered by this one.
-                    if !keep() {
-                        return;
-                    }
-                    let code = match code {
-                        Ok(c) => c,
-                        Err(e) => return send(Msg::SignInCode(Err(e))),
-                    };
-                    let url = code
-                        .url
-                        .trim_start_matches("https://")
-                        .trim_start_matches("www.")
-                        .to_string();
-                    send(Msg::SignInCode(Ok((code.user_code.clone(), url))));
-                    let r = auth::sign_in_wait(&code, &keep);
-                    if keep() {
-                        send(Msg::SignedIn(r));
+                    loop {
+                        let code = auth::sign_in_code(&device);
+                        // A newer code must not be covered by this one.
+                        if !keep() {
+                            return;
+                        }
+                        let code = match code {
+                            Ok(c) => c,
+                            Err(e) => return send(Msg::SignInCode(Err(e))),
+                        };
+                        let url = code
+                            .url
+                            .trim_start_matches("https://")
+                            .trim_start_matches("www.")
+                            .to_string();
+                        send(Msg::SignInCode(Ok((code.user_code.clone(), url))));
+                        let shown = Instant::now();
+                        let r = auth::sign_in_wait(&code, &keep);
+                        if !keep() {
+                            return;
+                        }
+                        // The next code comes by itself, unless something is
+                        // wrong with all of them.
+                        let expired = r.as_ref().is_err_and(|e| e == auth::CODE_EXPIRED);
+                        if !expired || shown.elapsed() < CODE_AT_LEAST {
+                            return send(Msg::SignedIn(r));
+                        }
                     }
                 });
             }
@@ -586,6 +617,7 @@ impl YouTube {
                 self.tube.stack.push(Screen::Settings {
                     index: at,
                     groups: false,
+                    asks: false,
                 });
                 for e in effects {
                     self.effect(e);
@@ -914,7 +946,7 @@ impl YouTube {
                     self.reset_requests();
                     self.save_accounts();
                     self.toast("Signed in");
-                    self.ask_name(refresh);
+                    self.ask_owner(refresh);
                     let c = self.ctx();
                     for e in self.tube.on_signed_in(Ok(()), c) {
                         self.effect(e);
@@ -926,10 +958,13 @@ impl YouTube {
                     }
                 }
             },
-            Msg::AccountName(refresh, n) => {
-                if let Some((name, photo)) = n {
-                    self.accounts.name(&refresh, name, photo);
-                    self.save_accounts();
+            Msg::Owner(refresh, owner) => {
+                if let Some(owner) = owner {
+                    let before = self.accounts.clone();
+                    self.accounts.name(&refresh, owner);
+                    if self.accounts != before {
+                        self.save_accounts();
+                    }
                 }
             }
             Msg::Done(t) => self.toast(&t),
@@ -1205,6 +1240,7 @@ impl YouTube {
 
 impl AppSection for YouTube {
     fn open(&mut self, _ctx: &egui::Context) {
+        self.read_accounts();
         self.play_cast();
     }
 
@@ -1253,7 +1289,18 @@ impl AppSection for YouTube {
         {
             ctx.request_repaint_after(wait);
         }
-        match self.playback.finished() {
+        let exit = self.playback.finished();
+        if exit.is_some() {
+            // What the video left behind was sent before it ended.
+            for msg in self.jobs.drain() {
+                self.message(msg);
+            }
+            // The user left it before the player was there.
+            if let (Some(play), Some(phone)) = (self.cast_playing.take(), &self.phone) {
+                phone.ended(play, false);
+            }
+        }
+        match exit {
             Some(Exit::Home) if self.cast.is_none() => return Flow::Leave,
             Some(Exit::Failed(e)) => self.toast(&e),
             Some(Exit::Back | Exit::Home | Exit::Again) | None => {}
