@@ -35,6 +35,8 @@ const STALL: Duration = Duration::from_secs(15);
 const CRASHES: u32 = 3;
 /// How long finding and opening a video may take.
 const OPEN: Duration = Duration::from_secs(60);
+/// A live stream that ends again this soon after it was loaded again is over.
+const LIVE_AGAIN: Duration = Duration::from_secs(90);
 /// The Up next countdown.
 const UP_NEXT: Duration = Duration::from_secs(5);
 /// Seconds before the end when the next video's link is fetched.
@@ -169,7 +171,10 @@ fn captions(mpv: &Mpv, s: &Session) {
 pub fn watch(player: &mut Player, s: &mut Session) -> (Exit, Ended) {
     let mut ended = Ended::default();
     let _ = std::fs::create_dir_all(s.data.join("positions"));
-    let exit = follow(player, s, &mut ended).unwrap_or_else(Exit::Failed);
+    let related = Arc::new(RelatedRequests::default());
+    let exit = follow(player, s, &mut ended, &related).unwrap_or_else(Exit::Failed);
+    // Its pictures are large.
+    related.begin();
     if let Ok(client) = player.client() {
         // Playback stops the video next, and then the window closes.
         Mpv(client.clone()).set("force-window", "no");
@@ -380,6 +385,11 @@ impl Drop for ToolsProgress {
     }
 }
 
+/// A live stream goes on with what is on now.
+fn again_at(live: bool, place: f64) -> f64 {
+    if live { 0.0 } else { place }
+}
+
 /// Loads the video that plays once more.
 fn reload(
     player: &mut Player,
@@ -510,14 +520,18 @@ fn go_on(
     Ok(Exit::Again)
 }
 
-fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exit, String> {
+fn follow(
+    player: &mut Player,
+    s: &mut Session,
+    ended: &mut Ended,
+    related: &Arc<RelatedRequests>,
+) -> Result<Exit, String> {
     let mpv = Mpv(player.client().map_err(|e| e.to_string())?.clone());
     prepare(&mpv, s);
     let mut queue = s.queue.clone();
     let mut history: Vec<Tile> = Vec::new();
     let mut cur = s.first.clone();
     let mut start = s.start;
-    let related = Arc::new(RelatedRequests::default());
     // The highest quality: what was picked, and less when that does not work.
     let mut height = s.max_height;
     // The one to start the next video in.
@@ -565,8 +579,14 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
         extras::episode_controls(&mpv, !history.is_empty(), next.is_some());
 
         // yt-dlp marks streams in the file's metadata.
-        let live = cur.kind == yt::Kind::Live
-            || mpv.text("metadata/by-key/ytdl_is_live").as_deref() == Some("true");
+        let marked_live =
+            |mpv: &Mpv| mpv.text("metadata/by-key/ytdl_is_live").as_deref() == Some("true");
+        let marked = marked_live(&mpv);
+        let live = cur.kind == yt::Kind::Live || marked;
+        // When a live stream last ended. It is only over when it does not come
+        // back: a lost connection looks the same.
+        let mut live_ended: Option<Instant> = None;
+        let mut live_over = false;
         let chat_token: Arc<Mutex<Option<String>>> = Arc::default();
         if live {
             extras::offer_chat(&mpv, &cur.id, &s.region, &chat_token);
@@ -591,7 +611,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
         // Load the video once more, `$before` with the quality to go back to.
         macro_rules! again {
             ($paused:expr, $before:expr) => {
-                match reload(player, s, &cur, place.0, $paused, $before) {
+                match reload(player, s, &cur, again_at(live, place.0), $paused, $before) {
                     Ok(new) => (id, loading) = new,
                     Err(NotOpen::Left(exit)) => return Ok(exit),
                     Err(NotOpen::Failed(e)) => return Err(e),
@@ -624,6 +644,8 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                     Event::Exited => crashed = true,
                     Event::Loaded { id: i } if i == id => {
                         crate::playback::opened(player);
+                        // A recording by now.
+                        live_over |= marked && live_ended.is_some() && !marked_live(&mpv);
                         if loading.take().is_some_and(|l| l.paused) {
                             let _ = player.set_paused(true);
                         }
@@ -791,7 +813,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 .want("cattube-related")
                 .filter(|r| (1..=20).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
             {
-                extras::send_related(&mpv, s, &cur.id, request, &related);
+                extras::send_related(&mpv, s, &cur.id, request, related);
             }
 
             // ---- jumps that hang
@@ -841,6 +863,20 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             let interrupted = at_end && !live && player::premature_eof(place.0, place.1);
             if interrupted {
                 trouble = Some("the stream was cut off");
+            }
+            if live && !live_over && (at_end || trouble.is_some()) {
+                let again = live_ended.is_some_and(|at| at.elapsed() < LIVE_AGAIN);
+                let away = links::reason(&s.data, &cur.id) == Some(http::NO_INTERNET);
+                if again && !away {
+                    live_over = true;
+                    let _ = player.set_paused(true);
+                } else if at_end {
+                    live_ended = Some(Instant::now());
+                    trouble = Some("the live stream was cut off");
+                }
+            }
+            if live_over {
+                trouble = None;
             }
             if let Some(why) = trouble.filter(|_| jump.is_none()) {
                 tv_platform::log!("video {} at {:.0} s, {height}p: {why}", cur.id, place.0);
@@ -902,12 +938,12 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             }
 
             // ---- the end of the video
-            let finished = at_end && !interrupted;
+            let finished = live_over || at_end && !interrupted;
             if !finished && card_until.take().is_some() {
                 mpv.card(&["hide"]);
             }
             if finished && jump.is_none() {
-                if s.autoplay == Autoplay::Loop {
+                if s.autoplay == Autoplay::Loop && !live {
                     skipper.restarted();
                     let _ = player.seek_to(0.0);
                     let _ = player.set_paused(false);
