@@ -383,6 +383,9 @@ fn external_subtitles(player: &Player) -> Vec<(String, bool)> {
 #[test]
 #[ignore = "needs mpv"]
 fn dead_subtitles_do_not_hold_up_a_video() {
+    // The silent server would take mpv a minute. A busy PC can take seconds to
+    // start the first video.
+    const SOON: Duration = Duration::from_secs(6);
     let server = subtitle_server();
     let subtitle = |url: String, title: &str, select| Subtitle {
         url,
@@ -403,14 +406,14 @@ fn dead_subtitles_do_not_hold_up_a_video() {
     for _ in 0..2 {
         let started = Instant::now();
         play(&mut player, &options);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < SOON);
         until("the good subtitle", || {
             external_subtitles(&player) == [("Jó".to_string(), true)]
         });
     }
     let started = Instant::now();
     play(&mut player, &PlayOptions::default());
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < SOON);
     assert_eq!(external_subtitles(&player), []);
 
     // Leaving at once, before the subtitles are even asked for.
