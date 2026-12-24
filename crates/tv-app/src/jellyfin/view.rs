@@ -451,6 +451,11 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
 /// Something that failed to load: what went wrong, and how to try again. `ok`:
 /// the focus is where OK does that.
 fn failed(c: &C, e: &str, ok: bool) {
+    let hint = if e == fin::EXPIRED {
+        "Press OK to sign in again"
+    } else {
+        "Press OK to try again"
+    };
     icons::draw(c, "refresh", 640.0, 320.0, 30.0, theme::text3());
     c.text(
         640.0,
@@ -468,7 +473,7 @@ fn failed(c: &C, e: &str, ok: bool) {
         640.0,
         404.0,
         Align2::CENTER_CENTER,
-        "Press OK to try again",
+        hint,
         16.0,
         theme::text3(),
         Weight::Regular,

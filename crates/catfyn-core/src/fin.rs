@@ -51,6 +51,11 @@ impl Media {
     }
 }
 
+/// What a page says instead of its rows when the saved sign-in is no good.
+pub const EXPIRED: &str = "Your sign-in has expired";
+/// The one failure of a sign-in that is about what was typed.
+pub const WRONG_PASSWORD: &str = "Wrong user name or password";
+
 /// Poster grid columns in a library.
 pub const GRID_COLS: usize = 6;
 
@@ -665,7 +670,10 @@ pub struct Fin {
     /// when they arrive.
     landing: bool,
     changes: Vec<Change>,
-    /// Last error to show (sign-in, loading).
+    /// The server that no longer knows the saved sign-in. OK on Home signs in
+    /// there again.
+    expired: Option<Server>,
+    /// The last error of a sign-in.
     pub error: Option<String>,
 }
 
@@ -685,6 +693,7 @@ impl Fin {
             header_tab: Tab::Home,
             landing: true,
             changes: Vec::new(),
+            expired: None,
             error: None,
         };
         let eff = if accounts.active().is_some() {
@@ -714,6 +723,7 @@ impl Fin {
         self.header_tab = Tab::Home;
         self.landing = true;
         self.changes.clear();
+        self.expired = None;
     }
 
     /// An on-screen keyboard has focus (typed characters go to it).
@@ -811,9 +821,76 @@ impl Fin {
                 vec![FinEffect::LoadLibrary(id.clone())]
             }
             Tab::Search => self.search_again(),
+            _ if self.expired.is_some() => self.sign_in_again(),
             _ if matches!(self.home, Scan::Failed(_) | Scan::Idle) => {
                 self.home = Scan::Busy;
                 vec![FinEffect::LoadHome]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// The page says that the sign-in has expired.
+    pub fn is_expired(&self) -> bool {
+        self.expired.is_some()
+    }
+
+    /// The server does not know the account in use any more. Nothing on the
+    /// pages works, so Home says so. The account stays, for its settings.
+    pub fn on_expired(&mut self, server: Server) {
+        self.stack
+            .retain(|s| !matches!(s, Screen::Series { .. } | Screen::Details(_)));
+        let landing = self.landing;
+        self.restart();
+        self.landing = landing;
+        self.home = Scan::Failed(EXPIRED.into());
+        self.expired = Some(server);
+    }
+
+    fn sign_in_again(&mut self) -> Vec<FinEffect> {
+        let Some(server) = self.expired.clone() else {
+            return vec![];
+        };
+        self.error = None;
+        self.stack.push(quick_connect(&server));
+        vec![FinEffect::QuickConnect(server)]
+    }
+
+    /// Ask again for what is on screen and did not load.
+    pub fn retry(&self) -> Vec<FinEffect> {
+        if self.is_expired() {
+            return vec![];
+        }
+        if matches!(self.home, Scan::Failed(_)) {
+            return vec![FinEffect::LoadHome];
+        }
+        let failed = |list: &Scan<Item>| matches!(list, Scan::Failed(_));
+        match self.screen() {
+            Some(Screen::Browse) => match &self.tab {
+                Tab::Library(id) if self.library().is_some_and(|p| failed(&p.items)) => {
+                    vec![FinEffect::LoadLibrary(id.clone())]
+                }
+                Tab::Search if matches!(self.search.results, Scan::Failed(_)) => {
+                    self.search_again()
+                }
+                _ => vec![],
+            },
+            Some(Screen::Series {
+                series,
+                seasons,
+                season,
+                episodes,
+                ..
+            }) => match seasons.items().get(*season) {
+                None if failed(seasons) => vec![FinEffect::LoadSeasons(series.id.clone())],
+                Some(at) if failed(episodes) => vec![FinEffect::LoadEpisodes {
+                    series: series.id.clone(),
+                    season: at.id.clone(),
+                }],
+                _ => vec![],
+            },
+            Some(Screen::Details(page)) if failed(&page.titles) => {
+                vec![FinEffect::LoadCollection(page.item.id.clone())]
             }
             _ => vec![],
         }
@@ -995,7 +1072,7 @@ impl Fin {
                     match crate::jellyfin::normalize_address(&text) {
                         Some(address) => {
                             self.error = None;
-                            self.stack.pop();
+                            // The address stays below, for when it is wrong.
                             let server = Server {
                                 id: String::new(),
                                 name: text.trim().to_string(),
@@ -1096,6 +1173,8 @@ impl Fin {
                 busy,
             } => {
                 if *busy {
+                    // The answer comes too late then.
+                    *busy = action != Action::Back;
                     return vec![];
                 }
                 match osk.handle(action) {
@@ -1721,7 +1800,10 @@ impl Fin {
                 match self.stack.last_mut() {
                     Some(Screen::SignIn { busy, osk, .. }) => {
                         *busy = false;
-                        osk.clear();
+                        // What was typed is fine when the server is not there.
+                        if e == WRONG_PASSWORD {
+                            osk.clear();
+                        }
                     }
                     Some(Screen::PlexServers { busy, .. }) => *busy = false,
                     _ => {}
@@ -1817,13 +1899,10 @@ impl Fin {
                     f.home = Scan::Done(vec![d]);
                     f.show_changes();
                 });
-                self.error = None;
+                self.expired = None;
             }
             Err(_) if matches!(self.home, Scan::Done(_)) => {}
-            Err(e) => {
-                self.home = Scan::Failed(e.clone());
-                self.error = Some(e);
-            }
+            Err(e) => self.home = Scan::Failed(e),
         }
     }
 
@@ -2469,12 +2548,20 @@ mod tests {
         assert!(
             matches!(&eff[0], FinEffect::Login { user, password, .. } if user == "ok" && password == "pw")
         );
-        // Wrong password: stay, show the error, keyboard cleared.
-        assert!(
-            f.on_login(Err("Wrong user name or password".into()))
-                .is_empty()
-        );
-        assert!(f.error.is_some());
+        let typed = |f: &Fin| match f.screen() {
+            Some(Screen::SignIn { osk, busy, .. }) => (osk.text().to_string(), *busy),
+            _ => panic!("not signing in"),
+        };
+        // Back gives up waiting. What was typed stays, also when the server is
+        // off, until it is wrong.
+        f.handle(Back, &none);
+        assert_eq!(typed(&f), ("pw".into(), false));
+        submit(&mut f, &none);
+        assert!(f.on_login(Err("Can't reach".into())).is_empty());
+        assert_eq!(typed(&f), ("pw".into(), false));
+        submit(&mut f, &none);
+        assert!(f.on_login(Err(WRONG_PASSWORD.into())).is_empty());
+        assert!(f.error.is_some() && typed(&f).0.is_empty());
         assert_eq!(f.on_login(Result::Ok(())), vec![FinEffect::LoadHome]);
         assert!(matches!(f.screen(), Some(Screen::Browse)));
     }
@@ -2491,6 +2578,10 @@ mod tests {
         assert!(
             matches!(f.screen(), Some(Screen::QuickConnect { server, .. }) if server.address == "http://nas:8096")
         );
+        // A mistake in it needs no typing from the start.
+        f.on_quick_code(Err("Can't reach".into()));
+        f.handle(Back, &none);
+        assert!(matches!(f.screen(), Some(Screen::Address { osk, .. }) if osk.text() == "nas"));
     }
 
     /// The Quick Connect screen of a server found on the network.
@@ -3132,6 +3223,49 @@ mod tests {
         f.handle(Right, &a);
         f.on_home(Err("Can't reach the server".into()));
         assert_eq!((f.header, &f.header_tab), (true, &Tab::Search));
+    }
+
+    #[test]
+    fn an_expired_sign_in_is_renewed_on_the_same_server() {
+        let (mut f, a) = at_home();
+        let den = Server {
+            id: String::new(),
+            name: "Den".into(),
+            address: "http://10.0.0.5:8096".into(),
+        };
+        f.open_details(item("m1", "Movie"));
+        f.on_expired(den.clone());
+        assert!(matches!(f.stack.as_slice(), [Screen::Browse]));
+        assert!(matches!(&f.home, Scan::Failed(e) if e == EXPIRED) && f.header);
+        // Asking again and again would only look like an attack.
+        assert!(f.retry().is_empty());
+        for _ in 0..2 {
+            assert_eq!(f.handle(Ok, &a), vec![FinEffect::QuickConnect(den.clone())]);
+            f.handle(Back, &a);
+            assert!(matches!(f.stack.as_slice(), [Screen::Browse]));
+        }
+        f.handle(Ok, &a);
+        assert_eq!(f.on_login(Result::Ok(())), vec![FinEffect::LoadHome]);
+        assert!(!f.is_expired());
+    }
+
+    #[test]
+    fn what_did_not_load_is_asked_for_again() {
+        let (mut f, a) = in_films();
+        assert!(f.retry().is_empty());
+        f.pages.values_mut().next().unwrap().items = Scan::Failed("off".into());
+        assert!(matches!(f.retry()[..], [FinEffect::LoadLibrary(_)]));
+        f.open_series(item("s1", "Series"));
+        assert!(f.retry().is_empty());
+        f.on_seasons("s1", Err("off".into()));
+        assert_eq!(f.retry(), vec![FinEffect::LoadSeasons("s1".into())]);
+        f.on_seasons("s1", Result::Ok(vec![item("se1", "Season")]));
+        f.on_episodes("se1", Err("off".into()));
+        assert!(
+            matches!(&f.retry()[..], [FinEffect::LoadEpisodes { season, .. }] if season == "se1")
+        );
+        // The page itself shows no waiting for these.
+        assert!(matches!(f.handle(Down, &a)[..], []));
     }
 
     #[test]
