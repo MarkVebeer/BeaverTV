@@ -4,8 +4,13 @@
 use super::server::{self, Reply};
 use catfyn_core::jellyfin::{Account, Flag, Item, Report};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The clocks of the server and of this PC may differ by this much (s).
+const CLOCKS: i64 = 120;
 
 /// What the server should know about an item.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,13 +20,74 @@ enum Fact {
     Watched,
 }
 
-/// The facts that no server has yet, by its address, the user and the item.
-/// As long as the app runs, a video also goes on from the place in here.
+/// The facts that no server has yet. Until it does, a video also goes on from
+/// the place in here.
 #[derive(Clone, Default)]
-pub struct Unsent(Arc<Mutex<HashMap<[String; 3], Fact>>>);
+pub struct Unsent(Arc<Mutex<Facts>>);
+
+#[derive(Default)]
+struct Facts {
+    /// By the server's address, the user and the item, with the time (Unix
+    /// seconds).
+    known: HashMap<[String; 3], (Fact, i64)>,
+    /// Where they stay when the app closes. `None`: they do not.
+    file: Option<PathBuf>,
+}
+
+impl Facts {
+    fn parse(text: &str) -> HashMap<[String; 3], (Fact, i64)> {
+        let line = |line: &str| {
+            let mut parts = line.split('\t');
+            let mut next = || parts.next();
+            let key = [next()?, next()?, next()?].map(String::from);
+            let at = next()?.parse().ok()?;
+            let fact = match next()? {
+                "watched" => Fact::Watched,
+                place => Fact::Place(place.parse().ok().filter(|p: &f64| p.is_finite())?),
+            };
+            Some((key, (fact, at)))
+        };
+        text.lines().filter_map(line).collect()
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let line = |([server, user, item], (fact, at)): (&[String; 3], &(Fact, i64))| {
+            let fact = match fact {
+                Fact::Place(place) => format!("{place:.1}"),
+                Fact::Watched => "watched".into(),
+            };
+            format!("{server}\t{user}\t{item}\t{at}\t{fact}\n")
+        };
+        let text: String = self.known.iter().map(line).collect();
+        if let Err(e) = tv_platform::secret::write(file, &file.with_extension("conf.tmp"), &text) {
+            tv_platform::log!("could not keep the place in a video: {e}");
+        }
+    }
+
+    fn remove(&mut self, key: &[String; 3]) {
+        if self.known.remove(key).is_some() {
+            self.save();
+        }
+    }
+}
 
 impl Unsent {
-    fn facts(&self) -> MutexGuard<'_, HashMap<[String; 3], Fact>> {
+    /// What is left from the last time.
+    pub fn load(config: &Path) -> Self {
+        let file = config.join("unsent.conf");
+        let facts = match tv_platform::secret::load(&file, &file.with_extension("conf.tmp")) {
+            Ok(text) => Facts {
+                known: Facts::parse(&text.unwrap_or_default()),
+                file: Some(file),
+            },
+            // It is not lost, but this run cannot add to it.
+            Err(_) => Facts::default(),
+        };
+        Self(Arc::new(Mutex::new(facts)))
+    }
+
+    fn facts(&self) -> MutexGuard<'_, Facts> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -32,24 +98,38 @@ impl Unsent {
     /// Keep the fact when it did not arrive, and forget older ones otherwise.
     fn note(&self, a: &Account, item: &str, fact: Fact, sent: &Reply<()>) {
         let key = Self::key(a, item);
+        let mut facts = self.facts();
         if sent.is_err() {
-            self.facts().insert(key, fact);
+            facts.known.insert(key, (fact, now()));
+            facts.save();
         } else {
-            self.facts().remove(&key);
+            facts.remove(&key);
+        }
+    }
+
+    pub fn forget(&self, a: &Account, item: &str) {
+        self.facts().remove(&Self::key(a, item));
+    }
+
+    /// Everything of an account that signs out.
+    pub fn forget_all(&self, a: &Account) {
+        for (item, _) in self.of(a) {
+            self.forget(a, &item);
         }
     }
 
     /// Where the user stopped, if the server does not know.
     pub fn place(&self, a: &Account, item: &str) -> Option<f64> {
-        match self.facts().get(&Self::key(a, item)) {
-            Some(Fact::Place(place)) => Some(*place),
+        match self.facts().known.get(&Self::key(a, item)) {
+            Some((Fact::Place(place), _)) => Some(*place),
             _ => None,
         }
     }
 
-    fn of(&self, a: &Account) -> Vec<(String, Fact)> {
+    fn of(&self, a: &Account) -> Vec<(String, (Fact, i64))> {
         let facts = self.facts();
         let own = facts
+            .known
             .iter()
             .filter(|([server, user, _], _)| *server == a.server && *user == a.user_id);
         own.map(|([_, _, item], fact)| (item.clone(), *fact))
@@ -63,8 +143,16 @@ impl Unsent {
     /// Send everything of this account. True when the server took some of it.
     pub fn send(&self, device: &str, a: &Account) -> bool {
         let mut some = false;
-        for (item, fact) in self.of(a) {
+        for (item, known) in self.of(a) {
+            let (fact, at) = known;
+            // Another device may have gone on with it since.
+            let newer = match server::last_played(device, a, &item) {
+                Ok(last) => last.is_some_and(|last| last > at + CLOCKS),
+                Err(e) if e.status.is_none() => break,
+                Err(_) => false,
+            };
             let sent = match fact {
+                _ if newer => Ok(()),
                 Fact::Place(place) => {
                     server::report(device, a, &item, Report::Stopped, place, false, "")
                 }
@@ -81,12 +169,17 @@ impl Unsent {
             // Unless the user watched on in the meantime.
             let key = Self::key(a, &item);
             let mut facts = self.facts();
-            if facts.get(&key) == Some(&fact) {
+            if facts.known.get(&key) == Some(&known) {
                 facts.remove(&key);
             }
         }
         some
     }
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs() as i64)
 }
 
 enum Note {
@@ -231,5 +324,25 @@ mod tests {
         assert_eq!(unsent.place(&a, "m1"), None);
         unsent.note(&a, "m1", Fact::Place(3.0), &Ok(()));
         assert!(!unsent.any(&a));
+    }
+
+    #[test]
+    fn a_place_outlives_the_app() {
+        let dir = std::env::temp_dir().join(format!("tv-unsent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = account();
+        let lost = Err(Failure {
+            status: None,
+            text: String::new(),
+        });
+        let first = Unsent::load(&dir);
+        first.note(&a, "m1", Fact::Place(70.0), &lost);
+        first.note(&a, "m2", Fact::Watched, &lost);
+        let second = Unsent::load(&dir);
+        assert_eq!(second.place(&a, "m1"), Some(70.0));
+        assert_eq!(second.facts().known, first.facts().known);
+        second.forget_all(&a);
+        assert!(!Unsent::load(&dir).any(&a));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

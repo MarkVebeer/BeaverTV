@@ -50,6 +50,8 @@ const TOAST: Duration = Duration::from_millis(1500);
 const TOAST_LETTER: Duration = Duration::from_millis(50);
 /// How long to wait for the next letter before looking for what is typed.
 const TYPING: Duration = Duration::from_millis(400);
+/// A Quick Connect code that ends sooner than this is not replaced by itself.
+const CODE_AT_LEAST: Duration = Duration::from_secs(60);
 /// How long to wait before asking again for what did not load.
 const TRY_AGAIN: Duration = Duration::from_secs(20);
 
@@ -131,6 +133,7 @@ impl Jellyfin {
             fin,
             accounts,
             settings: settings::load(&config),
+            unsent: Unsent::load(&config),
             config,
             cache: catfyn_core::env::cache_dir(),
             jobs: Jobs::new(ctx),
@@ -142,7 +145,6 @@ impl Jellyfin {
             loading: HashSet::new(),
             requests: HashMap::new(),
             typed: None,
-            unsent: Unsent::default(),
             quick_stop: Arc::default(),
             toast: None,
             logins: 0,
@@ -159,9 +161,24 @@ impl Jellyfin {
     }
 
     fn save_accounts(&mut self) {
-        if let Err(e) = jf::save_accounts(&self.config, &self.accounts) {
+        if let Err(e) = jf::save_accounts(&self.config, &mut self.accounts) {
             self.say(format!("Could not save the accounts ({e})"));
         }
+    }
+
+    /// Another program had the file with the accounts open when the app
+    /// started.
+    fn read_accounts(&mut self) {
+        if !self.accounts.unread
+            || jf::save_accounts(&self.config, &mut self.accounts).is_err()
+            || self.accounts.active().is_none()
+        {
+            return;
+        }
+        self.stop_quick_connect();
+        let (fin, effects) = Fin::open(&self.accounts);
+        self.fin = fin;
+        self.carry_out(effects);
     }
 
     fn save_settings(&mut self) {
@@ -249,8 +266,13 @@ impl Jellyfin {
             }
             FinEffect::Mark { id, flag, on } => {
                 if let Some(a) = self.accounts.active().cloned() {
+                    let unsent = self.unsent.clone();
                     self.jobs.spawn(move || {
                         let result = server::mark(&device, &a, &id, flag, on);
+                        if flag == Flag::Watched && result.is_ok() {
+                            // This is newer than what waits for the server.
+                            unsent.forget(&a, &id);
+                        }
                         Msg::Marked(a, id, flag, result)
                     });
                 }
@@ -274,6 +296,17 @@ impl Jellyfin {
                 }
             }
             FinEffect::SignOut(i) => {
+                // On the server as well, in the background.
+                if let Some(a) = self.accounts.list.get(i).cloned() {
+                    let unsent = self.unsent.clone();
+                    std::thread::spawn(move || {
+                        unsent.send(&device, &a);
+                        unsent.forget_all(&a);
+                        if let Err(e) = server::sign_out(&device, &a) {
+                            tv_platform::log!("the server did not sign out: {}", e.text);
+                        }
+                    });
+                }
                 self.accounts.remove(i);
                 self.save_accounts();
             }
@@ -308,16 +341,23 @@ impl Jellyfin {
                     ctx.request_repaint();
                 }
             };
-            let quick = match server::quick_start(&device, &server) {
-                Ok(Some(quick)) => quick,
-                Ok(None) => return send(Msg::Quick(QuickMsg::Off)),
-                Err(e) => return send(Msg::Quick(QuickMsg::Code(Err(e.text)))),
-            };
-            send(Msg::Quick(QuickMsg::Code(Ok(quick.code.clone()))));
-            match server::quick_finish(&device, &server, &quick, &stop) {
-                Some(Ok(account)) => send(Msg::Approved(account)),
-                Some(Err(e)) => send(Msg::Quick(QuickMsg::Code(Err(e.text)))),
-                None => {}
+            loop {
+                let quick = match server::quick_start(&device, &server) {
+                    Ok(Some(quick)) => quick,
+                    Ok(None) => return send(Msg::Quick(QuickMsg::Off)),
+                    Err(e) => return send(Msg::Quick(QuickMsg::Code(Err(e.text)))),
+                };
+                send(Msg::Quick(QuickMsg::Code(Ok(quick.code.clone()))));
+                let shown = Instant::now();
+                match server::quick_finish(&device, &server, &quick, &stop) {
+                    Some(Ok(account)) => return send(Msg::Approved(account)),
+                    // The next code comes by itself, unless something is wrong
+                    // with all of them.
+                    Some(Err(e))
+                        if e.text == server::CODE_EXPIRED && shown.elapsed() > CODE_AT_LEAST => {}
+                    Some(Err(e)) => return send(Msg::Quick(QuickMsg::Code(Err(e.text)))),
+                    None => return,
+                }
             }
         });
     }
@@ -439,8 +479,8 @@ impl Jellyfin {
                 }
             }
             Msg::Home(Err(e)) if e.status == Some(401) => {
-                if let Some(server) = self.server() {
-                    self.fin.on_expired(server);
+                if let (Some(server), Some(a)) = (self.server(), self.accounts.active()) {
+                    self.fin.on_expired(server, a.user_name.clone());
                 }
             }
             Msg::Home(result) => {
@@ -597,6 +637,7 @@ impl Jellyfin {
 
 impl Section for Jellyfin {
     fn open(&mut self, _ctx: &egui::Context) {
+        self.read_accounts();
         // The server may have news, or was not awake when the app started.
         match (self.fin.screen(), &self.fin.home) {
             (Some(Screen::Connect { .. }), _) => {

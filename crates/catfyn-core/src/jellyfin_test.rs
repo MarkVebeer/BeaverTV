@@ -109,13 +109,20 @@ fn accounts_round_trip() {
     });
     assert!(a.list[1].incognito && a.list[1].token == "new");
     a.remove(0);
-    assert_eq!(a.list.len(), 1);
+    assert_eq!((a.list.len(), a.active), (1, 0));
     assert_eq!(
         Accounts::from_conf("[account]\nserver=\ntoken=x\n")
             .list
             .len(),
         0
     );
+}
+
+#[test]
+fn the_last_time_an_item_was_watched() {
+    let body = r#"{"Id":"m1","UserData":{"LastPlayedDate":"1970-01-02T00:00:01.1234567Z"}}"#;
+    assert_eq!(parse_last_played(body), Some(86_401));
+    assert_eq!(parse_last_played(r#"{"Id":"m1","UserData":{}}"#), None);
 }
 
 #[test]

@@ -203,6 +203,8 @@ pub struct Accounts {
     pub list: Vec<Account>,
     /// The account in use.
     pub active: usize,
+    /// The file with the accounts could not be read yet. They are in there.
+    pub unread: bool,
 }
 
 impl Accounts {
@@ -226,9 +228,13 @@ impl Accounts {
         }
     }
 
+    /// The account in use stays the same, unless it is the one that goes.
     pub fn remove(&mut self, i: usize) {
         if i < self.list.len() {
             self.list.remove(i);
+            if i < self.active {
+                self.active -= 1;
+            }
         }
         self.active = self.active.min(self.list.len().saturating_sub(1));
     }
@@ -311,17 +317,32 @@ pub fn accounts_path(config: &Path) -> PathBuf {
 
 pub fn load_accounts(config: &Path) -> Accounts {
     let path = accounts_path(config);
-    let mut a = tv_platform::secret::load(&path, &path.with_extension("conf.tmp"))
-        .map(|t| Accounts::from_conf(&t))
-        .unwrap_or_default();
+    let mut a = match tv_platform::secret::load(&path, &path.with_extension("conf.tmp")) {
+        Ok(text) => text.map(|t| Accounts::from_conf(&t)).unwrap_or_default(),
+        Err(_) => Accounts {
+            unread: true,
+            ..Accounts::default()
+        },
+    };
     if a.device_id.is_empty() {
         a.device_id = crate::util::random_hex(16).unwrap_or_else(|_| "catfyn".into());
     }
     a
 }
 
-/// Save atomically, encrypted for this Windows user (tokens).
-pub fn save_accounts(config: &Path, a: &Accounts) -> std::io::Result<()> {
+/// Save atomically, encrypted for this Windows user (tokens). Accounts that
+/// were not read yet come along first.
+pub fn save_accounts(config: &Path, a: &mut Accounts) -> std::io::Result<()> {
+    if a.unread {
+        let mut all = load_accounts(config);
+        if all.unread {
+            return Err(std::io::Error::other("another program uses the file"));
+        }
+        for new in std::mem::take(&mut a.list) {
+            all.add(new);
+        }
+        *a = all;
+    }
     let path = accounts_path(config);
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
@@ -779,6 +800,19 @@ pub fn mark_url(a: &Account, item_id: &str, flag: Flag) -> String {
         Flag::Favorite => "UserFavoriteItems",
     };
     format!("{}/{route}/{}?userId={}", a.server, q(item_id), a.user_id)
+}
+
+/// Ends the sign-in on the server, so that its token is of no more use.
+pub fn logout_url(a: &Account) -> String {
+    format!("{}/Sessions/Logout", a.server)
+}
+
+/// When the user last watched the item, in Unix seconds, from
+/// [`item_url`]'s answer.
+pub fn parse_last_played(body: &str) -> Option<i64> {
+    let item = crate::mpv::parse_json(body.trim())?;
+    let date = item.get("UserData")?.get("LastPlayedDate")?;
+    crate::util::parse_time(date.as_str()?)
 }
 
 /// Titles like this one. An episode has none, its series does.

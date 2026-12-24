@@ -885,7 +885,7 @@ fn an_expired_sign_in_is_renewed_on_the_same_server() {
         address: "http://10.0.0.5:8096".into(),
     };
     f.open_details(item("m1", "Movie"));
-    f.on_expired(den.clone());
+    f.on_expired(den.clone(), "kat".into());
     assert!(matches!(f.stack.as_slice(), [Screen::Browse]));
     assert!(matches!(&f.home, Scan::Failed(e) if e == EXPIRED) && f.header);
     // Asking again and again would only look like an attack.
@@ -896,10 +896,13 @@ fn an_expired_sign_in_is_renewed_on_the_same_server() {
         assert!(matches!(f.stack.as_slice(), [Screen::Browse]));
     }
     f.handle(Ok, &a);
+    // The password: the name is there.
+    f.on_quick_off();
+    assert!(matches!(f.screen(), Some(Screen::SignIn { osk, .. }) if osk.text() == "kat"));
     assert_eq!(f.on_login(Result::Ok(())), vec![FinEffect::LoadHome]);
     assert!(!f.is_expired());
     // The server went away in the meantime: OK asks again, as the page says.
-    f.on_expired(den);
+    f.on_expired(den, "kat".into());
     f.on_home(Err("off".into()));
     assert!(!f.is_expired());
     assert_eq!(f.handle(Ok, &a), vec![FinEffect::LoadHome]);

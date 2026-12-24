@@ -266,9 +266,9 @@ pub struct Fin {
     /// when they arrive.
     landing: bool,
     changes: Vec<Change>,
-    /// The server that no longer knows the saved sign-in. OK on Home signs in
-    /// there again.
-    expired: Option<Server>,
+    /// The server that no longer knows the saved sign-in, and the user's name
+    /// there. OK on Home signs in again.
+    expired: Option<(Server, String)>,
     /// The last error of a sign-in.
     pub error: Option<String>,
 }
@@ -432,23 +432,39 @@ impl Fin {
 
     /// The server does not know the account in use any more. Nothing on the
     /// pages works, so Home says so. The account stays, for its settings.
-    pub fn on_expired(&mut self, server: Server) {
+    pub fn on_expired(&mut self, server: Server, user: String) {
         self.stack
             .retain(|s| !matches!(s, Screen::Series { .. } | Screen::Details(_)));
         let landing = self.landing;
         self.restart();
         self.landing = landing;
         self.home = Scan::Failed(EXPIRED.into());
-        self.expired = Some(server);
+        self.expired = Some((server, user));
     }
 
     fn sign_in_again(&mut self) -> Vec<FinEffect> {
-        let Some(server) = self.expired.clone() else {
+        let Some((server, _)) = self.expired.clone() else {
             return vec![];
         };
         self.error = None;
         self.stack.push(quick_connect(&server));
         vec![FinEffect::QuickConnect(server)]
+    }
+
+    /// Type the user name and the password. The name is there already when it
+    /// is about an account that has to sign in again.
+    fn sign_in(&self, server: Server) -> Screen {
+        let mut osk = Osk::new(false, "Next");
+        if let Some((_, user)) = &self.expired.as_ref().filter(|(s, _)| *s == server) {
+            osk.set_text(user);
+        }
+        Screen::SignIn {
+            server,
+            step: SignInStep::User,
+            user: String::new(),
+            osk: Box::new(osk),
+            busy: false,
+        }
     }
 
     /// Ask again for what is on screen and did not load.
@@ -645,7 +661,8 @@ impl Fin {
                     }
                     // The code stays valid underneath: Back returns to it.
                     Action::Ok | Action::OkLong => {
-                        let screen = sign_in(server.clone());
+                        let server = server.clone();
+                        let screen = self.sign_in(server);
                         self.stack.push(screen);
                     }
                     _ => {}
@@ -1229,11 +1246,14 @@ impl Fin {
     pub fn on_quick_code(&mut self, result: Result<String, String>) {
         for s in &mut self.stack {
             if let Screen::QuickConnect { code, index, .. } = s {
+                // A new code in place of an old one leaves the buttons as they are.
+                if result.is_err() || !matches!(code, Scan::Done(_)) {
+                    *index = 0;
+                }
                 *code = match &result {
                     Ok(c) => Scan::Done(vec![c.clone()]),
                     Err(e) => Scan::Failed(e.clone()),
                 };
-                *index = 0;
             }
         }
     }
@@ -1252,7 +1272,8 @@ impl Fin {
         };
         // Unless the user chose the password already.
         if at == self.stack.len() {
-            self.stack.push(sign_in(server));
+            let screen = self.sign_in(server);
+            self.stack.push(screen);
         }
     }
 
@@ -1562,16 +1583,6 @@ fn quick_connect(server: &Server) -> Screen {
         server: server.clone(),
         code: Scan::Busy,
         index: 0,
-    }
-}
-
-fn sign_in(server: Server) -> Screen {
-    Screen::SignIn {
-        server,
-        step: SignInStep::User,
-        user: String::new(),
-        osk: Box::new(Osk::new(false, "Next")),
-        busy: false,
     }
 }
 

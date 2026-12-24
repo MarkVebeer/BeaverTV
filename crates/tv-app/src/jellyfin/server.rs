@@ -19,7 +19,7 @@ const FOUND: usize = 30;
 const LATEST_ROWS: usize = 5;
 /// How often to ask whether the Quick Connect code is approved.
 const QUICK_POLL: Duration = Duration::from_secs(3);
-const CODE_EXPIRED: &str = "The code has expired";
+pub const CODE_EXPIRED: &str = "The code has expired";
 const NOT_JELLYFIN: &str = "There is no Jellyfin at this address";
 
 /// An answer, or why there is none.
@@ -96,6 +96,16 @@ fn account(server: &Server, reply: &str) -> Reply<Account> {
         token,
         ..Account::default()
     })
+}
+
+/// The server forgets this sign-in.
+pub fn sign_out(device: &str, a: &Account) -> Reply<()> {
+    call(device, a, &jf::logout_url(a), Ask::Post("")).map(|_| ())
+}
+
+/// When the user last watched the item, if ever (Unix seconds).
+pub fn last_played(device: &str, a: &Account, item: &str) -> Reply<Option<i64>> {
+    call(device, a, &jf::item_url(a, item), Ask::Get).map(|body| jf::parse_last_played(&body))
 }
 
 /// Get a Quick Connect code. `None`: this server has it turned off.
