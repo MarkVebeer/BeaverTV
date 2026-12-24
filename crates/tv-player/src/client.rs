@@ -200,10 +200,10 @@ impl Client {
     }
 
     /// How long mpv has left a command without an answer. Zero when it has
-    /// answered everything.
+    /// answered everything, and endless when it is gone.
     pub fn silence(&self) -> Duration {
         let pending = self.shared.pending.lock().unwrap();
-        pending.as_ref().map_or(Duration::ZERO, Pending::silence)
+        pending.as_ref().map_or(Duration::MAX, Pending::silence)
     }
 
     /// Fail the commands that wait now, and wait only shortly for later ones

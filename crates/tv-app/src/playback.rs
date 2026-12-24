@@ -331,8 +331,10 @@ fn worker(queue: &Receiver<(u64, Session)>, shared: &Shared, config: Config, ctx
         // What this video left behind is not for the next one.
         while let Some(event) = player.poll_event() {
             // An mpv that hangs can fail the video before the button counts.
-            if event == Event::Home && matches!(exit, Exit::Failed(_)) {
-                exit = Exit::Home;
+            match event {
+                Event::Home if matches!(exit, Exit::Failed(_)) => exit = Exit::Home,
+                Event::Back if matches!(exit, Exit::Failed(_)) => exit = Exit::Back,
+                _ => {}
             }
         }
         *shared.exit() = Some(exit);
@@ -381,6 +383,13 @@ fn start(player: &mut Player, shared: &Shared) -> Option<std::io::Error> {
     }
     *shared.client() = player.client().ok().cloned();
     error
+}
+
+/// Whether a video did not start because mpv is gone or hangs. The session
+/// goes on in a new one then ([`Exit::Again`]).
+pub fn mpv_is_gone(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Other};
+    !matches!(e.kind(), InvalidInput | Other)
 }
 
 /// Run slow work (a server request) on its own thread while the user can

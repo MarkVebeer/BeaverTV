@@ -16,7 +16,7 @@ use super::prefs::Autoplay;
 use super::rescue::{Remedy, Rescue, SeekWatch, Slowness, lower};
 use super::sync;
 use super::{api, http, links, tools};
-use crate::playback::{Exit, no_player, wait_for};
+use crate::playback::{Exit, mpv_is_gone, wait_for};
 use crate::skip::{self, Skipper, Step};
 use cattube_core::player::{self, Codec};
 use cattube_core::youtube::{self as yt, Tile};
@@ -181,10 +181,12 @@ pub fn watch(player: &mut Player, s: &mut Session) -> (Exit, Ended) {
 enum NotOpen {
     Left(Exit),
     Failed(String),
+    /// mpv is gone or hangs.
+    Crashed,
 }
 
 /// Loads a video and gives its id.
-fn load(player: &mut Player, s: &Session, tile: &Tile, start: f64) -> Result<u64, String> {
+fn load(player: &mut Player, s: &Session, tile: &Tile, start: f64) -> Result<u64, NotOpen> {
     let title: String = tile
         .title
         .chars()
@@ -204,9 +206,12 @@ fn load(player: &mut Player, s: &Session, tile: &Tile, start: f64) -> Result<u64
     };
     player
         .play(Media::Url(&tile.watch_url()), &options)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => no_player(&e),
-            _ => NOT_LOADED.to_string(),
+        .map_err(|e| {
+            if mpv_is_gone(&e) {
+                NotOpen::Crashed
+            } else {
+                NotOpen::Failed(NOT_LOADED.into())
+            }
         })
 }
 
@@ -225,9 +230,7 @@ fn wait_open(player: &Player, id: u64, s: &Session, tile: &Tile) -> Result<(), N
                 let why = links::reason(&s.data, &tile.id);
                 return Err(NotOpen::Failed(why.unwrap_or(NOT_LOADED).into()));
             }
-            Some(Event::Exited) => {
-                return Err(NotOpen::Failed("The player closed by itself".into()));
-            }
+            Some(Event::Exited) => return Err(NotOpen::Crashed),
             _ => {}
         }
     }
@@ -272,7 +275,7 @@ fn open(
                 }
             }
         }
-        let id = load(player, s, tile, start).map_err(NotOpen::Failed)?;
+        let id = load(player, s, tile, start)?;
         match wait_open(player, id, s, tile) {
             Ok(()) => return Ok(id),
             Err(NotOpen::Failed(e)) => {
@@ -284,7 +287,7 @@ fn open(
                     break;
                 }
             }
-            Err(left) => return Err(left),
+            Err(other) => return Err(other),
         }
     }
     Err(NotOpen::Failed(last))
@@ -385,7 +388,7 @@ fn reload(
     place: f64,
     paused: bool,
     before: Option<u32>,
-) -> Result<(u64, Option<Loading>), String> {
+) -> Result<(u64, Option<Loading>), NotOpen> {
     let id = load(player, s, tile, place)?;
     let loading = Loading {
         since: Instant::now(),
@@ -488,6 +491,25 @@ fn picked_video(m: &Messages) -> Option<Tile> {
     })
 }
 
+/// mpv went away: a new one goes on from here, unless that happens again and
+/// again.
+fn go_on(
+    s: &mut Session,
+    tile: Tile,
+    place: f64,
+    queue: Vec<Tile>,
+    height: u32,
+) -> Result<Exit, String> {
+    s.crashes += 1;
+    tv_platform::log!("mpv went away in {} at {place:.0} s", tile.id);
+    if s.crashes >= CRASHES {
+        return Err("The player closed by itself. Your place is saved".into());
+    }
+    (s.first, s.start, s.queue) = (tile, place, queue);
+    s.max_height = height;
+    Ok(Exit::Again)
+}
+
 fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exit, String> {
     let mpv = Mpv(player.client().map_err(|e| e.to_string())?.clone());
     prepare(&mpv, s);
@@ -511,6 +533,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             Ok(id) => id,
             Err(NotOpen::Left(exit)) => return Ok(exit),
             Err(NotOpen::Failed(e)) => return Err(e),
+            Err(NotOpen::Crashed) => return go_on(s, cur, start, queue, height),
         };
         crate::playback::opened(player);
         if cur.title.is_empty() {
@@ -565,6 +588,22 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
         let mut next_fetched = false;
         let mut card_until: Option<Instant> = None;
 
+        // Load the video once more, `$before` with the quality to go back to.
+        macro_rules! again {
+            ($paused:expr, $before:expr) => {
+                match reload(player, s, &cur, place.0, $paused, $before) {
+                    Ok(new) => (id, loading) = new,
+                    Err(NotOpen::Left(exit)) => return Ok(exit),
+                    Err(NotOpen::Failed(e)) => return Err(e),
+                    Err(NotOpen::Crashed) => {
+                        ended.positions.push((cur.id.clone(), place.0, place.1));
+                        s.speed = ended.speed.unwrap_or(s.speed);
+                        return go_on(s, cur, place.0, queue, height);
+                    }
+                }
+            };
+        }
+
         loop {
             // ---- what happened
             let mut messages = Messages(Vec::new());
@@ -617,16 +656,8 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             }
             if crashed {
                 ended.positions.push((cur.id.clone(), place.0, place.1));
-                s.crashes += 1;
-                tv_platform::log!("mpv went away in {} at {:.0} s", cur.id, place.0);
-                if s.crashes >= CRASHES {
-                    return Err("The player closed by itself. Your place is saved".into());
-                }
-                // A new mpv goes on from here.
-                (s.first, s.start, s.queue) = (cur, place.0, queue);
-                s.max_height = height;
                 s.speed = ended.speed.unwrap_or(s.speed);
-                return Ok(Exit::Again);
+                return go_on(s, cur, place.0, queue, height);
             }
             ended.speed = mpv.number("speed").or(ended.speed);
 
@@ -728,7 +759,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 if found {
                     let before = std::mem::replace(&mut height, h);
                     mpv.set("ytdl-format", &format(s, height));
-                    (id, loading) = reload(player, s, &cur, place.0, paused, Some(before))?;
+                    again!(paused, Some(before));
                     usual = h;
                     if picked {
                         ended.quality = Some(h);
@@ -853,7 +884,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                     }
                 }
                 mpv.set("ytdl-format", &format(s, height));
-                (id, loading) = reload(player, s, &cur, place.0, paused, None)?;
+                again!(paused, None);
                 continue;
             }
 
@@ -863,7 +894,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 if now >= o.next {
                     // All tries are there again once it is back.
                     rescue = Rescue::default();
-                    (id, loading) = reload(player, s, &cur, place.0, paused, None)?;
+                    again!(paused, None);
                 } else if now >= o.shown + REMIND {
                     o.shown = now;
                     mpv.show(OFFLINE);

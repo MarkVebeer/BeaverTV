@@ -102,6 +102,8 @@ enum Msg {
     Quiet,
     Image(String, Option<String>),
     Tools(Result<tools::Ready, String>),
+    /// What was played until mpv went away. It goes on in a new one.
+    Played(watch::Ended),
     PlaybackDone(watch::Ended),
     TvCode(Result<String, String>),
     Phone(phone::Ask),
@@ -292,7 +294,12 @@ impl YouTube {
     /// Another program had the file with the accounts open when the app
     /// started.
     fn read_accounts(&mut self) {
-        if !self.accounts.unread || account::save(&self.config, &mut self.accounts).is_err() {
+        if !self.accounts.unread {
+            return;
+        }
+        // They are here even when the file cannot be written yet.
+        let _ = account::save(&self.config, &mut self.accounts);
+        if self.accounts.unread {
             return;
         }
         self.reset_requests();
@@ -833,10 +840,11 @@ impl YouTube {
         self.playback.run(move |player| {
             let (exit, ended) = watch::watch(player, &mut session);
             save_positions(&session.data, &ended.positions);
-            if exit == Exit::Again {
-                return exit;
-            }
-            let _ = done.send(Msg::PlaybackDone(ended));
+            let _ = done.send(if exit == Exit::Again {
+                Msg::Played(ended)
+            } else {
+                Msg::PlaybackDone(ended)
+            });
             ctx.request_repaint();
             exit
         });
@@ -962,6 +970,9 @@ impl YouTube {
                 if let Some(owner) = owner {
                     let before = self.accounts.clone();
                     self.accounts.name(&refresh, owner);
+                    if self.accounts.list.len() != before.list.len() {
+                        self.tube.on_accounts_moved();
+                    }
                     if self.accounts != before {
                         self.save_accounts();
                     }
@@ -974,6 +985,7 @@ impl YouTube {
                 self.pictures.insert(url, path);
             }
             Msg::Tools(r) => self.tools_came(r),
+            Msg::Played(ended) => self.played(&ended),
             Msg::PlaybackDone(ended) => {
                 self.played(&ended);
                 if let (Some(play), Some(phone)) = (self.cast_playing.take(), &self.phone) {

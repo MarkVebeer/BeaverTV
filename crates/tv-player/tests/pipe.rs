@@ -97,6 +97,7 @@ fn a_closed_pipe_fails_the_waiting_command() {
     assert!(started.elapsed() < Duration::from_secs(2));
     server.join().unwrap();
     assert!(client.command(&["quit".into()]).is_err());
+    assert_eq!(client.silence(), Duration::MAX);
 }
 
 #[test]

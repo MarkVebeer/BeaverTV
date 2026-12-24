@@ -8,6 +8,7 @@
 use super::{api, auth, http};
 use cattube_core::sync::{Follow, Part, Tracking, Unsent, parse_unsent, unsent_text};
 use cattube_core::{lounge, util};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -120,10 +121,10 @@ impl<'a> Viewing<'a> {
 
 /// Send what an earlier video left behind.
 fn send_unsent(account: &Account) {
-    let me = key(&account.refresh);
+    let me = [key(&account.refresh), old_key(&account.refresh)];
     let mut mine = Vec::new();
     change_unsent(&account.data, |list| {
-        mine = list.extract_if(.., |u| u.account == me).collect();
+        mine = list.extract_if(.., |u| me.contains(&u.account)).collect();
     });
     let mut left = mine.as_slice();
     while let Some(first) = left.first() {
@@ -162,4 +163,11 @@ fn key(refresh: &str) -> String {
         (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
     format!("{hash:016x}")
+}
+
+/// What it was up to version 0.9.0.
+fn old_key(refresh: &str) -> String {
+    let mut h = DefaultHasher::new();
+    refresh.hash(&mut h);
+    format!("{:016x}", h.finish())
 }

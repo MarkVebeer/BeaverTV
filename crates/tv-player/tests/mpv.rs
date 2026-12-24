@@ -514,14 +514,17 @@ fn a_video_stays_inside_the_window_it_is_given() {
 
 #[test]
 #[ignore = "needs mpv"]
-fn a_lost_mpv_comes_back_with_the_next_video() {
+fn a_lost_mpv_comes_back() {
     let mut player = player();
     let first = play(&mut player, &PlayOptions::default());
     let first_pid = pid(&player);
     let _ = player.client().unwrap().command(&["quit".into()]);
     wait_for(&player, "exited", |e| *e == Event::Exited);
     assert!(player.set_paused(true).is_err());
+    let video = Media::File(Path::new(VIDEO));
+    assert!(player.play(video, &PlayOptions::default()).is_err());
 
+    player.start().unwrap();
     let second = play(&mut player, &PlayOptions::default());
     assert!(second > first);
     assert_ne!(pid(&player), first_pid);

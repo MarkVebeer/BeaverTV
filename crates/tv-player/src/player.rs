@@ -146,7 +146,7 @@ pub enum Event {
     /// Any other `script-message` from a script inside mpv, with all its
     /// arguments.
     Message(Vec<String>),
-    /// mpv is gone without being asked. The next [`Player::play`] starts it
+    /// mpv is gone without being asked. The next [`Player::start`] starts it
     /// again.
     Exited,
 }
@@ -293,10 +293,10 @@ impl Player {
 
     /// Plays a video in place of the current one and returns its id. It
     /// returns before the video is open: [`Event::Loaded`] or
-    /// [`Event::Ended`] follows.
+    /// [`Event::Ended`] follows. An mpv that is gone stays so until
+    /// [`Player::start`]: everything that has its [`Client`] needs the new one.
     pub fn play(&mut self, media: Media, options: &PlayOptions) -> io::Result<u64> {
         let url = address_of(media)?;
-        self.start()?;
         let Some(running) = &self.running else {
             return Err(not_running());
         };

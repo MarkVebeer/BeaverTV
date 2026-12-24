@@ -1137,6 +1137,14 @@ impl Tube {
         }
     }
 
+    /// The rows of the accounts have moved, so a question about one of them is
+    /// over.
+    pub fn on_accounts_moved(&mut self) {
+        if let Some(Screen::Settings { asks, .. }) = self.stack.last_mut() {
+            *asks = false;
+        }
+    }
+
     /// Signed in (or it failed for good).
     pub fn on_signed_in(&mut self, result: Result<(), String>, ctx: Ctx) -> Vec<Effect> {
         match result {
