@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.0.2
+
+### Fixed
+
+- Version 1.0.1 could still start again a few seconds after you left a video with **Match frame rate** on. The graphics driver sometimes gives no new picture after the screen changes its rate, and the app took that for a lost graphics card. It now sets up the picture again after half a second and goes on.
+
 ## 1.0.1
 
 ### Changed
