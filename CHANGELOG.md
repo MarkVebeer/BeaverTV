@@ -21,6 +21,7 @@ This version has no new functions. It makes the app hold up when something goes 
 - After a problem with the graphics driver the app starts again by itself, instead of leaving a black window.
 - Leaving a video that is stuck takes no time.
 - Jellyfin: places and watched marks from while the server was away are sent later, as long as the app stays open.
+- Jellyfin: the server's list of devices shows the version of BeaverTV.
 - Jellyfin: many libraries, seasons or accounts no longer run off the screen.
 - YouTube: a failed update of yt-dlp no longer breaks the one that works. Comments and related videos can be loaded again with OK. Removing an account keeps the other one in use.
 - Settings and sign-ins survive a power cut or a full disk.

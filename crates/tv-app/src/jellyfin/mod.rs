@@ -123,6 +123,7 @@ pub struct Jellyfin {
 impl Jellyfin {
     /// `accent` colours the player's controls.
     pub fn new(ctx: &egui::Context, accent: theme::Rgb) -> Self {
+        catfyn_core::env::set_version(env!("CARGO_PKG_VERSION"));
         let config = catfyn_core::env::config_dir();
         let accounts = jf::load_accounts(&config);
         let (fin, effects) = Fin::open(&accounts);
