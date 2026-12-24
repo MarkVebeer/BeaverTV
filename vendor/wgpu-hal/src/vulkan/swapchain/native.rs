@@ -2,7 +2,7 @@
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::any::Any;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ash::{ext, khr, vk};
 use parking_lot::{Mutex, MutexGuard};
@@ -307,6 +307,7 @@ impl Surface for NativeSurface {
             device: Arc::clone(&device.shared),
             images,
             fence,
+            hung: false,
             config: config.clone(),
             acquire_semaphores,
             next_acquire_index: 0,
@@ -343,6 +344,21 @@ fn surface_error(call: &str, error: vk::Result) -> crate::SurfaceError {
     }
 }
 
+/// BeaverTV: no picture for this long means that the swapchain hangs. A change
+/// of the rate alone takes about 0.3 s.
+const HANGS: u64 = 500_000_000;
+/// It hung, and no picture was shown since.
+static HANGING: AtomicBool = AtomicBool::new(false);
+
+/// BeaverTV: with AMD's driver, a swapchain can stop for good when the screen
+/// changes its rate. A new one works.
+fn hangs(call: &str) -> crate::SurfaceError {
+    if !HANGING.swap(true, Ordering::Relaxed) {
+        log::error!("{call}: no picture for {} ms, a new swapchain", HANGS / 1_000_000);
+    }
+    crate::SurfaceError::Outdated
+}
+
 pub(crate) struct NativeSwapchain {
     raw: vk::SwapchainKHR,
     functor: khr::swapchain::Device,
@@ -350,6 +366,9 @@ pub(crate) struct NativeSwapchain {
     images: Vec<vk::Image>,
     /// Fence used to wait on the acquired image.
     fence: Option<vk::Fence>,
+    /// BeaverTV: the driver may still signal `fence` and the next acquire
+    /// semaphore, so they must not be destroyed.
+    hung: bool,
     config: crate::SurfaceConfiguration,
 
     /// Semaphores used between image acquisition and the first submission
@@ -422,17 +441,20 @@ impl Swapchain for NativeSwapchain {
             };
         };
 
-        if let Some(fence) = self.fence {
+        if let Some(fence) = self.fence.filter(|_| !self.hung) {
             unsafe { device.shared.raw.destroy_fence(fence, None) }
         }
 
         // We cannot take this by value, as the function returns `self`.
-        for semaphore in self.acquire_semaphores.drain(..) {
+        for (index, semaphore) in self.acquire_semaphores.drain(..).enumerate() {
             let arc_removed = Arc::into_inner(semaphore).expect(
                 "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture",
             );
             let mutex_removed = arc_removed.into_inner();
 
+            if self.hung && index == self.next_acquire_index {
+                continue;
+            }
             unsafe { mutex_removed.destroy(&device.shared.raw) };
         }
 
@@ -498,6 +520,9 @@ impl Swapchain for NativeSwapchain {
         }
 
         let acquire_fence = self.fence.unwrap_or_else(vk::Fence::null);
+        if cfg!(windows) {
+            timeout_ns = timeout_ns.min(HANGS);
+        }
 
         // will block if no image is available
         let (index, suboptimal) = match unsafe {
@@ -517,6 +542,7 @@ impl Swapchain for NativeSwapchain {
             Ok(pair) => pair,
             Err(error) => {
                 return match error {
+                    vk::Result::TIMEOUT if cfg!(windows) => Err(hangs("vkAcquireNextImageKHR")),
                     vk::Result::TIMEOUT => Err(crate::SurfaceError::Timeout),
                     vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR => {
                         Err(crate::SurfaceError::Outdated)
@@ -530,10 +556,14 @@ impl Swapchain for NativeSwapchain {
         if let Some(fence) = self.fence {
             unsafe {
                 // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
-                self.device
-                    .raw
-                    .wait_for_fences(&[fence], true, timeout_ns)
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                match self.device.raw.wait_for_fences(&[fence], true, timeout_ns) {
+                    Ok(()) => {}
+                    Err(vk::Result::TIMEOUT) => {
+                        self.hung = true;
+                        return Err(hangs("vkWaitForFences"));
+                    }
+                    Err(error) => return Err(map_host_device_oom_and_lost_err(error).into()),
+                }
 
                 self.device
                     .raw
@@ -650,6 +680,7 @@ impl Swapchain for NativeSwapchain {
             })?
         };
         ERRORS.store(0, Ordering::Relaxed);
+        HANGING.store(false, Ordering::Relaxed);
         if suboptimal {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
             // On Android 10+, libvulkan's `vkQueuePresentKHR` implementation returns `VK_SUBOPTIMAL_KHR` if not doing pre-rotation
