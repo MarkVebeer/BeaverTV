@@ -12,7 +12,11 @@ This version has no new functions. It makes the app hold up when something goes 
 - **Updates show their progress**, and can be tried again when the download fails.
 - Messages say what is wrong and what to do: whether a server is off, slow, has moved, or is not a Jellyfin server, and why a game in Moonlight did not start.
 - Jellyfin: the player shows the series above the name of the episode.
-- Jellyfin: Left and Right stop at the ends of the control bar, as in YouTube.
+- Jellyfin: the buttons stop at the ends of the control bar and its menus, as in YouTube.
+- **YouTube asks before it signs an account out.** Holding OK on it did that at once.
+- A sign-in code that nobody entered in time is replaced by a new one by itself.
+- Jellyfin: your name is filled in when you have to sign in again.
+- Uninstalling also removes the downloaded pictures and tools. Sign-ins and settings stay.
 
 ### Fixed
 
@@ -20,16 +24,21 @@ This version has no new functions. It makes the app hold up when something goes 
 - **Network trouble never signs you out.** When YouTube or Jellyfin really ended a sign-in, OK signs in again. The Jellyfin server does not have to be added again.
 - **After sleep** the home screen is lit, no button is stuck, and the linked phone and the lists come back by themselves.
 - After a problem with the graphics driver the app starts again by itself, instead of leaving a black window.
-- Leaving a video that is stuck is faster.
-- Jellyfin: places and watched marks from while the server was away are sent later, as long as the app stays open.
+- **Back and Home always get you out of a video**, also when the player hangs or still starts.
+- Accounts are not lost when another program, such as a virus scanner, has their file open while the app starts.
+- Jellyfin: places and watched marks from while the server was away are sent later, also after the app was closed. What you watched on another device since then counts more.
 - Jellyfin: the server's list of devices shows the version of BeaverTV.
 - Jellyfin: many libraries, seasons or accounts no longer run off the screen.
+- YouTube: two accounts with the same name and picture can be used side by side.
+- YouTube: a video from the phone starts right away, also when another one is still starting.
+- YouTube: lists no longer ask for a new sign-in when several of them load just as the old one runs out.
 - YouTube: a failed update of yt-dlp no longer breaks the one that works. Comments and related videos can be loaded again with OK. Removing an account keeps the other one in use.
 - Settings and sign-ins survive a power cut or a full disk.
 - The on-screen keyboard no longer cuts passwords and addresses at 63 characters.
 
 ### Security
 
+- Jellyfin: signing out also ends the sign-in on the server.
 - Jellyfin's sign-in is only sent to the address of your own server, also when that server points somewhere else.
 - The installer of an update is checked again right before it opens.
 

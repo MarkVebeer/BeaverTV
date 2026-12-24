@@ -27,7 +27,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 
 The video player [mpv](https://mpv.io) comes with the installer. What YouTube needs is downloaded the first time you open a video, and the screen shows how far it is.
 
-The app tells you when there is a new version. **Check for updates** in the menu gets it. Sign-ins and settings stay, also when you uninstall.
+The app tells you when there is a new version. **Check for updates** in the menu gets it. Sign-ins and settings stay, also when you uninstall. Uninstalling removes the pictures and tools that the app has downloaded.
 
 To quit the app, press the menu button on the home screen and choose **Exit BeaverTV**.
 
@@ -115,7 +115,7 @@ Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at s
 2. The app shows a code. Enter it at `google.com/device` on your phone.
 3. The app signs in by itself.
 
-To sign out, go to **Settings › Accounts** and hold OK on your account.
+To sign out, go to **Settings › Accounts** and hold OK on your account. The app asks before it does it.
 
 **Link a phone.** Go to **Settings › Phone › Link a phone** in the app. On your phone, open the YouTube app, go to **Settings › Watch on TV › Link with TV code** and enter the code. Videos you pick on the phone then play on the TV, as long as the app is running.
 
