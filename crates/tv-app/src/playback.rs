@@ -361,3 +361,40 @@ pub fn script(name: &str, text: &str) -> std::io::Result<PathBuf> {
     std::fs::write(&path, text.replace(EXTRAS.0, EXTRAS.1))?;
     Ok(path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Runs a session with something that is not mpv.
+    fn exit_with(program: &str) -> Exit {
+        let playback = Playback::new(
+            &egui::Context::default(),
+            Config {
+                mpv: Some(program.into()),
+                ..Config::default()
+            },
+        );
+        playback.run(|_| panic!("nothing can play"));
+        let start = Instant::now();
+        loop {
+            if let Some(exit) = playback.finished() {
+                assert_eq!(playback.finished(), None, "every ending comes once");
+                return exit;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn without_a_working_mpv_there_is_a_sentence() {
+        let missing = exit_with(r"C:\no-such-folder\mpv.exe");
+        let text = "The video player is missing. Please install BeaverTV again";
+        assert_eq!(missing, Exit::Failed(text.into()));
+        let broken = exit_with(r"C:\Windows\System32\whoami.exe");
+        let text = "The video player did not start. Please try again";
+        assert_eq!(broken, Exit::Failed(text.into()));
+    }
+}
