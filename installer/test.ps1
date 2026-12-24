@@ -68,13 +68,16 @@ foreach ($exe in 'BeaverTV.exe', 'mpv\mpv.exe') {
     foreach ($dll in $runtime) { Check "$exe has $dll" (Test-Path "$folder\$dll") }
 }
 
-# Windows draws by itself where there is no graphics card.
-$running = Start-Process "$app\BeaverTV.exe" -PassThru
+# Windows draws by itself where there is no graphics card. There is no Vulkan
+# then, so the app starts again with DirectX 12, as a new process.
+Start-Process "$app\BeaverTV.exe"
 Start-Sleep 15
+$running = @(Get-Process BeaverTV -ErrorAction SilentlyContinue)
 $log = Get-Content "$env:LOCALAPPDATA\BeaverTV\logs\beavertv.log" -ErrorAction SilentlyContinue
 $log
 Check 'the app writes its log' ($log)
-Check 'the window opens' (-not $running.HasExited -and -not ($log -match 'wgpu failed|did not open|panicked'))
+Check 'the window opens' ($running.Count -eq 1 -and ($log -match 'draws the app') -and
+    -not ($log -match '\(glow\)|did not open|could not start again|does not start again|panic'))
 Check 'the settings moved' ((Get-Content "$env:APPDATA\BeaverTV\moonlight.conf") -eq 'height = 720' -and
     -not (Test-Path "$env:APPDATA\tv-kliens"))
 Check 'the YouTube files stay' ((Get-Content "$env:APPDATA\cattube\installer-test.txt") -eq 'stays')
