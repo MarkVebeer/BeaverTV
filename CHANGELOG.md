@@ -4,58 +4,113 @@ Every release has a section here, with **New**, **Changed** and **Fixed** as nee
 
 ## 1.0.0
 
-This version has no new functions. It makes the app hold up when something goes wrong.
+The first stable version. BeaverTV turns a Windows PC into a TV box: YouTube, Jellyfin and Moonlight in one full-screen app, for a remote or a controller.
+
+There are no new functions since 0.9.0. The whole app was gone through, and this version makes it hold up when something goes wrong: no network, a slow server, a player that hangs, a PC that wakes from sleep. It also evens out how the three parts look and work.
+
+**What the app does**
+
+- **YouTube** without ads: recommendations, subscriptions, playlists, search, comments and live chat. SponsorBlock, one watch history with your account, and videos from your phone.
+- **Jellyfin:** your films and series with Continue watching, collections, favorites and search. Skipping intros, the next episode by itself, a choice of quality, and Dolby and DTS for an amplifier.
+- **Moonlight:** the games of your other PCs as tiles. Add and pair a PC, start, resume and close games, all from the couch.
+- One way to control it everywhere: Back returns to the tile you came from, and Home always leads home.
 
 ### Changed
 
-- **The first video waits for its tools in plain sight.** YouTube needs two programs, and the app downloads them the first time. The screen now shows how far they are, and the video you picked starts when they are there. When the download fails, the app says why and OK tries again.
+**Everywhere**
+
+- **Messages say what is wrong and what to do**, in the same words in every part. When something did not load, OK tries again.
 - **Updates show their progress**, and can be tried again when the download fails.
-- Messages say what is wrong and what to do: whether a server is off, slow, has moved, or is not a Jellyfin server, and why a game in Moonlight did not start.
-- Jellyfin: the player shows the series above the name of the episode.
-- **Jellyfin: the player looks like the one of YouTube.** Back 10 s, pause and forward 10 s are on the left, in the same places, and the bar is as high.
-- Jellyfin: the buttons stop at the ends of the control bar and its menus, as in YouTube.
-- **YouTube and Jellyfin ask before they sign an account out.** Before, one press was enough.
-- A sign-in code that nobody entered in time is replaced by a new one by itself.
-- Jellyfin: your name is filled in when you have to sign in again.
-- Jellyfin: *Search again* looks for servers once more, and Home keeps its picture while you are in the bar at the top.
 - The players show the names of languages, not their codes.
-- Moonlight: the list of PCs scrolls only when it does not fit.
-- Holding OK on a channel or playlist in YouTube opens it, since it has no menu of its own.
 - Uninstalling also removes the downloaded pictures and tools. Sign-ins and settings stay.
+- The app is smaller inside: the code of Plex and everything else that no screen used is gone.
+- The window has its own icon.
+
+**YouTube**
+
+- **The first video waits for its tools in plain sight.** YouTube needs two programs, and the app downloads them the first time. The screen now shows how far they are, and the video you picked starts when they are there. When the download fails, the app says why and OK tries again.
+- **An account is only signed out after a question.** Holding OK on it did that at once.
+- A sign-in code that nobody entered in time is replaced by a new one by itself.
+- Holding OK on a channel or playlist opens it, since it has no menu of its own.
+- Long groups in Settings show where you are, such as *3 of 11*.
+
+**Jellyfin**
+
+- **The player looks like the one of YouTube.** Back 10 s, pause and forward 10 s are on the left, in the same places, and the bar is as high.
+- The player shows the series above the name of the episode.
+- The buttons stop at the ends of the control bar and its menus, as in YouTube.
+- **An account is only signed out after a question.**
+- *Search again* looks for servers once more.
+- Your name is filled in when you have to sign in again.
+- Home keeps its picture and title while you are in the bar at the top.
+- The app says whether a server is off, slow, has moved, or is not a Jellyfin server.
+
+**Moonlight**
+
+- The app says why a game did not start or ended: Moonlight stopped working, or the picture went away at once.
+- The list of PCs scrolls only when it does not fit on the screen.
 
 ### Fixed
 
+**Everywhere**
+
 - **A lost connection no longer ends a video.** It waits, and goes on at the same place when the network or the server is back. If that takes too long, your place is kept.
-- **Network trouble never signs you out.** When YouTube or Jellyfin really ended a sign-in, OK signs in again. The Jellyfin server does not have to be added again.
+- **Network trouble never signs you out.** When YouTube or Jellyfin really ended a sign-in, OK signs in again.
+- **Back and Home always get you out of a video**, also when the player hangs or still starts. The next video gets a new player.
 - **After sleep** the home screen is lit, no button is stuck, and the linked phone and the lists come back by themselves.
-- After a problem with the graphics driver the app starts again by itself, instead of leaving a black window.
-- **Back and Home always get you out of a video**, also when the player hangs or still starts.
-- Accounts are not lost when another program, such as a virus scanner, has their file open while the app starts.
-- Jellyfin: places and watched marks from while the server was away are sent later, also after the app was closed. What you watched on another device since then counts more.
-- **Jellyfin: subtitles in a file beside the video show up again**, also when the video plays in its original quality.
-- **Jellyfin: large libraries are shown in full.** They ended after 600 titles.
-- Jellyfin: one slow row no longer keeps the whole Home away. Missing episodes and photos no longer show up as something to play.
-- Jellyfin: the countdown to the next episode waits while the video is paused.
-- **YouTube: the menu of a video does what it says**, also when the video was started on another device.
-- YouTube: Back from a video leads to the same row, not to the first one with that video.
-- YouTube: the selection stays in sight in the suggestions of the search, and results also arrive while a menu is open.
-- YouTube: a live stream goes on after a short network problem. It counted as over.
-- Subtitles move out of the way of the bar, also after a jump.
-- Controllers keep the screen from going dark, and work again after a problem with reading them.
-- Jellyfin: the server's list of devices shows the version of BeaverTV.
-- Jellyfin: many libraries, seasons or accounts no longer run off the screen.
-- YouTube: two accounts with the same name and picture can be used side by side.
-- YouTube: a video from the phone starts right away, also when another one is still starting.
-- YouTube: lists no longer ask for a new sign-in when several of them load just as the old one runs out.
-- YouTube: a failed update of yt-dlp no longer breaks the one that works. Comments and related videos can be loaded again with OK. Removing an account keeps the other one in use.
+- After a problem with the graphics driver the app starts again by itself, instead of leaving a black window. If it happens twice, it draws in a simpler way.
 - Settings and sign-ins survive a power cut or a full disk.
+- Accounts are not lost when another program, such as a virus scanner, has their file open while the app starts.
+- Controllers keep the screen from going dark, and work again after a problem with reading them.
+- Subtitles and messages move out of the way of the control bar, also after a jump.
 - The on-screen keyboard no longer cuts passwords and addresses at 63 characters.
+- One damaged picture no longer keeps the others from loading.
+- The log and the stored pictures stay small, also when the app runs for months.
+- An update waits until the video player has ended before it replaces it.
+
+**YouTube**
+
+- **The menu of a video does what it says**, also when the video was started on another device.
+- Back from a video leads to the same row, not to the first one with that video.
+- The selection stays in sight in the suggestions of the search, and results also arrive while a menu is open.
+- A live stream goes on after a short network problem. It counted as over.
+- A video from the phone starts right away, also when another one is still starting. The phone finds the app again right after sleep.
+- Two accounts with the same name and picture can be used side by side. Removing one keeps the other in use.
+- Lists no longer ask for a new sign-in when several of them load just as the old one runs out.
+- A failed update of yt-dlp no longer breaks the one that works.
+- Comments and related videos can be loaded again with OK.
+
+**Jellyfin**
+
+- **Subtitles in a file beside the video show up**, also when the video plays in its original quality.
+- **Large libraries are shown in full.** They ended after 600 titles.
+- Places and watched marks from while the server was away are sent later, also after the app was closed. What you watched on another device since then counts more.
+- When a sign-in has ended, the server does not have to be added again.
+- One slow row no longer keeps the whole Home away. Missing episodes and photos no longer show up as something to play.
+- A page that was opened while the server was away fills in when it is back.
+- The countdown to the next episode waits while the video is paused.
+- Many libraries, seasons or accounts no longer run off the screen.
+- A converted video can go back to its first seconds again.
+- One slow device on the network no longer holds up the search for servers.
+- The server's list of devices shows the version of BeaverTV.
+
+**Moonlight**
+
+- A list of games that hangs is stopped, and no program is left running behind the app.
+- A slow PC is only asked again after it has answered.
 
 ### Security
 
 - Jellyfin: signing out also ends the sign-in on the server.
 - Jellyfin's sign-in is only sent to the address of your own server, also when that server points somewhere else.
+- While Jellyfin converts a video, no other program on the PC can get at your sign-in through the app.
 - The installer of an update is checked again right before it opens.
+
+### Good to know
+
+- Jellyfin has to be version 10.9 or newer.
+- What the app cannot do is under [Known limitations](https://github.com/MarkVebeer/beavertv#known-limitations).
+- Something is wrong? [Tell us](https://github.com/MarkVebeer/beavertv/issues), with what you did and what you saw.
 
 ## 0.9.0
 
