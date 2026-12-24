@@ -66,9 +66,8 @@ fn jellyfin_demo_changes_the_quality() {
     let item = found[0].items[0].clone();
 
     let script = std::env::temp_dir().join(format!("{device}.lua"));
-    let extras = include_str!("../../../../assets/player-extras.lua");
     let bar = include_str!("../../../../assets/catfyn-osd.lua");
-    std::fs::write(&script, bar.replace("--@include player-extras.lua", extras)).unwrap();
+    std::fs::write(&script, crate::playback::with_shared(bar)).unwrap();
     // The script's name inside mpv comes from its file.
     let folder = std::env::temp_dir().join(&device);
     std::fs::create_dir_all(&folder).unwrap();

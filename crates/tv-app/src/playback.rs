@@ -420,18 +420,25 @@ pub fn wait_for<T: Send + 'static>(
     }
 }
 
-/// The part that both control bars have.
-const EXTRAS: (&str, &str) = (
+/// The parts that both control bars have.
+const SHARED: [(&str, &str); 1] = [(
     "--@include player-extras.lua",
     include_str!("../../../assets/player-extras.lua"),
-);
+)];
+
+/// A control bar with the shared parts in it.
+pub fn with_shared(text: &str) -> String {
+    SHARED
+        .iter()
+        .fold(text.to_owned(), |all, (line, part)| all.replace(line, part))
+}
 
 /// Put a control bar that is built into the program where mpv can read it.
 pub fn script(name: &str, text: &str) -> std::io::Result<PathBuf> {
     let dir = tv_platform::dirs::cache_dir(tv_platform::dirs::APP);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(name);
-    std::fs::write(&path, text.replace(EXTRAS.0, EXTRAS.1))?;
+    std::fs::write(&path, with_shared(text))?;
     Ok(path)
 }
 
@@ -499,5 +506,18 @@ mod tests {
         let broken = exit_with(r"C:\Windows\System32\whoami.exe");
         let text = "The video player did not start. Try again";
         assert_eq!(broken, Exit::Failed(text.into()));
+    }
+
+    #[test]
+    fn control_bars_get_all_their_shared_parts() {
+        for bar in [
+            include_str!("../../../assets/cattube-osd.lua"),
+            include_str!("../../../assets/catfyn-osd.lua"),
+        ] {
+            for (line, _) in SHARED {
+                assert_eq!(bar.matches(line).count(), 1, "{line}");
+            }
+            assert!(!with_shared(bar).contains("\n--@include"));
+        }
     }
 }
