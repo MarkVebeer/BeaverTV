@@ -300,6 +300,7 @@ local NAME = "cattube"
 local peek_timer = nil -- after a jump with the controls hidden, the bar alone shows
 local function bare() return not (shown or menu or card or related) end
 --@include player-extras.lua
+--@include player-buttons.lua
 table.insert(buttons, 6, speeds.button)
 table.insert(buttons, 6, skip.button)
 

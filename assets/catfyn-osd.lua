@@ -76,17 +76,17 @@ end
 -- Three groups: episodes on the left, playback in the middle, tracks on
 -- the right. The episode buttons show only when there is one
 -- (`catfyn-episodes PREV NEXT`, each "yes" or "no").
-local pause_button = { label = "Pause", group = "play", act = function() mp.commandv("cycle", "pause") end }
+local pause_button = { label = "Pause", icon = "pause", big = true, group = "play", act = function() mp.commandv("cycle", "pause") end }
 local buttons = {
-    { label = "Previous episode", short = "Previous", group = "ep", hidden = true, act = function() episode("prev") end },
-    { label = "Next episode", short = "Next", group = "ep", hidden = true, act = function() episode("next") end },
-    { label = "−10 s",            group = "play", act = function() seek(-10) end },
+    { label = "Previous episode", icon = "previous", group = "ep", hidden = true, act = function() episode("prev") end },
+    { label = "Next episode", icon = "next", group = "ep", hidden = true, act = function() episode("next") end },
+    { label = "−10 s",            icon = "back10", group = "play", act = function() seek(-10) end },
     pause_button,
-    { label = "+10 s",            group = "play", act = function() seek(10) end },
-    { label = "Subtitles",        group = "track", act = function() open_menu("sub") end },
-    { label = "Quality",          group = "track", act = function() open_menu("quality") end },
-    { label = "Audio",            group = "track", act = function() open_menu("audio") end },
-    { label = "Stop",             group = "track", act = function() mp.commandv("script-message", "tv-back") end },
+    { label = "+10 s",            icon = "forward10", group = "play", act = function() seek(10) end },
+    { label = "Subtitles",        icon = "subtitles", group = "track", act = function() open_menu("sub") end },
+    { label = "Quality",          icon = "quality", group = "track", act = function() open_menu("quality") end },
+    { label = "Audio",            icon = "audio", group = "track", act = function() open_menu("audio") end },
+    { label = "Stop",             icon = "stop", group = "track", act = function() mp.commandv("script-message", "tv-back") end },
 }
 
 local function visible_buttons()
@@ -188,6 +188,7 @@ local NAME = "catfyn"
 local peek_timer = nil -- after a jump with the controls hidden, the bar alone shows
 local function bare() return not (shown or menu or card) end
 --@include player-extras.lua
+--@include player-buttons.lua
 table.insert(buttons, 6, speeds.button)
 table.insert(buttons, 6, skip.button)
 
@@ -201,7 +202,7 @@ local function set_osd(text)
     end
     if skip.on_top() then
         local c = assdraw.ass_new()
-        skip.render(c, peek_timer and 180 or 0)
+        skip.render(c, peek_timer and 216 or 0)
         text = (text ~= "" and (text .. "\n") or "") .. c.text
     end
     if loading then
@@ -259,18 +260,18 @@ local function draw_shade(a)
     a:new_event()
     a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\blur140\\1c&H000000&\\1a&H60&}")
     a:draw_start()
-    a:rect_cw(-200, 700, W + 200, H + 200)
+    a:rect_cw(-200, 664, W + 200, H + 200)
     a:draw_stop()
     a:new_event()
     a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\blur70\\1c&H000000&\\1a&H50&}")
     a:draw_start()
-    a:rect_cw(-200, 880, W + 200, H + 200)
+    a:rect_cw(-200, 844, W + 200, H + 200)
     a:draw_stop()
 end
 
 local function draw_timeline(a, pos, dur)
     -- Progress track and fill.
-    local tx, ty, tw, th = 120, 874, 1680, 8
+    local tx, ty, tw, th = 120, 838, 1680, 8
     a:new_event()
     a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&HB0&}")
     a:draw_start()
@@ -298,9 +299,9 @@ local function draw_timeline(a, pos, dur)
     a:draw_stop()
     -- Times.
     a:new_event()
-    a:append(string.format("{\\an7\\pos(120,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(pos)))
+    a:append(string.format("{\\an7\\pos(120,862)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(pos)))
     a:new_event()
-    a:append(string.format("{\\an9\\pos(1800,898)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
+    a:append(string.format("{\\an9\\pos(1800,862)\\bord0\\shad0\\fs30\\1c&HFFFFFF&\\1a&H30&}%s", clock(dur)))
 end
 
 -- The title ends before "Ends at 23:59".
@@ -328,6 +329,7 @@ render = function()
     local paused = mp.get_property_native("pause", false)
     local title = mp.get_property("media-title", "")
     pause_button.label = paused and "Play" or "Pause"
+    pause_button.icon = paused and "play" or "pause"
 
     local a = assdraw.ass_new()
     draw_shade(a)
@@ -337,59 +339,20 @@ render = function()
     local series, ep, name = title:match("^(.-) · (S%d+ · E%d+) · (.+)$")
     if series then
         a:new_event()
-        a:append("{\\an1\\pos(120,790)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. fit(series .. " · " .. ep, 28, TITLE_W))
+        a:append("{\\an1\\pos(120,754)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H50&}" .. fit(series .. " · " .. ep, 28, TITLE_W))
         title = name
     end
     a:new_event()
-    a:append("{\\an1\\pos(120,846)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. fit(title, 44, TITLE_W))
+    a:append("{\\an1\\pos(120,810)\\bord0\\shad0\\fs44\\b1\\1c&HFFFFFF&\\1a&H08&}" .. fit(title, 44, TITLE_W))
     -- When it ends, like a TV guide.
     if dur > 0 then
         local speed = mp.get_property_number("speed", 1)
         local ends = os.time() + math.max(0, dur - pos) / (speed > 0 and speed or 1)
         a:new_event()
-        a:append("{\\an3\\pos(1800,846)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
+        a:append("{\\an3\\pos(1800,810)\\bord0\\shad0\\fs28\\1c&HFFFFFF&\\1a&H40&}Ends at " .. os.date("%H:%M", math.floor(ends)))
     end
     draw_timeline(a, pos, dur)
-    -- Buttons, in the same places as over a YouTube video: episodes and
-    -- playback from the left edge, tracks to the right edge.
-    local size, pad, gap, space, bh = 28, 40, 16, 48, 60
-    local shown_buttons = visible_buttons()
-    local labels, widths, start
-    local function place(short)
-        local group_w = { ep = 0, play = 0, track = 0 }
-        labels, widths = {}, {}
-        for i, b in ipairs(shown_buttons) do
-            labels[i] = short and b.short or b.label
-            widths[i] = text_width(labels[i], size) + pad
-            group_w[b.group] = group_w[b.group] + widths[i] + (group_w[b.group] > 0 and gap or 0)
-        end
-        start = { ep = 120, track = W - 120 - group_w.track }
-        start.play = 120 + (group_w.ep > 0 and group_w.ep + space or 0)
-        return start.play + group_w.play + space <= start.track
-    end
-    -- Many buttons only fit with short names.
-    if not place(false) then place(true) end
-    -- Well clear of the bottom edge (TVs crop it).
-    local by = 952
-    for i, b in ipairs(shown_buttons) do
-        local x = start[b.group]
-        start[b.group] = x + widths[i] + gap
-        local focused = i == focus and not on_bar
-        a:new_event()
-        if focused then
-            a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\3c&HFFFFFF&\\3a&H00&\\1c" .. ACCENT .. "\\1a&H00&}")
-        else
-            -- Solid dark, with a hairline: never tinted by the picture.
-            a:append("{\\an7\\pos(0,0)\\bord1.5\\shad0\\3c&HFFFFFF&\\3a&HC8&\\1c&H14100E&\\1a&H48&}")
-        end
-        a:draw_start()
-        rect(a, x, by, widths[i], bh, bh / 2)
-        a:draw_stop()
-        a:new_event()
-        a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b%d\\1c&H%s&\\1a&H00&}%s",
-            math.floor(x + widths[i] / 2), math.floor(by + bh / 2), size, focused and 1 or 0,
-            "FFFFFF", labels[i]))
-    end
+    draw_buttons(a)
     if menu then render_menu(a) end
     set_osd(a.text)
 end
@@ -612,7 +575,7 @@ local TW, TH = 256, 144
 local function card_box()
     local x = W - 56 - CW
     local y = H - 56 - CH
-    if shown then y = y - 250 end
+    if shown then y = y - 286 end
     return x, y
 end
 

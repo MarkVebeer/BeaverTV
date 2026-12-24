@@ -421,10 +421,16 @@ pub fn wait_for<T: Send + 'static>(
 }
 
 /// The parts that both control bars have.
-const SHARED: [(&str, &str); 1] = [(
-    "--@include player-extras.lua",
-    include_str!("../../../assets/player-extras.lua"),
-)];
+const SHARED: [(&str, &str); 2] = [
+    (
+        "--@include player-extras.lua",
+        include_str!("../../../assets/player-extras.lua"),
+    ),
+    (
+        "--@include player-buttons.lua",
+        include_str!("../../../assets/player-buttons.lua"),
+    ),
+];
 
 /// A control bar with the shared parts in it.
 pub fn with_shared(text: &str) -> String {

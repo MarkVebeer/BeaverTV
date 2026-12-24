@@ -191,7 +191,7 @@ end
 -- They move up above the controls while those show. `sub-pos` moves a line that
 -- is on screen already, `sub-margin-y` only the next one.
 function subtitles.lift(up)
-    local want = up and 70 or 100
+    local want = up and 67 or 100
     if mp.get_property_number("sub-pos", want) ~= want then
         mp.set_property_number("sub-pos", want)
     end
