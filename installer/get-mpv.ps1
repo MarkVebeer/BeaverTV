@@ -1,7 +1,7 @@
 # Puts the mpv that goes with the app into a folder: the unchanged build of
 # the mpv project, checked against the hash below.
 #   installer\get-mpv.ps1 -To target\mpv
-# For another version, change all three values and mpv-sources.sh.
+# For another version, change all three values and mpv-sources.py.
 param([Parameter(Mandatory)][string]$To)
 $ErrorActionPreference = 'Stop'
 

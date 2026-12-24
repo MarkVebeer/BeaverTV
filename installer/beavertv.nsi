@@ -77,6 +77,7 @@ Var OldDir ; Where the old app is, or empty
 Section "${NAME}" MAIN
   SectionIn RO
   !insertmacro WAIT_FOR_CLOSE "$INSTDIR\${EXE}" "${NAME}" "${CLOSE}"
+  !insertmacro WAIT_FOR_CLOSE "$INSTDIR\mpv\mpv.exe" "The video player of ${NAME}" "${CLOSE}"
   ${If} $OldDir != ""
     !insertmacro WAIT_FOR_CLOSE "$OldDir\${OLD_EXE}" "${OLD_NAME}" "Close it with Alt+F4"
   ${EndIf}
