@@ -8,7 +8,8 @@ use windows_sys::Win32::Security::{
     SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Power::{
-    GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES, SetSuspendState,
+    ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES,
+    SetSuspendState, SetThreadExecutionState,
 };
 use windows_sys::Win32::System::Shutdown::{
     EWX_HYBRID_SHUTDOWN, EWX_POWEROFF, EWX_SHUTDOWN, ExitWindowsEx, SHTDN_REASON_FLAG_PLANNED,
@@ -17,6 +18,13 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, PostMessageW, SC_MONITORPOWER, WM_SYSCOMMAND,
 };
+
+/// Somebody uses the app: the time until the screen goes off starts again.
+/// Windows does not count a controller by itself.
+pub fn in_use() {
+    // SAFETY: only flags go in.
+    unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+}
 
 /// Put the PC to sleep. On most PCs this returns only when it wakes up, so
 /// run it on a job thread.
