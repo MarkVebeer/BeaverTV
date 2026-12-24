@@ -8,14 +8,30 @@ use std::time::Duration;
 use tv_ui::canvas::Canvas;
 use tv_ui::theme::{self, Weight};
 
+/// The home screen is drawn at least once a minute. A longer gap means that
+/// the PC slept, as the window's clock goes on meanwhile.
+const SLEPT: f64 = 90.0;
+
 /// Since when nothing has happened, in seconds of the window's clock.
 #[derive(Debug, Default)]
 pub struct Idle {
     since: f64,
     dark: bool,
+    /// The last frame.
+    seen: f64,
 }
 
 impl Idle {
+    /// Call it in every frame. True when the PC has slept since the last one:
+    /// whoever woke it up wants to see something, so the light is on.
+    pub fn slept(&mut self, now: f64) -> bool {
+        let slept = now - std::mem::replace(&mut self.seen, now) > SLEPT;
+        if slept {
+            self.touch(now);
+        }
+        slept
+    }
+
     /// Something was pressed, or something else than the home screen shows.
     /// True when that only turns the light on: the press means nothing more.
     pub fn touch(&mut self, now: f64) -> bool {
@@ -86,6 +102,18 @@ mod tests {
         assert!(!idle.dark);
         idle.look(9000.0, None);
         assert!(!idle.dark, "turned off");
+    }
+
+    #[test]
+    fn the_light_is_on_after_sleep() {
+        let mut idle = Idle::default();
+        assert!(!idle.slept(1.0));
+        idle.look(400.0, Some(300.0));
+        assert!(idle.dark);
+        assert!(!idle.slept(61.0), "the dark draws once a minute");
+        assert!(idle.slept(30_000.0));
+        idle.look(30_000.0, Some(300.0));
+        assert!(!idle.dark && !idle.touch(30_001.0));
     }
 
     #[test]

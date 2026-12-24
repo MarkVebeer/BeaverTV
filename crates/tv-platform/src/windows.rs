@@ -1,16 +1,18 @@
 //! Windows of other programs, and bringing our own back to the front.
 
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow,
     GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_ICONERROR,
     MB_SETFOREGROUND, MessageBoxW, PostMessageW, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
+    WM_DISPLAYCHANGE,
 };
 
 /// Left of every screen.
@@ -124,20 +126,56 @@ pub fn front_process() -> u32 {
     process
 }
 
+/// Keep our window (its `HWND`) as large as its screen when that gets another
+/// resolution, for example after the TV was off. The window library only looks
+/// when the window moves. Call this once, on the thread that made the window.
+pub fn fill_screen(window: isize) {
+    unsafe extern "system" fn messages(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        // SAFETY: passes on exactly what Windows gave us.
+        let result = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+        if message == WM_DISPLAYCHANGE
+            && let Some(area) = screen_of(window)
+        {
+            let (w, h) = (area.right - area.left, area.bottom - area.top);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: our own window, on its own thread.
+            unsafe { SetWindowPos(window, null_mut(), area.left, area.top, w, h, flags) };
+        }
+        result
+    }
+    // SAFETY: the function has the signature Windows asks for and lives as
+    // long as the program. A bad window handle only makes the call fail.
+    if unsafe { SetWindowSubclass(window as HWND, Some(messages), 4, 0) } == 0 {
+        crate::log!("cannot follow the size of the screen");
+    }
+}
+
 /// Width and height of the screen that our window is on, in pixels.
 pub fn screen_size(window: isize) -> Option<(u32, u32)> {
+    let area = screen_of(window as HWND)?;
+    let size = |from: i32, to: i32| u32::try_from(to - from).ok();
+    Some((size(area.left, area.right)?, size(area.top, area.bottom)?))
+}
+
+/// The place of the screen that a window is on.
+fn screen_of(window: HWND) -> Option<RECT> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: `info` says how big it is and outlives the call.
     let ok = unsafe {
-        let monitor = MonitorFromWindow(window as HWND, MONITOR_DEFAULTTOPRIMARY);
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
         GetMonitorInfoW(monitor, &mut info)
     };
-    let area = info.rcMonitor;
-    let size = |from: i32, to: i32| u32::try_from(to - from).ok();
-    (ok != 0).then_some((size(area.left, area.right)?, size(area.top, area.bottom)?))
+    (ok != 0).then_some(info.rcMonitor)
 }
 
 /// Say why the app cannot start, when it has no window of its own to say it
@@ -153,5 +191,47 @@ pub fn show_error(title: &str, text: &str) {
             title.as_ptr(),
             MB_ICONERROR | MB_SETFOREGROUND,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SendMessageW, WS_POPUP,
+    };
+    use windows_sys::w;
+
+    #[test]
+    fn the_window_fills_a_screen_that_has_changed() {
+        let none = null_mut();
+        // SAFETY: a system class and null handles; the window is this
+        // thread's own.
+        unsafe {
+            let class = w!("Static");
+            let window = CreateWindowExW(
+                0,
+                class,
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                64,
+                36,
+                none,
+                none,
+                none,
+                null(),
+            );
+            assert!(!window.is_null());
+            fill_screen(window as isize);
+            SendMessageW(window, WM_DISPLAYCHANGE, 32, 0);
+            let mut place = RECT::default();
+            GetWindowRect(window, &mut place);
+            let size = (place.right as u32, place.bottom as u32);
+            assert_eq!(Some(size), screen_size(window as isize));
+            DestroyWindow(window);
+        }
     }
 }

@@ -5,6 +5,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
 
 /// Long enough for Windows to end a program, unless a driver holds it.
 const KILL: Duration = Duration::from_secs(2);
@@ -103,6 +107,18 @@ pub fn output(command: &mut Command, limit: Duration) -> io::Result<Output> {
 pub fn hide_console(cmd: &mut Command) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Wait until another process has ended, but not longer than `limit`.
+pub fn wait_for(process: u32, limit: Duration) {
+    // SAFETY: the handle is checked, used here only, and closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, process);
+        if !handle.is_null() {
+            WaitForSingleObject(handle, limit.as_millis() as u32);
+            CloseHandle(handle);
+        }
+    }
 }
 
 /// The file itself when it is an `.exe`, else the same name with `.exe`.
@@ -225,7 +241,12 @@ mod tests {
         let mut held = Held::start(command.stdout(Stdio::null())).unwrap();
         assert!(held.ended().unwrap().is_none());
         assert!(held._job.is_some());
+        let start = Instant::now();
+        wait_for(held.id(), Duration::from_millis(100));
+        assert!(start.elapsed() >= Duration::from_millis(90));
         held.finish(Duration::ZERO);
+        wait_for(held.id(), Duration::from_secs(20));
+        assert!(start.elapsed() < Duration::from_secs(10));
         assert!(held.ended().unwrap().is_some());
     }
 

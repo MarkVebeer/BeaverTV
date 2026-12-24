@@ -17,6 +17,7 @@ mod pad;
 mod passthrough;
 mod playback;
 mod refresh;
+mod restart;
 mod section;
 mod shell;
 mod skip;
@@ -44,8 +45,6 @@ use tv_ui::{motion, theme};
 use youtube::YouTube;
 
 const TITLE: &str = "BeaverTV";
-/// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
-const RENDERER: &str = "BEAVERTV_RENDERER";
 
 /// The home screen's tiles, from left to right. `window` is the app's own.
 fn apps(ctx: &egui::Context, window: isize) -> Vec<App> {
@@ -97,6 +96,7 @@ impl Window {
                 card.backend,
                 card.device_type
             );
+            restart::watch(gpu, &cc.egui_ctx);
         } else {
             tv_platform::log!("OpenGL draws the app");
         }
@@ -108,6 +108,7 @@ impl Window {
         {
             own = window.hwnd.get();
             pointer::hide(own);
+            tv_platform::windows::fill_screen(own);
             playback::set_window(own);
             let ctx = cc.egui_ctx.clone();
             single.watch(move || {
@@ -140,6 +141,10 @@ impl Window {
     }
 
     fn input(&mut self, ctx: &egui::Context, now: f64) {
+        if self.idle.slept(now) {
+            // What was held then is not held now.
+            self.mapper.reset();
+        }
         let mut events = keys::collect(ctx);
         events.extend(self.outside.try_iter());
         let active = ctx.input(|i| i.focused);
@@ -202,6 +207,9 @@ impl eframe::App for Window {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.shell.update(&ctx);
+        if !self.shell.playing() {
+            restart::if_needed();
+        }
         self.input(&ctx, now);
         // `pointer::hide` does the work. Without this, the window library
         // would still set an arrow when the pointer comes in.
@@ -217,12 +225,13 @@ fn main() -> eframe::Result {
     if let Some(code) = youtube::links::answer() {
         std::process::exit(code);
     }
+    restart::wait_for_old();
     let Some(single) = single::claim(TITLE) else {
         tv_platform::log!("the app runs already");
         return Ok(());
     };
     tv_platform::log!("version {} starts", env!("CARGO_PKG_VERSION"));
-    let chosen = std::env::var(RENDERER).ok();
+    let chosen = std::env::var(restart::RENDERER).ok();
     let renderer = match chosen.as_deref() {
         Some("glow") => eframe::Renderer::Glow,
         _ => eframe::Renderer::Wgpu,
@@ -235,26 +244,19 @@ fn main() -> eframe::Result {
         renderer,
         ..Default::default()
     };
-    let held = single.clone();
     let result = eframe::run_native(
         TITLE,
         options,
-        Box::new(move |cc| Ok(Box::new(Window::new(cc, held)))),
+        Box::new(move |cc| Ok(Box::new(Window::new(cc, single)))),
     );
     if let Err(e) = &result
         && chosen.is_none()
     {
         // The event loop cannot start twice in one process.
         tv_platform::log!("wgpu failed ({e}), trying OpenGL");
-        // The new one must not take this one for the running app.
-        drop(single);
-        if let Ok(exe) = std::env::current_exe()
-            && std::process::Command::new(exe)
-                .env(RENDERER, "glow")
-                .spawn()
-                .is_ok()
-        {
-            return Ok(());
+        match restart::again(Some("glow")) {
+            Ok(()) => return Ok(()),
+            Err(e) => tv_platform::log!("the app could not start again: {e}"),
         }
     }
     if let Err(e) = &result {
