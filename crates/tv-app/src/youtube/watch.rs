@@ -15,7 +15,7 @@ use super::http::request;
 use super::prefs::Autoplay;
 use super::rescue::{Remedy, Rescue, SeekWatch, Slowness, lower};
 use super::sync;
-use super::{api, links, tools};
+use super::{api, http, links, tools};
 use crate::playback::{Exit, wait_for};
 use crate::skip::{self, Skipper, Step};
 use cattube_core::player::{self, Codec};
@@ -39,9 +39,16 @@ const OPEN: Duration = Duration::from_secs(60);
 const UP_NEXT: Duration = Duration::from_secs(5);
 /// Seconds before the end when the next video's link is fetched.
 const NEXT_LINK: f64 = 60.0;
+/// How often the video is asked for while there is no internet, and how many
+/// times before giving up.
+const ONLINE_AGAIN: Duration = Duration::from_secs(5);
+const ONLINE_TRIES: u32 = 60;
+/// How often a message that stays is shown again.
+const REMIND: Duration = Duration::from_secs(2);
 /// How often the position is looked at.
 const TICK: Duration = Duration::from_millis(250);
 
+const OFFLINE: &str = "No internet connection. Waiting for it…";
 const NOT_LOADED: &str = "Could not load the video. Your place is saved.";
 
 /// Everything a visit needs, copied from the app when it starts.
@@ -257,6 +264,7 @@ fn open(
                 // YouTube may have changed something that yt-dlp knows by now.
                 mpv.show("Updating the player…");
                 let data = s.data.clone();
+                let _progress = ToolsProgress::show(mpv);
                 match wait_for(player, move || tools::update_after_failure(&data)) {
                     Ok(true) => {}
                     Ok(false) => break,
@@ -314,15 +322,70 @@ struct Loading {
     before: Option<u32>,
 }
 
+/// The internet is away. The video waits for it: no other address and no lower
+/// quality helps.
+struct Offline {
+    tries: u32,
+    next: Instant,
+    shown: Instant,
+    /// Pause the video again when it comes back.
+    paused: bool,
+}
+
+impl Offline {
+    fn begin(mpv: &Mpv, paused: bool) -> Self {
+        mpv.show(OFFLINE);
+        let now = Instant::now();
+        Self {
+            tries: 0,
+            next: now + ONLINE_AGAIN,
+            shown: now,
+            paused,
+        }
+    }
+
+    /// The same once more. False when it is time to give up.
+    fn again(&mut self) -> bool {
+        self.tries += 1;
+        self.next = Instant::now() + ONLINE_AGAIN;
+        self.tries < ONLINE_TRIES
+    }
+}
+
+/// Shows how far the tools are for as long as it lives.
+struct ToolsProgress(Arc<AtomicBool>);
+
+impl ToolsProgress {
+    fn show(mpv: &Mpv) -> Self {
+        let over = Arc::new(AtomicBool::new(false));
+        let (mpv, ends) = (mpv.clone(), over.clone());
+        std::thread::spawn(move || {
+            while !ends.load(Ordering::SeqCst) {
+                if let Some(step) = tools::step() {
+                    mpv.show(&step.to_string());
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Self(over)
+    }
+}
+
+impl Drop for ToolsProgress {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Loads the video that plays once more.
 fn reload(
     player: &mut Player,
     s: &Session,
     tile: &Tile,
     place: f64,
+    paused: bool,
     before: Option<u32>,
 ) -> Result<(u64, Option<Loading>), String> {
-    let paused = player.state().paused;
     let id = load(player, s, tile, place)?;
     let loading = Loading {
         since: Instant::now(),
@@ -495,6 +558,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
         slowness.moved(Instant::now());
         let mut change: Option<Change> = None;
         let mut loading: Option<Loading> = None;
+        let mut offline: Option<Offline> = None;
         // Waiting for data since, at (position, cached up to).
         let mut stall: Option<(Instant, (f64, f64))> = None;
         let mut seeks = SeekWatch::default();
@@ -508,6 +572,10 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
             let mut crashed = false;
             // Why the video has to be loaded again.
             let mut trouble = None;
+            // Loading a video starts it, so remember that it was paused.
+            let paused = player.state().paused
+                || loading.as_ref().is_some_and(|l| l.paused)
+                || offline.as_ref().is_some_and(|o| o.paused);
             let mut event = player.wait_event(TICK);
             while let Some(e) = event {
                 match e {
@@ -520,6 +588,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                         if loading.take().is_some_and(|l| l.paused) {
                             let _ = player.set_paused(true);
                         }
+                        offline = None;
                         skipper.reloaded();
                         slowness.moved(Instant::now());
                     }
@@ -659,7 +728,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 if found {
                     let before = std::mem::replace(&mut height, h);
                     mpv.set("ytdl-format", &format(s, height));
-                    (id, loading) = reload(player, s, &cur, place.0, Some(before))?;
+                    (id, loading) = reload(player, s, &cur, place.0, paused, Some(before))?;
                     usual = h;
                     if picked {
                         ended.quality = Some(h);
@@ -756,7 +825,16 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                     (height, usual) = (before, before);
                     ended.quality = None;
                 } else {
+                    let away = links::reason(&s.data, &cur.id) == Some(http::NO_INTERNET);
                     links::forget(&s.data, &cur.id);
+                    if away {
+                        let o = offline.get_or_insert_with(|| Offline::begin(&mpv, paused));
+                        if o.again() {
+                            continue;
+                        }
+                        ended.positions.push((cur.id.clone(), place.0, place.1));
+                        return Err("No internet connection. Your place is saved.".into());
+                    }
                     match rescue.next(place.0, playing_height(&mpv, height)) {
                         Remedy::Again => mpv.show("Stream interrupted. Trying again…"),
                         Remedy::Lower(less) => {
@@ -773,8 +851,21 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                     }
                 }
                 mpv.set("ytdl-format", &format(s, height));
-                (id, loading) = reload(player, s, &cur, place.0, None)?;
+                (id, loading) = reload(player, s, &cur, place.0, paused, None)?;
                 continue;
+            }
+
+            // ---- the internet is away
+            if let Some(o) = offline.as_mut().filter(|_| loading.is_none()) {
+                let now = Instant::now();
+                if now >= o.next {
+                    // All tries are there again once it is back.
+                    rescue = Rescue::default();
+                    (id, loading) = reload(player, s, &cur, place.0, paused, None)?;
+                } else if now >= o.shown + REMIND {
+                    o.shown = now;
+                    mpv.show(OFFLINE);
+                }
             }
 
             // ---- the end of the video

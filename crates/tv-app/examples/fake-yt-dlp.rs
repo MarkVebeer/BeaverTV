@@ -1,6 +1,7 @@
 //! Stands in for yt-dlp in the player tests (`youtube/stress.rs`). It answers
 //! with addresses on the test's own server, whose port is in `fake-port.txt`
-//! beside it. There is no 1440p.
+//! beside it. There is no 1440p. With a file `offline` beside it, it finds
+//! nothing.
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -24,6 +25,10 @@ fn main() {
         std::process::exit(1);
     }
     let exe = std::env::current_exe().expect("own path");
+    if exe.with_file_name("offline").exists() {
+        eprintln!("ERROR: getaddrinfo failed");
+        std::process::exit(1);
+    }
     let port = std::fs::read_to_string(exe.with_file_name("fake-port.txt")).expect("port");
     let id = args.last().and_then(|a| a.rsplit('=').next()).unwrap_or("");
     let stream = |name: &str, picture: &str, sound: &str| {

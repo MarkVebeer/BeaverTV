@@ -3,6 +3,7 @@
 //! breaks in the ways YouTube does. They need mpv on the PATH or in
 //! `TV_PLAYER_MPV`: `cargo test -p tv-app stress -- --ignored`
 
+use super::links::Link;
 use super::prefs::Autoplay;
 use super::watch::{Ended, Session, mpv_args, watch};
 use crate::playback::Exit;
@@ -84,6 +85,7 @@ struct Stage {
     client: Arc<Client>,
     events: Sender<Event>,
     session: Session,
+    faults: Faults,
     data: PathBuf,
 }
 
@@ -112,9 +114,10 @@ fn stage(name: &str, height: u32, faults: &[(&'static str, Fault)]) -> Stage {
     let port = server.local_addr().unwrap().port();
     std::fs::write(data.join("fake-port.txt"), port.to_string()).unwrap();
     let faults: Faults = Arc::new(Mutex::new(faults.to_vec()));
+    let for_server = faults.clone();
     std::thread::spawn(move || {
         for to in server.incoming().flatten() {
-            let faults = faults.clone();
+            let faults = for_server.clone();
             std::thread::spawn(move || answer(to, &faults));
         }
     });
@@ -161,6 +164,7 @@ fn stage(name: &str, height: u32, faults: &[(&'static str, Fault)]) -> Stage {
         events: player.sender(),
         player: Some(player),
         session,
+        faults,
         data,
     }
 }
@@ -294,6 +298,30 @@ fn a_stream_that_breaks_goes_on_in_a_lower_quality() {
         assert!(stage.place() < 45.0, "it lost its place");
         stage.leave(watching);
     }
+}
+
+#[test]
+#[ignore = "needs mpv"]
+fn a_video_waits_for_the_internet() {
+    let mut stage = stage("offline", 1080, &[("1080", Fault::CutOff)]);
+    let watching = stage.watch();
+    stage.plays("1080", 1.0, 20);
+    let marker = stage.data.join("offline");
+    std::fs::write(&marker, "").unwrap();
+    // The app writes this down when mpv asks it for the addresses.
+    let format = cattube_core::player::format_string(1080, Codec::Vp9, false);
+    let link = Link::new(&stage.data, "aqz-KE-bpKQ", &format).unwrap();
+    link.save_reason("getaddrinfo failed");
+    stage.jump(25.0);
+    // Long enough for every other remedy to run out.
+    std::thread::sleep(Duration::from_secs(40));
+    assert!(!watching.is_finished(), "it gave up");
+    stage.faults.lock().unwrap().clear();
+    std::fs::remove_file(marker).unwrap();
+    // At the same place, in the same quality.
+    stage.plays("1080", 28.0, 20);
+    assert!(stage.place() < 45.0, "it lost its place");
+    stage.leave(watching);
 }
 
 #[test]

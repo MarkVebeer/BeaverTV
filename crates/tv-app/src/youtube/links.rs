@@ -138,7 +138,7 @@ impl Link {
     }
 
     /// Keep why yt-dlp found nothing, for [`reason`].
-    fn save_reason(&self, said: &str) {
+    pub(super) fn save_reason(&self, said: &str) {
         tv_platform::log!("yt-dlp failed on {}: {said}", self.id);
         let _ = std::fs::create_dir_all(self.file.parent().unwrap_or(Path::new(".")));
         let _ = std::fs::write(self.file.with_file_name(reason_file(&self.id)), said);
