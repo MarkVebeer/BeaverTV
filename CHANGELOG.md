@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.0.3
+
+### Changed
+
+- **The player has icons.** Previous, back 10 s, play, forward 10 s, next, speed, subtitles, quality, audio, comments, chat and stop are round buttons with a white icon, the same over YouTube and Jellyfin. The name of the selected button is below it.
+
 ## 1.0.2
 
 ### Fixed
