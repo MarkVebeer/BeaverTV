@@ -4,7 +4,7 @@
 
 use crate::passthrough;
 use crate::refresh;
-use crate::update::{self, Update};
+use crate::update::{self, Failure, Update};
 use eframe::egui::{self, Align2};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -69,17 +69,22 @@ enum Updates {
     Looking,
     Current,
     Found(Update),
-    Loading(Update),
+    /// With the percent that is here.
+    Loading(Update, u8),
     /// The installer is on this PC.
     Ready(Update, PathBuf),
-    Failed(String),
+    /// The installer is being checked and started.
+    Opening(Update),
+    Failed(&'static str),
 }
 
 enum Message {
-    Looked(Result<Option<Update>, String>),
+    Looked(Result<Option<Update>, Failure>),
     /// The same, but nobody asked for it.
-    LookedAlone(Result<Option<Update>, String>),
-    Loaded(Update, Result<PathBuf, String>),
+    LookedAlone(Option<Update>),
+    Progress(u8),
+    Loaded(Update, Result<PathBuf, Failure>),
+    Opened(Update, Result<(), Failure>),
     /// Something with the PC's power did not work.
     Power(String),
 }
@@ -132,10 +137,26 @@ impl Menu {
     pub fn watch_updates(&self) {
         let (send, ctx) = self.jobs.sender();
         std::thread::spawn(move || {
+            update::clean_up();
             // The start has enough to do.
             std::thread::sleep(Duration::from_secs(5));
-            while send.send(Message::LookedAlone(update::check())).is_ok() {
-                ctx.request_repaint();
+            let mut trouble = None;
+            loop {
+                match update::check() {
+                    Ok(found) => {
+                        trouble = None;
+                        if send.send(Message::LookedAlone(found)).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                    // A PC without a network says so once, not every time.
+                    Err(e) if trouble.as_ref() == Some(&e) => {}
+                    Err(e) => {
+                        e.log();
+                        trouble = Some(e);
+                    }
+                }
                 std::thread::sleep(LOOK_EVERY);
             }
         });
@@ -145,7 +166,7 @@ impl Menu {
     pub fn has_update(&self) -> bool {
         matches!(
             self.updates,
-            Updates::Found(_) | Updates::Loading(_) | Updates::Ready(..)
+            Updates::Found(_) | Updates::Loading(..) | Updates::Ready(..) | Updates::Opening(_)
         )
     }
 
@@ -235,7 +256,7 @@ impl Menu {
                 Some(Task::Save)
             }
             Row::Update => match self.updates {
-                Updates::Looking | Updates::Loading(_) => None,
+                Updates::Looking | Updates::Loading(..) | Updates::Opening(_) => None,
                 _ => Some(Task::Update),
             },
         }
@@ -273,7 +294,7 @@ impl Menu {
                     self.fail("The setting could not be saved", &e);
                 }
             }
-            Task::Update => self.update_app(ctx),
+            Task::Update => self.update_app(),
         }
     }
 
@@ -306,17 +327,21 @@ impl Menu {
     }
 
     /// The next step of an update: look, download, or start the installer.
-    fn update_app(&mut self, ctx: &egui::Context) {
+    fn update_app(&mut self) {
         match self.updates.clone() {
             Updates::Found(found) => {
-                self.updates = Updates::Loading(found.clone());
+                self.updates = Updates::Loading(found.clone(), 0);
+                let (send, ctx) = self.jobs.sender();
                 self.jobs.spawn(move || {
-                    let file = update::download(&found);
+                    let file = update::download(&found, |percent| {
+                        let _ = send.send(Message::Progress(percent));
+                        ctx.request_repaint();
+                    });
                     Message::Loaded(found, file)
                 });
             }
-            Updates::Ready(_, file) => self.install(ctx, &file),
-            Updates::Looking | Updates::Loading(_) => {}
+            Updates::Ready(found, file) => self.install(found, file),
+            Updates::Looking | Updates::Loading(..) | Updates::Opening(_) => {}
             Updates::Unknown | Updates::Current | Updates::Failed(_) => {
                 self.updates = Updates::Looking;
                 self.jobs.spawn(|| Message::Looked(update::check()));
@@ -324,24 +349,31 @@ impl Menu {
         }
     }
 
-    /// The installer cannot replace a program that runs.
-    fn install(&mut self, ctx: &egui::Context, file: &std::path::Path) {
-        match update::launch(file) {
-            Ok(()) => exit(ctx),
-            Err(e) => self.error = Some(e),
-        }
+    fn install(&mut self, found: Update, file: PathBuf) {
+        self.updates = Updates::Opening(found.clone());
+        self.jobs.spawn(move || {
+            let opened = update::launch(&found, &file);
+            Message::Opened(found, opened)
+        });
+    }
+
+    /// The version is still there to try again.
+    fn update_failed(&mut self, found: Update, e: &Failure) {
+        e.log();
+        self.updates = Updates::Found(found);
+        self.error = Some(e.text.into());
     }
 
     /// The app looked by itself. This never gets in the way of what the user
     /// started, and says nothing when it did not work.
-    fn looked_alone(&mut self, result: Result<Option<Update>, String>) {
-        match (result, &self.updates) {
-            (Err(_), _) | (_, Updates::Loading(_)) => {}
-            (Ok(Some(new)), Updates::Ready(have, _)) if new == *have => {}
-            (Ok(Some(new)), _) => self.updates = Updates::Found(new),
-            // The release was taken back.
-            (Ok(None), Updates::Found(_)) => self.updates = Updates::Current,
-            (Ok(None), _) => {}
+    fn looked_alone(&mut self, found: Option<Update>) {
+        match (found, &self.updates) {
+            (_, Updates::Loading(..) | Updates::Opening(_)) => {}
+            (Some(new), Updates::Ready(have, _)) if new == *have => {}
+            (Some(new), _) => self.updates = Updates::Found(new),
+            // The release was taken back, or the network is.
+            (None, Updates::Found(_) | Updates::Failed(_)) => self.updates = Updates::Current,
+            (None, _) => {}
         }
     }
 
@@ -351,20 +383,23 @@ impl Menu {
             match message {
                 Message::Looked(Ok(None)) => self.updates = Updates::Current,
                 Message::Looked(Ok(Some(found))) => self.updates = Updates::Found(found),
-                Message::Loaded(found, Ok(file)) => {
-                    self.updates = Updates::Ready(found, file.clone());
-                    // Whoever left the menu may be watching something.
-                    if self.open {
-                        self.install(ctx, &file);
+                Message::Looked(Err(e)) => {
+                    e.log();
+                    self.updates = Updates::Failed(e.text);
+                }
+                Message::LookedAlone(found) => self.looked_alone(found),
+                Message::Progress(now) => {
+                    if let Updates::Loading(_, percent) = &mut self.updates {
+                        *percent = now;
                     }
                 }
-                Message::Looked(Err(e)) => self.updates = Updates::Failed(e),
-                Message::LookedAlone(result) => self.looked_alone(result),
-                Message::Loaded(found, Err(e)) => {
-                    // It is still there to try again.
-                    self.updates = Updates::Found(found);
-                    self.error = Some(e);
-                }
+                // Whoever left the menu may be watching something.
+                Message::Loaded(found, Ok(file)) if self.open => self.install(found, file),
+                Message::Loaded(found, Ok(file)) => self.updates = Updates::Ready(found, file),
+                Message::Loaded(found, Err(e)) => self.update_failed(found, &e),
+                // The installer cannot replace a program that runs.
+                Message::Opened(_, Ok(())) => exit(ctx),
+                Message::Opened(found, Err(e)) => self.update_failed(found, &e),
                 Message::Power(text) => self.error = Some(text),
             }
         }
@@ -477,11 +512,15 @@ impl Menu {
             Updates::Unknown => (look, String::new()),
             Updates::Looking => (look, "Looking…".into()),
             Updates::Current => (look, "You have the newest version".into()),
-            Updates::Failed(e) => (look, e.clone()),
+            Updates::Failed(e) => (look, (*e).into()),
             Updates::Found(u) => (format!("Update to {}", u.version), "OK downloads it".into()),
-            Updates::Loading(u) => (
+            Updates::Loading(u, percent) => (
                 format!("Update to {}", u.version),
-                "Downloading… Then the installer opens".into(),
+                format!("Downloading… {percent}%"),
+            ),
+            Updates::Opening(u) => (
+                format!("Update to {}", u.version),
+                "Opening the installer…".into(),
             ),
             Updates::Ready(u, _) => (
                 format!("Update to {}", u.version),
@@ -655,28 +694,42 @@ mod tests {
         let (a, b) = (Update::sample("9.0.0"), Update::sample("9.1.0"));
         let ready = |u: &Update| Updates::Ready(u.clone(), PathBuf::from("setup.exe"));
         let found = |u: &Update| Updates::Found(u.clone());
-        let after = |before: Updates, result| {
+        let after = |before: Updates, looked| {
             let mut m = menu();
             m.updates = before;
-            m.looked_alone(result);
+            m.looked_alone(looked);
             m.updates
         };
-        assert_eq!(
-            after(Updates::Unknown, Result::Ok(Some(a.clone()))),
-            found(&a)
-        );
-        assert_eq!(after(found(&a), Result::Ok(Some(b.clone()))), found(&b));
-        assert_eq!(after(found(&a), Err("offline".into())), found(&a));
-        assert_eq!(after(found(&a), Result::Ok(None)), Updates::Current);
-        assert_eq!(after(ready(&a), Result::Ok(Some(a.clone()))), ready(&a));
-        assert_eq!(after(ready(&a), Result::Ok(Some(b.clone()))), found(&b));
-        let loading = Updates::Loading(a.clone());
-        assert_eq!(after(loading.clone(), Result::Ok(Some(b))), loading);
-        assert_eq!(after(Updates::Looking, Result::Ok(None)), Updates::Looking);
-        assert_eq!(
-            after(Updates::Unknown, Err("offline".into())),
-            Updates::Unknown
-        );
+        let new = |u: &Update| Some(u.clone());
+        assert_eq!(after(Updates::Unknown, new(&a)), found(&a));
+        assert_eq!(after(found(&a), new(&b)), found(&b));
+        assert_eq!(after(found(&a), None), Updates::Current);
+        assert_eq!(after(Updates::Failed("no"), None), Updates::Current);
+        assert_eq!(after(ready(&a), new(&a)), ready(&a));
+        assert_eq!(after(ready(&a), new(&b)), found(&b));
+        for busy in [Updates::Loading(a.clone(), 7), Updates::Opening(a.clone())] {
+            assert_eq!(after(busy.clone(), new(&b)), busy);
+        }
+        assert_eq!(after(Updates::Looking, None), Updates::Looking);
+    }
+
+    #[test]
+    fn a_download_that_fails_can_be_tried_again() {
+        let mut m = menu();
+        let new = Update::sample("9.0.0");
+        m.updates = Updates::Loading(new.clone(), 0);
+        let send = m.jobs.sender().0;
+        send.send(Message::Progress(42)).unwrap();
+        m.update(&egui::Context::default());
+        assert_eq!(m.update_text().1, "Downloading… 42%");
+        let failure = Failure::sample("The download failed");
+        send.send(Message::Loaded(new.clone(), Err(failure)))
+            .unwrap();
+        m.update(&egui::Context::default());
+        assert_eq!(m.updates, Updates::Found(new));
+        assert_eq!(m.error.as_deref(), Some("The download failed"));
+        m.index = 8;
+        assert_eq!(m.press(Ok), Some(Task::Update));
     }
 
     #[test]
@@ -685,7 +738,7 @@ mod tests {
         m.index = 8;
         m.updates = Updates::Looking;
         assert_eq!(m.press(Ok), None);
-        m.updates = Updates::Failed("no".into());
+        m.updates = Updates::Failed("no");
         assert_eq!(m.press(Ok), Some(Task::Update));
     }
 }
