@@ -45,6 +45,7 @@ use tv_ui::{motion, theme};
 use youtube::YouTube;
 
 const TITLE: &str = "BeaverTV";
+const ICON: &[u8] = include_bytes!("../../../assets/beavertv.png");
 
 /// The home screen's tiles, from left to right. `window` is the app's own.
 fn apps(ctx: &egui::Context, window: isize) -> Vec<App> {
@@ -154,6 +155,9 @@ impl Window {
             self.idle.touch(now);
             return;
         }
+        if !events.is_empty() {
+            tv_platform::power::in_use();
+        }
         let home = !self.shell.is_open();
         if (!home || !events.is_empty()) && self.idle.touch(now) && home {
             self.mapper.reset();
@@ -243,6 +247,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
+            .with_icon(eframe::icon_data::from_png_bytes(ICON).unwrap_or_default())
             .with_decorations(false)
             .with_fullscreen(true),
         renderer,
