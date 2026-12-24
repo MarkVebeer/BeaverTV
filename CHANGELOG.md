@@ -19,7 +19,7 @@ This version has no new functions. It makes the app hold up when something goes 
 - **Network trouble never signs you out.** When YouTube or Jellyfin really ended a sign-in, OK signs in again. The Jellyfin server does not have to be added again.
 - **After sleep** the home screen is lit, no button is stuck, and the linked phone and the lists come back by themselves.
 - After a problem with the graphics driver the app starts again by itself, instead of leaving a black window.
-- Leaving a video that is stuck takes no time.
+- Leaving a video that is stuck is faster.
 - Jellyfin: places and watched marks from while the server was away are sent later, as long as the app stays open.
 - Jellyfin: the server's list of devices shows the version of BeaverTV.
 - Jellyfin: many libraries, seasons or accounts no longer run off the screen.
