@@ -485,11 +485,14 @@ pub fn latest_url(a: &Account, library: &str, limit: usize) -> String {
     )
 }
 
+/// This many titles of a library come in one answer.
+pub const LIST_PART: usize = 600;
+
 /// Everything in a library. In place of films the server sends the collection
 /// they are in, when its own settings say so.
-pub fn library_url(a: &Account, library: &str) -> String {
+pub fn library_url(a: &Account, library: &str, start: usize) -> String {
     format!(
-        "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series,Video,MusicVideo&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}&Limit=600",
+        "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series,Video,MusicVideo&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}&StartIndex={start}&Limit={LIST_PART}",
         a.server,
         a.user_id,
         q(library)
@@ -498,9 +501,9 @@ pub fn library_url(a: &Account, library: &str) -> String {
 
 /// Every collection. The library of the collections has no other items, and
 /// the server finds them only when nothing else is asked for.
-pub fn collections_url(a: &Account) -> String {
+pub fn collections_url(a: &Account, start: usize) -> String {
     format!(
-        "{}/Users/{}/Items?Recursive=true&IncludeItemTypes=BoxSet&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}&Limit=600",
+        "{}/Users/{}/Items?Recursive=true&IncludeItemTypes=BoxSet&SortBy=SortName&SortOrder=Ascending&Fields={ITEM_FIELDS}&StartIndex={start}&Limit={LIST_PART}",
         a.server, a.user_id
     )
 }
@@ -537,7 +540,7 @@ pub fn seasons_url(a: &Account, series: &str) -> String {
 
 pub fn episodes_url(a: &Account, series: &str, season: &str) -> String {
     format!(
-        "{}/Shows/{}/Episodes?UserId={}&SeasonId={}&Fields={ITEM_FIELDS}",
+        "{}/Shows/{}/Episodes?UserId={}&SeasonId={}&isMissing=false&Fields={ITEM_FIELDS}",
         a.server,
         q(series),
         a.user_id,
@@ -626,9 +629,29 @@ pub struct ExternalSub {
     pub chosen: bool,
 }
 
-/// External subtitle tracks of the first media source: Jellyfin delivers
-/// them at `DeliveryUrl` (relative to the server); embedded tracks need
-/// nothing (mpv reads them from the stream).
+/// Where the server has a subtitle file that lies beside the video. It names
+/// the address (`DeliveryUrl`) only when it converts the video.
+fn subtitle_path(source: &Json, stream: &Json) -> Option<String> {
+    let id = source.get("Id")?.as_str()?;
+    let index = stream.get("Index")?.as_f64()? as i64;
+    let codec = stream.get("Codec").and_then(|c| c.as_str()).unwrap_or("");
+    let format = match codec.to_ascii_lowercase().as_str() {
+        "ass" => "ass",
+        "ssa" => "ssa",
+        "vtt" | "webvtt" => "vtt",
+        "srt" | "subrip" => "srt",
+        // The server makes this of every other text.
+        _ if stream.get("IsTextSubtitleStream").and_then(|b| b.as_bool()) == Some(true) => "srt",
+        _ => return None,
+    };
+    let id = q(id);
+    Some(format!(
+        "/Videos/{id}/{id}/Subtitles/{index}/0/Stream.{format}"
+    ))
+}
+
+/// The subtitles of the first media source that are files of their own. Those
+/// inside the video need nothing, mpv reads them from the stream.
 pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
     let Some(j) = crate::mpv::parse_json(body) else {
         return vec![];
@@ -649,7 +672,11 @@ pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
                 .and_then(|t| t.as_str())
                 .is_some_and(|d| d == "External")
                 || st.get("IsExternal").and_then(|b| b.as_bool()) == Some(true);
-            let Some(path) = st.get("DeliveryUrl").and_then(|t| t.as_str()) else {
+            let given = st.get("DeliveryUrl").and_then(|t| t.as_str());
+            let Some(path) = given
+                .map(String::from)
+                .or_else(|| subtitle_path(src, st).filter(|_| external))
+            else {
                 continue;
             };
             if !is_sub || !external || !path.starts_with('/') || path.contains("..") {
@@ -741,7 +768,7 @@ pub fn parse_play_prefs(body: &str) -> PlayPrefs {
 /// server sorts them), for the "Next episode" card.
 pub fn series_episodes_url(a: &Account, series_id: &str) -> String {
     format!(
-        "{}/Shows/{}/Episodes?UserId={}&Fields={ITEM_FIELDS}",
+        "{}/Shows/{}/Episodes?UserId={}&isMissing=false&Fields={ITEM_FIELDS}",
         a.server,
         q(series_id),
         a.user_id

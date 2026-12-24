@@ -174,8 +174,9 @@ fn quick_login(device: &str, server: &Server, secret: &str) -> Reply<Account> {
 
 // ------------------------------------------------------------------ browse
 
-/// Everything the first screen shows. A row that the server cannot make is left
-/// empty. When the server is gone in the middle, there is no answer at all.
+/// Everything the first screen shows. A row that the server cannot make, or
+/// not in time, is left empty. Without any row the server is gone, and there is
+/// no answer at all.
 pub fn home(device: &str, a: &Account) -> Reply<HomeData> {
     let views = own_page(device, a, &jf::views_url(a))?;
     let libraries = jf::video_libraries(listed(a, &views)?);
@@ -199,25 +200,52 @@ pub fn home(device: &str, a: &Account) -> Reply<HomeData> {
             })
             .collect();
         let ended = |row: std::thread::ScopedJoinHandle<_>| row.join().unwrap_or(Ok(Vec::new()));
+        let (resume, next_up) = (ended(resume), ended(next_up));
+        let latest: Vec<_> = latest
+            .into_iter()
+            .map(|(name, list)| (name, ended(list)))
+            .collect();
+        if next_up.is_err() && latest.iter().all(|(_, list)| list.is_err()) {
+            resume.as_ref().map_err(Clone::clone)?;
+        }
         Ok(HomeData {
-            resume: ended(resume)?,
-            next_up: ended(next_up)?,
+            resume: resume.unwrap_or_default(),
+            next_up: next_up.unwrap_or_default(),
             latest: latest
                 .into_iter()
-                .map(|(name, list)| Ok((name, ended(list)?)))
-                .collect::<Reply<_>>()?,
+                .map(|(name, list)| {
+                    let mut list = list.unwrap_or_default();
+                    // Photos and the like do not open here.
+                    list.retain(|i| i.kind() != jf::Kind::Other);
+                    (name, list)
+                })
+                .collect(),
             libraries: libraries.clone(),
         })
     })
 }
 
+/// Every title of a library, asked for in parts.
 pub fn library(device: &str, a: &Account, lib: &Item) -> Reply<Vec<Item>> {
-    let url = if lib.holds_collections() {
-        jf::collections_url(a)
-    } else {
-        jf::library_url(a, &lib.id)
-    };
-    items(device, a, &url)
+    let mut all: Vec<Item> = Vec::new();
+    loop {
+        let url = if lib.holds_collections() {
+            jf::collections_url(a, all.len())
+        } else {
+            jf::library_url(a, &lib.id, all.len())
+        };
+        let part = items(device, a, &url)?;
+        let last = part.len() < jf::LIST_PART;
+        // A server that starts over again would never end.
+        let again = part.first().map(|i| &i.id) == all.first().map(|i| &i.id);
+        if again && !all.is_empty() {
+            return Ok(all);
+        }
+        all.extend(part);
+        if last {
+            return Ok(all);
+        }
+    }
 }
 
 /// What is in a collection.

@@ -107,6 +107,9 @@ fn serve(
         got.body = String::from_utf8(body).unwrap();
         let (status, body) = answer(&got);
         log.lock().unwrap().push(got);
+        if status == 0 {
+            return Ok(());
+        }
         let head = format!(
             "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n",
             body.len()
@@ -344,6 +347,13 @@ fn half_a_home_screen_is_none() {
     });
     let data = home("dev", &fake.account()).unwrap();
     assert!(data.resume.is_empty() && data.next_up.len() == 16);
+    // One row does not come at all.
+    let fake = Fake::new(|got| match got.path.contains("NextUp") {
+        true => (0, Vec::new()),
+        false => library(got),
+    });
+    let data = home("dev", &fake.account()).unwrap();
+    assert!(data.next_up.is_empty() && data.resume.len() == 16);
     // It goes away before it has sent the rows.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -518,4 +528,24 @@ fn jellyfin_speed() {
             }
         });
     });
+}
+
+#[test]
+fn a_large_library_comes_in_parts() {
+    // 1300 titles.
+    let fake = Fake::new(|got| {
+        let start = got.path.split_once("StartIndex=").unwrap().1;
+        let start: usize = start.split('&').next().unwrap().parse().unwrap();
+        let titles = (start..1300.min(start + jf::LIST_PART))
+            .map(|i| format!(r#"{{"Id":"m{i}","Type":"Movie"}}"#));
+        let titles = titles.collect::<Vec<_>>().join(",");
+        (200, format!(r#"{{"Items":[{titles}]}}"#).into_bytes())
+    });
+    let films = Item {
+        id: "films".into(),
+        ..Item::default()
+    };
+    let list = super::library("dev", &fake.account(), &films).unwrap();
+    assert_eq!((list.len(), &*list[1299].id), (1300, "m1299"));
+    assert_eq!(fake.got().len(), 3);
 }

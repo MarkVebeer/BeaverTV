@@ -18,8 +18,9 @@ fn collections_and_search_urls() {
     let a = acct();
     let base = "http://10.0.0.5:8096/Users/u1/Items?";
     // Only alone does the server find collections.
-    let url = collections_url(&a);
+    let url = collections_url(&a, 600);
     assert!(url.starts_with(base) && url.contains("&IncludeItemTypes=BoxSet&"));
+    assert!(url.ends_with("&StartIndex=600&Limit=600"));
     let url = collection_url(&a, "b1");
     assert!(url.contains("ParentId=b1&SortBy=PremiereDate,"));
     let url = search_url(&a, "űr & én", "Movie", 5);
@@ -375,7 +376,7 @@ fn next_episode_lookup() {
     // the whole series in order, its credits segments, watched.
     assert_eq!(
         series_episodes_url(&a, "ser1"),
-        format!("http://10.0.0.5:8096/Shows/ser1/Episodes?UserId=u1&Fields={ITEM_FIELDS}")
+        format!("http://10.0.0.5:8096/Shows/ser1/Episodes?UserId=u1&isMissing=false&Fields={ITEM_FIELDS}")
     );
     assert_eq!(
         segments_url(&a, "ep5"),
@@ -434,4 +435,27 @@ fn the_servers_own_subtitle_choice_is_marked() {
     );
     let chosen: Vec<bool> = subs.iter().map(|s| s.chosen).collect();
     assert_eq!(chosen, [false, true]);
+}
+
+/// As Jellyfin answers for a file that it does not convert: no `DeliveryUrl`.
+#[test]
+fn subtitles_beside_the_video_have_an_address() {
+    let info = r#"{"MediaSources":[{"Id":"m1","MediaStreams":[
+        {"Type":"Video","Index":0,"Codec":"h264"},
+        {"Type":"Subtitle","Index":2,"Codec":"subrip","IsExternal":true,"IsTextSubtitleStream":true,"Language":"hun"},
+        {"Type":"Subtitle","Index":3,"Codec":"ass","IsExternal":true,"IsTextSubtitleStream":true},
+        {"Type":"Subtitle","Index":4,"Codec":"microdvd","IsExternal":true,"IsTextSubtitleStream":true},
+        {"Type":"Subtitle","Index":5,"Codec":"pgssub","IsExternal":true,"IsTextSubtitleStream":false},
+        {"Type":"Subtitle","Index":6,"Codec":"subrip","IsExternal":false}]}]}"#;
+    let subs = parse_external_subs(&acct(), info);
+    let urls: Vec<_> = subs
+        .iter()
+        .map(|s| s.url.rsplit_once("/Subtitles/").unwrap().1)
+        .collect();
+    assert_eq!(urls, ["2/0/Stream.srt", "3/0/Stream.ass", "4/0/Stream.srt"]);
+    assert!(
+        subs[0]
+            .url
+            .starts_with("http://10.0.0.5:8096/Videos/m1/m1/")
+    );
 }
