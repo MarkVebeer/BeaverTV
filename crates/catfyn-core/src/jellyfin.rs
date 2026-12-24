@@ -100,6 +100,8 @@ pub fn discover(wait: Duration) -> Vec<Server> {
                     out.push(s);
                 }
             }
+            // Windows reports a refused send here; other servers may still answer.
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
             Err(_) => break,
         }
     }
@@ -246,28 +248,6 @@ pub struct Accounts {
 impl Accounts {
     pub fn active(&self) -> Option<&Account> {
         self.list.get(self.active)
-    }
-
-    /// The account whose shows appear in the home rows: the active one if it
-    /// is not incognito, else the first one that is not.
-    pub fn home(&self) -> Option<&Account> {
-        self.active()
-            .filter(|a| !a.incognito)
-            .or_else(|| self.list.iter().find(|a| !a.incognito))
-    }
-
-    /// The accounts whose shows appear in the home rows: one per kind of
-    /// server (Jellyfin and Plex side by side), the active one when it is of
-    /// that kind, else the first; never an incognito one.
-    pub fn home_accounts(&self) -> Vec<&Account> {
-        Backend::ALL
-            .iter()
-            .filter_map(|&b| {
-                self.active()
-                    .filter(|a| a.backend == b && !a.incognito)
-                    .or_else(|| self.list.iter().find(|a| a.backend == b && !a.incognito))
-            })
-            .collect()
     }
 
     /// Kinds of server that have an account (for the Jellyfin | Plex
@@ -1473,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn accounts_round_trip_and_home_account() {
+    fn accounts_round_trip() {
         let mut a = Accounts {
             device_id: "dev1".into(),
             ..Default::default()
@@ -1486,8 +1466,6 @@ mod tests {
             ..acct()
         });
         assert_eq!(a.active, 1);
-        // The incognito account is active: Home shows the other one.
-        assert_eq!(a.home().unwrap().user_id, "u1");
         let b = Accounts::from_conf(&a.to_conf());
         assert_eq!(a, b);
         // Re-signing in keeps the incognito choice.
@@ -1497,8 +1475,6 @@ mod tests {
             ..acct()
         });
         assert!(a.list[1].incognito && a.list[1].token == "new");
-        a.list[0].incognito = true;
-        assert!(a.home().is_none());
         a.remove(0);
         assert_eq!(a.list.len(), 1);
         assert_eq!(

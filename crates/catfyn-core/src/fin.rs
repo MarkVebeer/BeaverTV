@@ -34,23 +34,6 @@ use crate::plex::PlexServer;
 use crate::scan::Scan;
 use std::collections::HashMap;
 
-/// The accounts and what the home account can continue watching (the
-/// rows a launcher can show next to its apps).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Media {
-    pub accounts: Accounts,
-    /// Rows for a launcher (Continue watching, Movies, TV shows), from the
-    /// home account; empty until Catfyn is signed in.
-    pub home: Vec<Row>,
-}
-
-impl Media {
-    /// Item at (row, column) of the Home rows.
-    pub fn item(&self, row: usize, col: usize) -> Option<&Item> {
-        self.home.get(row).and_then(|r| r.items.get(col))
-    }
-}
-
 /// What a page says instead of its rows when the saved sign-in is no good.
 pub const EXPIRED: &str = "Your sign-in has expired";
 /// The one failure of a sign-in that is about what was typed.
@@ -232,18 +215,6 @@ impl HomeData {
                 });
             }
         }
-        v
-    }
-
-    /// What to continue, newest first, no duplicates.
-    pub fn continue_items(&self) -> Vec<Item> {
-        let mut v = self.half_watched();
-        for i in self.unwatched_next() {
-            if !v.iter().any(|x| x.id == i.id || same_series(x, &i)) {
-                v.push(i);
-            }
-        }
-        v.truncate(12);
         v
     }
 }
@@ -3281,17 +3252,9 @@ mod tests {
     }
 
     #[test]
-    fn home_continue_items_merge() {
-        let d = HomeData {
-            resume: vec![begun("a", "Movie")],
-            next_up: vec![item("a", "Movie"), item("b", "Episode")],
-            ..Default::default()
-        };
-        let ids: Vec<String> = d.continue_items().into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, ["a", "b"]);
-        // One entry per series: the most recent episode stays, the other
-        // half-watched ones of the same show go; Next up's episode of that
-        // show is a duplicate too.
+    fn a_series_is_once_in_continue_watching() {
+        // The most recent episode stays, the other half-watched ones of the
+        // same show go.
         let ep = |id: &str, series: &str| {
             let mut e = begun(id, "Episode");
             e.series_id = series.into();
@@ -3304,11 +3267,8 @@ mod tests {
                 ep("s1e2", "show1"),
                 ep("x2", "show2"),
             ],
-            next_up: vec![ep("s1e4", "show1"), ep("y1", "show3")],
             ..Default::default()
         };
-        let ids: Vec<String> = d.continue_items().into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, ["s1e3", "film", "x2", "y1"]);
         let ids: Vec<String> = d.rows()[0].items.iter().map(|i| i.id.clone()).collect();
         assert_eq!(ids, ["s1e3", "film", "x2"]);
     }

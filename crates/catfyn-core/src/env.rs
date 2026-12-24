@@ -12,11 +12,6 @@ pub fn cache_dir() -> PathBuf {
     tv_platform::dirs::cache_dir("catfyn")
 }
 
-/// Short-lived files (request headers).
-pub fn runtime_dir() -> PathBuf {
-    tv_platform::dirs::runtime_dir()
-}
-
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
