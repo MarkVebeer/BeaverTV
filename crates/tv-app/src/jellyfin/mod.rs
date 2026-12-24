@@ -9,6 +9,8 @@
 //! ([`FinEffect`]) and hands the answers back ([`Msg`]).
 
 mod http;
+#[cfg(test)]
+mod redirect_test;
 mod relay;
 mod reports;
 mod server;
@@ -710,11 +712,15 @@ impl Section for Jellyfin {
     }
 }
 
+/// How the player loads a video. It would send the sign-in along to wherever
+/// a server points, so it does not follow.
+const NETWORK: &str = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,\
+                       reconnect_delay_max=5,max_redirects=0";
+
 fn player_config((r, g, b): theme::Rgb) -> tv_player::Config {
     let mut args = vec![
         "--ytdl=no".to_string(),
-        "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"
-            .into(),
+        format!("--stream-lavf-o={NETWORK}"),
         format!("--script-opts=catfyn_osd-accent={r:02x}{g:02x}{b:02x}"),
     ];
     match playback::script("catfyn-osd.lua", OSD) {
