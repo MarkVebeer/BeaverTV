@@ -128,11 +128,7 @@ pub fn load(config: &Path) -> Settings {
 }
 
 pub fn save(config: &Path, p: &Settings) -> std::io::Result<()> {
-    let file = path(config);
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(file, p.to_conf())
+    tv_platform::fs::write_settings(&path(config), &p.to_conf())
 }
 
 /// The next countdown length (`delta` = ±1), staying within [`COUNTDOWNS`].
