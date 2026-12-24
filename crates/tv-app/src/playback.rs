@@ -239,10 +239,9 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
     let _ = shared.events.set(player.sender());
     start(&mut player, shared);
     while let Ok(mut session) = queue.recv() {
-        // What the last video left behind.
-        while player.poll_event().is_some() {}
         let exit = loop {
-            // mpv may have gone since then. Home counts while it starts.
+            // mpv may have gone since the last video. Home counts from the
+            // moment that this one was asked for.
             let error = start(&mut player, shared);
             let mut home = false;
             while let Some(event) = player.poll_event() {
@@ -271,6 +270,8 @@ fn worker(queue: &Receiver<Session>, shared: &Shared, config: Config, ctx: &egui
         if let Exit::Failed(why) = &exit {
             tv_platform::log!("playback failed: {why}");
         }
+        // What this video left behind is not for the next one.
+        while player.poll_event().is_some() {}
         *shared.exit() = Some(exit);
         shared.active.store(false, Ordering::SeqCst);
         ctx.request_repaint();
