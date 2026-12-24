@@ -26,7 +26,7 @@ pub const TOO_SLOW: &str = "YouTube took too long to answer";
 
 pub const TROUBLE: &str = "YouTube has a problem right now. Try again later";
 
-pub const TOO_MANY: &str = "YouTube wants a break. Try again in a few minutes";
+pub const TOO_MANY: &str = "YouTube got too many requests. Try again in a few minutes";
 
 pub const STRANGE: &str = "YouTube didn't answer properly";
 
@@ -64,7 +64,7 @@ pub fn unanswered(e: &ureq::Error) -> String {
 fn refused(status: u16) -> String {
     tv_platform::log!("YouTube request failed: status {status}");
     match status {
-        401 => "YouTube said no (sign in again?)",
+        401 => "YouTube refused the sign-in. Sign in again",
         403 => "YouTube does not allow that",
         429 => TOO_MANY,
         500.. => TROUBLE,

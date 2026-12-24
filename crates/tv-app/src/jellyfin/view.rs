@@ -26,7 +26,7 @@ use tv_ui::widgets::{self, ButtonStyle};
 
 type C = Canvas;
 
-/// Server pictures: URL → cached PNG (`None` = failed), and the URLs the
+/// Server pictures: URL → cached file (`None` = failed), and the URLs the
 /// frame wanted but did not have (the app downloads them).
 pub struct FinPics<'a> {
     pub images: &'a Images,
@@ -87,7 +87,7 @@ fn backdrop_url(server: &str, it: &Item) -> Option<String> {
 /// text floats on it, not so much that the picture is lost.
 const BACKDROP_BLUR: u32 = 6;
 
-/// Card corner radius (Abyss's default is 24 px).
+/// Corner radius of the cards.
 const RADIUS: f32 = 24.0;
 
 /// Space between a row's title and its cards: the focused card lifts and
@@ -193,7 +193,7 @@ fn scroll_to(at: f32, long: f32, total: f32, room: f32) -> f32 {
 }
 
 /// Brand, the pill tab bar (Home · each library · Search; the accent pill slides
-/// with focus) and the account button (Abyss-style).
+/// with focus) and the account button.
 fn header(c: &C, f: &Fin, accounts: &Accounts) {
     let libs = f.header_libraries();
     let tabs = f.tabs(accounts);
@@ -215,8 +215,8 @@ fn header(c: &C, f: &Fin, accounts: &Accounts) {
         .chain(libs.iter().map(|l| l.name.as_str()))
         .chain(std::iter::once("Search"))
         .collect();
-    // The right side first (the account button), so the tabs can keep clear of it: they sit in the
-    // middle of the screen when there is room, else move left.
+    // The account button first, so the tabs can keep clear of it: they sit in
+    // the middle of the screen when there is room, else further left.
     let acct = accounts.active();
     let name = acct.map_or("Account", |a| {
         if a.user_name.is_empty() {
@@ -374,7 +374,7 @@ fn hero_text(c: &C, it: &Item, x: f32, y: f32, w: f32, now_k: f32) {
 }
 
 /// Facts as small frosted pills (episode / year, runtime, age rating,
-/// score), like Abyss's spotlight.
+/// score).
 fn fact_pills(c: &C, it: &Item, x: f32, y: f32, w: f32, k: f32) {
     let a = |v: f32| (v * k) as u8;
     let mut px = x;
@@ -422,7 +422,7 @@ pub fn draw(c: &C, f: &Fin, accounts: &Accounts, settings: &Settings, pics: &Fin
             c,
             f,
             "Server address",
-            "e.g. 192.168.1.20 or jellyfin.lan:8096",
+            "For example 192.168.1.20 or jellyfin.lan:8096",
             osk,
             false,
             now,
@@ -593,7 +593,7 @@ fn draw_rows(
             continue;
         }
         let row_focus = focus == Some(ri);
-        // Rows fade up one after another when the page opens (Abyss).
+        // Rows fade up one after another when the page opens.
         let rise =
             1.0 - (1.0 - list.appear(("fin-row-in", id, ri), 0.35 + 0.1 * ri as f32)).powi(3);
         let y = y + 24.0 * (1.0 - rise);

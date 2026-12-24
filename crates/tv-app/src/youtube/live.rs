@@ -67,7 +67,7 @@ fn lists_search_and_pictures() {
     assert!(!api::suggestions("cica").is_empty());
     let blurred = format!("{}#blur", tile.thumb);
     let picture = pictures::fetch_image(&data().join("cache"), &blurred).unwrap();
-    assert!(tv_ui::images::decode_png(&picture).is_some());
+    assert!(tv_ui::images::decode(&picture).is_some());
 }
 
 /// Opens a small window with sound.

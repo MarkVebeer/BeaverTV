@@ -13,8 +13,8 @@ const BUTTONS_Y: f32 = 330.0;
 const POSTER: (f32, f32) = (150.0, 225.0);
 
 /// A title's page: what it is and the buttons at once, then who made it and
-/// more like it (or what is in the collection) when the server has answered. The page scrolls up for the
-/// posters at the bottom.
+/// more like it (or what is in the collection) when the server has answered.
+/// The page scrolls up for the posters at the bottom.
 pub(super) fn draw_details(c: &C, pics: &FinPics, server: &str, page: &Details, now: f64) {
     let item = &page.item;
     backdrop(c, pics, server, Some(item));

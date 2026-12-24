@@ -113,22 +113,16 @@ pub(super) fn draw_tv_code(c: &C, v: &View, code: &Scan<String>) {
     let line = |y: f32, text: &str, size: f32, color, weight| {
         c.text(640.0, y, Align2::CENTER_CENTER, text, size, color, weight);
     };
-    line(
-        204.0,
-        "Link your phone",
-        28.0,
-        theme::text(),
-        Weight::Semibold,
-    );
+    line(204.0, "Link a phone", 28.0, theme::text(), Weight::Semibold);
     match code {
         Scan::Done(codes) if !codes.is_empty() => {
             for (y, text) in [
                 (
                     252.0,
-                    "In the YouTube app on your phone, open Settings → Watch on TV",
+                    "In the YouTube app on your phone, open Settings › Watch on TV",
                 ),
-                (280.0, "→ Link with TV code, and enter"),
-                (460.0, "Then pick a video on the phone. It plays here."),
+                (280.0, "› Link with TV code, and enter"),
+                (460.0, "Then pick a video on the phone. It plays here"),
             ] {
                 line(y, text, 18.0, theme::text2(), Weight::Regular);
             }

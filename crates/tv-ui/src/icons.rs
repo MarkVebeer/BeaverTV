@@ -261,6 +261,10 @@ pub fn draw(c: &Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color32)
             }
             c.segment(at(-0.45, 0.33), at(0.45, 0.33), w, color);
         }
+        "person" => {
+            c.ring(cx, cy - 0.4 * u, 0.4 * u, w, color);
+            c.polyline(&arc(cx, cy + 0.9 * u, 0.7 * u, PI, 2.0 * PI, 14), w, color);
+        }
         "phone" => {
             let (x0, y0) = at(-0.5, -0.95);
             c.outline(c.r(x0, y0, 1.0 * u, 1.9 * u), 0.22 * u, w, color);

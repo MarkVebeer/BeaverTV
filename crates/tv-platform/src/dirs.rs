@@ -53,8 +53,7 @@ fn adopt(old: &Path, new: &Path) {
     }
 }
 
-/// Short-lived files (request headers): the user's
-/// own temp folder.
+/// Short-lived files: the user's own temp folder.
 pub fn runtime_dir() -> PathBuf {
     std::env::temp_dir()
 }

@@ -248,7 +248,7 @@ impl Moonlight {
             let name = host.map_or_else(|| "The PC".into(), |h| h.name);
             tv_platform::log!("Moonlight: no picture from {name}, answers: {on}");
             Msg::Say(if on {
-                format!("{name} did not start {game}. Please try again")
+                format!("{name} did not start {game}. Try again")
             } else {
                 format!("{name} does not answer. Is it turned on?")
             })
@@ -323,7 +323,7 @@ impl Section for Moonlight {
         let looked = effects.contains(&Effect::Refresh);
         let leave = self.carry_out(ctx, effects);
         if missing && looked && !self.state.installed {
-            self.say("Moonlight is still not there. Install it first");
+            self.say("Moonlight is still not installed");
         }
         if leave { Flow::Leave } else { Flow::Stay }
     }

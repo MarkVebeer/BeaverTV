@@ -1,4 +1,4 @@
-//! Catfyn's "Next episode" card: which episode comes next, when
+//! The "Next episode" card: which episode comes next, when
 //! the card shows, and what the countdown, Cancel and "Are you still
 //! watching?" do. Pure logic; the player's reporter thread feeds it the
 //! position and the card's button presses and carries out what it returns.

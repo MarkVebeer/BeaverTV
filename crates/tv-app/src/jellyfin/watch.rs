@@ -998,7 +998,7 @@ fn thumbnail(cache: &Path, next: &Item, osd_width: f64) -> Option<Thumbnail> {
     let server::Picture::Here(png) = server::fetch_image(cache, &jf::still_url(next)) else {
         return None;
     };
-    let mut pixels = tv_ui::images::decode_png(&png)?
+    let mut pixels = tv_ui::images::decode(&png)?
         .resize_to_fill(width, height, image::imageops::FilterType::Triangle)
         .to_rgba8()
         .into_raw();

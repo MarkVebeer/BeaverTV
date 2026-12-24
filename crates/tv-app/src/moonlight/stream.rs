@@ -120,7 +120,7 @@ fn run(shared: &Arc<Shared>, window: isize, mut command: Command, ctx: &egui::Co
         _ if shared.home.load(Ordering::SeqCst) => Exit::Home,
         Err(e) => Exit::Failed(format!("Lost track of Moonlight ({e})")),
         Ok(Some(status)) if crashed(status) && !shared.stop.load(Ordering::SeqCst) => {
-            Exit::Failed("Moonlight stopped working. Please try again".into())
+            Exit::Failed("Moonlight stopped working. Try again".into())
         }
         Ok(_) => Exit::Back,
     }

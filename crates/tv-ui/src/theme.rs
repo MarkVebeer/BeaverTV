@@ -1,11 +1,9 @@
 //! Shared visual tokens and global egui setup.
 //!
-//! Design direction: **dark glass**. A deep
-//! obsidian backdrop lit by soft colour glows; translucent "glass"
-//! surfaces with hairline borders; pill-shaped controls; focus = a lift,
-//! brighter glass, a bright specular ring and a coloured bloom underneath;
-//! one accent colour (`accent` in settings.conf) for selection,
-//! progress and blooms. Calm, label-first copy, no marketing sentences.
+//! The look is dark glass: a deep backdrop lit by soft glows, translucent
+//! surfaces with thin borders, and round controls. What has focus is lifted
+//! and brighter, with a ring around it and a glow below. One accent colour is
+//! for selection, progress and glows.
 //!
 //! Colours are built with [`rgba`] from `(r, g, b)` tuples. Never derive a
 //! new colour from `Color32::r()/g()/b()` of a translucent colour: egui

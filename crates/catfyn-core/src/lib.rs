@@ -1,6 +1,6 @@
-//! Catfyn's logic, independent of the window: the Jellyfin API, the
-//! screens' state, the player (mpv) and the on-screen keyboard. Everything
-//! here is unit-tested without a display or a server.
+//! The Jellyfin section's logic, without a window: the Jellyfin API and the
+//! screens' state. Everything here is unit-tested without a display or a
+//! server.
 
 pub mod env;
 pub mod fin;

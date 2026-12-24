@@ -117,8 +117,8 @@ impl Canvas {
         // egui feathers a shadow by offsetting the outline inwards by half
         // the blur: when that is more than the element's half-height (or
         // more than the corner radius) the inner path folds over and
-        // draws thin diagonal lines out of the corners (seen on the TV at
-        // 300 %). Keep the blur within the element and round the
+        // draws thin diagonal lines out of the corners when the screen is
+        // scaled up a lot. Keep the blur within the element and round the
         // corners at least as much as the feather.
         let (w, h) = self.dsize(rect);
         let blur = blur.min(w.min(h) * 0.9);
@@ -199,8 +199,7 @@ impl Canvas {
 
     /// Soft radial glow (vertex-coloured triangle fan; no textures).
     /// `radius` in design units, `alpha` at the centre. A Gaussian falloff
-    /// in many fine rings, so the light has no visible edge or banding
-    /// (the old five-ring glow looked "toy-like").
+    /// in many fine rings, so the light has no visible edge or banding.
     pub fn glow(&self, x: f32, y: f32, radius: f32, color: Rgb, alpha: u8) {
         self.glow_ellipse(x, y, radius, radius, 0.0, color, alpha);
     }
@@ -464,8 +463,9 @@ impl Canvas {
         c
     }
 
-    /// The backdrop at time `t` (seconds): the light bands drift
-    /// and turn slowly so the screen is never a still picture. Periods are long and unrelated, so it never visibly loops.
+    /// The backdrop at time `t` (seconds): the light bands drift and
+    /// turn slowly, so the screen is never a still picture. Their periods are
+    /// long and unrelated, so it never visibly loops.
     pub fn background_at(&self, tint: Option<Rgb>, glow: bool, t: f64) {
         self.vgradient(
             self.screen,

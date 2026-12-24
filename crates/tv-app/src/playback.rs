@@ -221,7 +221,6 @@ impl Playback {
 }
 
 fn key_name(action: Action) -> Option<&'static str> {
-    #[allow(unreachable_patterns)]
     Some(match action {
         Action::Up => "UP",
         Action::Down => "DOWN",
@@ -303,10 +302,10 @@ fn font_args() -> std::io::Result<[String; 2]> {
 }
 
 /// The sentence for the TV when mpv did not start. The log has the reason.
-fn no_player(e: &std::io::Error) -> String {
+pub fn no_player(e: &std::io::Error) -> String {
     let what = match e.kind() {
-        std::io::ErrorKind::NotFound => "is missing. Please install BeaverTV again",
-        _ => "did not start. Please try again",
+        std::io::ErrorKind::NotFound => "is missing. Install BeaverTV again",
+        _ => "did not start. Try again",
     };
     format!("The video player {what}")
 }
@@ -392,10 +391,10 @@ mod tests {
     #[test]
     fn without_a_working_mpv_there_is_a_sentence() {
         let missing = exit_with(r"C:\no-such-folder\mpv.exe");
-        let text = "The video player is missing. Please install BeaverTV again";
+        let text = "The video player is missing. Install BeaverTV again";
         assert_eq!(missing, Exit::Failed(text.into()));
         let broken = exit_with(r"C:\Windows\System32\whoami.exe");
-        let text = "The video player did not start. Please try again";
+        let text = "The video player did not start. Try again";
         assert_eq!(broken, Exit::Failed(text.into()));
     }
 }

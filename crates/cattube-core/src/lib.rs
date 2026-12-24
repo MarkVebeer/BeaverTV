@@ -1,6 +1,6 @@
-//! The YouTube section's logic, without a window: YouTube's TV interface, the
-//! screens' state, the player (mpv) and the on-screen keyboard. Everything
-//! here is unit-tested without a display or a network.
+//! The YouTube section's logic, without a window: YouTube's TV interface and
+//! the screens' state. Everything here is unit-tested without a display or a
+//! network.
 
 pub mod account;
 pub mod community;

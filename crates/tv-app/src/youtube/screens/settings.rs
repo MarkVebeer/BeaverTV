@@ -140,7 +140,7 @@ pub(super) fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
             ),
             SettingRow::Codec => (
                 "Preferred codec".into(),
-                "VP9 suits most TVs; AV1 needs newer graphics".into(),
+                "VP9 suits most PCs, AV1 needs a newer graphics card".into(),
                 p.codec.label().into(),
                 RowKind::Choice,
                 "media",

@@ -1,4 +1,4 @@
-//! The Jellyfin side of Catfyn: server discovery, sign-in, several
+//! Jellyfin's API: server discovery, sign-in, several
 //! accounts (each may be "incognito": nothing is marked as watched),
 //! library browsing, playback in mpv and watch-progress reporting.
 //!
@@ -236,12 +236,12 @@ pub struct Account {
     pub server_id: String,
 }
 
-/// All Catfyn accounts (`accounts.conf` in [`crate::env::config_dir`]).
+/// All accounts (`accounts.conf` in [`crate::env::config_dir`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Accounts {
     pub device_id: String,
     pub list: Vec<Account>,
-    /// The account Catfyn opens with.
+    /// The account in use.
     pub active: usize,
 }
 
@@ -328,7 +328,7 @@ impl Accounts {
     pub fn to_conf(&self) -> String {
         let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
         let mut s = format!(
-            "# Catfyn accounts (contains sign-in tokens)\ndevice_id = {}\nactive = {}\n",
+            "# Jellyfin accounts (contains sign-in tokens)\ndevice_id = {}\nactive = {}\n",
             self.device_id, self.active
         );
         for a in &self.list {
@@ -367,7 +367,7 @@ pub fn is_token_like(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `config` is Catfyn's config folder ([`crate::env::config_dir`]).
+/// `config` is the config folder ([`crate::env::config_dir`]).
 pub fn accounts_path(config: &Path) -> PathBuf {
     config.join("accounts.conf")
 }
@@ -761,7 +761,7 @@ pub fn parse_external_subs(a: &Account, body: &str) -> Vec<ExternalSub> {
 }
 
 /// The user's subtitle setting on the server (Jellyfin's "Subtitle mode").
-/// Catfyn follows it, like the other Jellyfin clients.
+/// The app follows it, like the other Jellyfin clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SubMode {
     /// Jellyfin "Default"/"Smart": subtitles in the preferred language when
@@ -1279,7 +1279,7 @@ pub fn parse_items(text: &str) -> Result<Vec<Item>> {
 }
 
 /// Libraries worth showing (video ones; music/books/photos are not
-/// something Catfyn plays).
+/// something the app plays).
 pub fn video_libraries(views: Vec<Item>) -> Vec<Item> {
     views
         .into_iter()
@@ -1294,7 +1294,7 @@ pub fn video_libraries(views: Vec<Item>) -> Vec<Item> {
 
 // -------------------------------------------------------------------- cache
 
-/// `images/<hash>.png` in Catfyn's cache folder `cache`
+/// `images/<hash>.png` in the cache folder `cache`
 /// ([`crate::env::cache_dir`]) for an image URL (FNV-1a).
 pub fn image_cache_path(cache: &Path, url: &str) -> PathBuf {
     let mut h: u64 = 0xcbf29ce484222325;

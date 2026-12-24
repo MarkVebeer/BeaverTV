@@ -47,14 +47,14 @@ impl SettingGroup {
             Self::Video => "Video",
             Self::Playback => "Playback",
             Self::SponsorBlock => "SponsorBlock",
-            Self::Phone => "Phone remote",
+            Self::Phone => "Phone",
             Self::About => "About",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Accounts => "play",
+            Self::Accounts => "person",
             Self::Video => "display",
             Self::Playback => "play",
             Self::SponsorBlock => "check",

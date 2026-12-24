@@ -1,8 +1,9 @@
-//! Catfyn's screens and navigation, as a pure state machine.
+//! The screens of the Jellyfin section and the way between them, without any
+//! drawing or network.
 //!
-//! The app owns one [`Fin`]. Input goes to
-//! [`Fin::handle`], which returns [`FinEffect`]s the GUI performs (network
-//! jobs, playback) and feeds back with the `on_*` methods. Drawing lives in
+//! The app owns one [`Fin`]. Input goes to [`Fin::handle`], which returns
+//! [`FinEffect`]s for the app to carry out (requests, playback). What came of
+//! them goes back in with the `on_*` methods. Drawing lives in
 //! the app's `jellyfin/view.rs`; the Jellyfin API is in [`crate::jellyfin`].
 //!
 //! Screens (a stack; Back pops; Browse is always the lowest one):
@@ -16,13 +17,13 @@
 //!           above the open tab's page. Home: Continue watching · Next up ·
 //!           Libraries · Latest in <library>… A library: a poster grid.
 //!           Search: an on-screen keyboard above rows of results. Up from the
-//!           first row and Back go to the bar; Back there closes Catfyn
+//!           first row and Back go to the bar; Back there leaves
 //! Series    watched switch · seasons row · episode list
 //! Details   buttons (Resume / Play from start, watched, favorite, Go to
 //!           series) · cast · More like this. A collection: Play (the next
 //!           film of it), watched, favorite · its titles
 //! Settings  accounts (OK = options: use, incognito, sign out), Add
-//!           account, next-episode autoplay and countdown
+//!           an account, next-episode autoplay and countdown
 //! ```
 
 mod details;
@@ -104,7 +105,7 @@ pub enum FinEffect {
         item: Box<Item>,
         from_start: bool,
     },
-    /// Plex: get a code for plex.tv/link (the shell then waits for it to be
+    /// Plex: get a code for plex.tv/link (the app then waits for it to be
     /// entered and answers with [`Fin::on_plex_linked`]).
     PlexPin,
     /// Stop waiting for the code (left the screen).
@@ -127,7 +128,7 @@ pub enum FinEffect {
     CountdownStep(i8),
     /// Settings: the way intros are skipped, the one before (-1) / the next.
     SkipStep(i8),
-    /// Leave Catfyn.
+    /// Back to the home screen.
     Close,
     Toast(String),
 }
@@ -191,8 +192,7 @@ pub enum Screen {
         index: usize,
     },
     Details(Box<Details>),
-    /// Catfyn's settings: the
-    /// accounts, "Add account", then playback (the [`SETTINGS_AUTOPLAY`]
+    /// The settings: the accounts, "Add an account", then playback (the [`SETTINGS_AUTOPLAY`]
     /// to [`SETTINGS_SKIP`] rows after the accounts).
     Settings {
         index: usize,
@@ -277,7 +277,7 @@ pub fn quick_actions(code: &Scan<String>) -> &'static [&'static str] {
 
 pub const ACCOUNT_OPTIONS: [&str; 3] = ["Use this account", "Incognito", "Sign out"];
 
-/// Settings rows after the accounts: Add account, then playback.
+/// Settings rows after the accounts: "Add an account", then playback.
 pub const SETTINGS_ADD: usize = 0;
 pub const SETTINGS_AUTOPLAY: usize = 1;
 pub const SETTINGS_COUNTDOWN: usize = 2;
@@ -314,7 +314,7 @@ pub struct Fin {
 }
 
 impl Fin {
-    /// Open Catfyn: Browse when an account exists, else Connect (and look
+    /// Open the section: Browse when an account exists, else Connect (and look
     /// for servers right away).
     pub fn open(accounts: &Accounts) -> (Self, Vec<FinEffect>) {
         let mut f = Fin {
@@ -1413,8 +1413,7 @@ impl Fin {
         }
     }
 
-    /// Sign-in finished. On success the caller has stored the account;
-    /// Catfyn goes to Browse.
+    /// Sign-in finished. On success the caller has stored the account.
     pub fn on_login(&mut self, result: Result<(), String>) -> Vec<FinEffect> {
         match result {
             Ok(()) => {

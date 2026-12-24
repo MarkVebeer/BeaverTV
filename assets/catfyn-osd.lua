@@ -1,6 +1,4 @@
--- TV-style player controls for Catfyn's player (mpv): OK brings the
--- controls, OK again pauses, like a normal TV player. Loaded by Catfyn
--- with --script.
+-- The control bar over a Jellyfin video. The app loads it into mpv.
 --
 --   controls hidden:  OK / Up / Down  show the controls (Pause focused)
 --                     Left / Right    scrub 10 s back / forward
@@ -23,7 +21,7 @@
 --   `script-message catfyn-quality HEIGHT MBPS`. It says what is picked with the
 --   same message, and with `catfyn-sounds [INDEX LABEL LANG yes|no]…` which
 --   sounds there are when the video that plays has only one of them.
---   Next episode: Catfyn's player loop decides everything (when
+--   Next episode: the app decides everything (when
 --   the credits start, the countdown, "Are you still watching?") and tells
 --   this script what to draw with `script-message-to catfyn_osd
 --   catfyn-card next LABEL LEFT [THUMB W H] | count LEFT | still LABEL

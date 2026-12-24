@@ -16,7 +16,7 @@ use super::prefs::Autoplay;
 use super::rescue::{Remedy, Rescue, SeekWatch, Slowness, lower};
 use super::sync;
 use super::{api, http, links, tools};
-use crate::playback::{Exit, wait_for};
+use crate::playback::{Exit, no_player, wait_for};
 use crate::skip::{self, Skipper, Step};
 use cattube_core::player::{self, Codec};
 use cattube_core::youtube::{self as yt, Tile};
@@ -49,7 +49,7 @@ const REMIND: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(250);
 
 const OFFLINE: &str = "No internet connection. Waiting for it…";
-const NOT_LOADED: &str = "Could not load the video. Your place is saved.";
+const NOT_LOADED: &str = "Could not load the video. Your place is saved";
 
 /// Everything a visit needs, copied from the app when it starts.
 #[derive(Clone)]
@@ -205,7 +205,7 @@ fn load(player: &mut Player, s: &Session, tile: &Tile, start: f64) -> Result<u64
     player
         .play(Media::Url(&tile.watch_url()), &options)
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "mpv is not installed".to_string(),
+            std::io::ErrorKind::NotFound => no_player(&e),
             _ => NOT_LOADED.to_string(),
         })
 }
@@ -226,13 +226,13 @@ fn wait_open(player: &Player, id: u64, s: &Session, tile: &Tile) -> Result<(), N
                 return Err(NotOpen::Failed(why.unwrap_or(NOT_LOADED).into()));
             }
             Some(Event::Exited) => {
-                return Err(NotOpen::Failed("The player closed by itself.".into()));
+                return Err(NotOpen::Failed("The player closed by itself".into()));
             }
             _ => {}
         }
     }
     Err(NotOpen::Failed(
-        "The player took too long to start the video.".into(),
+        "The player took too long to start the video".into(),
     ))
 }
 
@@ -620,7 +620,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                 s.crashes += 1;
                 tv_platform::log!("mpv went away in {} at {:.0} s", cur.id, place.0);
                 if s.crashes >= CRASHES {
-                    return Err("The player closed by itself. Your place is saved.".into());
+                    return Err("The player closed by itself. Your place is saved".into());
                 }
                 // A new mpv goes on from here.
                 (s.first, s.start, s.queue) = (cur, place.0, queue);
@@ -835,7 +835,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                             continue;
                         }
                         ended.positions.push((cur.id.clone(), place.0, place.1));
-                        return Err("No internet connection. Your place is saved.".into());
+                        return Err("No internet connection. Your place is saved".into());
                     }
                     match rescue.next(place.0, playing_height(&mpv, height)) {
                         Remedy::Again => mpv.show("Stream interrupted. Trying again…"),
@@ -847,7 +847,7 @@ fn follow(player: &mut Player, s: &mut Session, ended: &mut Ended) -> Result<Exi
                             ended.positions.push((cur.id.clone(), place.0, place.1));
                             let why = links::reason(&s.data, &cur.id);
                             return Err(why
-                                .unwrap_or("Stream interrupted. Your place is saved.")
+                                .unwrap_or("Stream interrupted. Your place is saved")
                                 .into());
                         }
                     }

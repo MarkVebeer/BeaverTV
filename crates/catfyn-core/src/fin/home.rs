@@ -36,8 +36,7 @@ fn same_series(a: &Item, b: &Item) -> bool {
 }
 
 /// Continue watching lists each series once (its most recently played
-/// episode, which the server lists first); half-watched movies all stay
-/// ("same series, multiple half-played episodes all show up").
+/// episode, which the server lists first). Half-watched movies all stay.
 pub fn one_per_series(items: &[Item]) -> Vec<Item> {
     let mut v: Vec<Item> = Vec::new();
     for i in items {

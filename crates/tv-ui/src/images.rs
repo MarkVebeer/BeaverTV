@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// Largest side kept in memory; bigger pictures (backdrops) are scaled down by box averaging.
+/// Largest side kept in memory. Bigger pictures (backdrops) are scaled down.
 const MAX_SIDE: u32 = 1600;
 const TEXTURE_BUDGET: usize = 256 * 1024 * 1024;
 /// Pictures bigger than this many bytes are decoded on a worker thread, so
@@ -25,9 +25,9 @@ pub struct Images {
     cache: RefCell<HashMap<String, Option<TextureHandle>>>,
     touched: RefCell<HashMap<String, u64>>,
     clock: Cell<u64>,
-    /// Big PNGs being decoded right now (shared with the worker threads).
+    /// Big pictures being decoded right now (shared with the worker threads).
     pending: Arc<Mutex<HashSet<String>>>,
-    /// Big PNGs decoded by worker threads, waiting to become textures.
+    /// Big pictures decoded by worker threads, waiting to become textures.
     decoded: Decoded,
 }
 
@@ -50,10 +50,9 @@ impl Images {
             .and_then(|t| t.as_ref().map(|t| t.size()))
     }
 
-    /// Texture for a PNG (or SVG) file, loading it on first use. An SVG
-    /// returns `None` until its PNG has been rendered in the background.
-    /// Artwork always decodes on a worker. Full-screen art keeps its 4K pixels;
-    /// small cards use a smaller texture from the same cached source file.
+    /// Texture for a poster or a backdrop, decoded on a worker thread. Until
+    /// then it is `None`. Full-screen art keeps its 4K pixels, small cards use
+    /// a smaller texture of the same file.
     pub fn get_art(
         &self,
         ctx: &egui::Context,
@@ -123,7 +122,7 @@ impl Images {
                 self.decode_later(ctx, &key, file, max_side);
                 return None;
             }
-            None => load_png(&file, max_side),
+            None => load(&file, max_side),
         };
         let tex = img.map(|img| ctx.load_texture(&key, img, TextureOptions::LINEAR));
         let id = tex.as_ref().map(|t| t.id());
@@ -143,7 +142,7 @@ impl Images {
         let path = path.to_string();
         std::thread::spawn(move || {
             // A file that trips the decoder must not keep its place for good.
-            let img = std::panic::catch_unwind(|| load_png(&file, max_side)).unwrap_or(None);
+            let img = std::panic::catch_unwind(|| load(&file, max_side)).unwrap_or(None);
             {
                 let mut ready = decoded.lock().unwrap_or_else(|e| e.into_inner());
                 if ready.len() >= 4
@@ -163,7 +162,7 @@ impl Images {
 }
 
 /// Apply dimension limits before allocating the decoded pixel buffer.
-pub fn decode_png(path: &str) -> Option<image::DynamicImage> {
+pub fn decode(path: &str) -> Option<image::DynamicImage> {
     // By content: a downloaded picture's name does not always tell its format.
     let mut reader = image::ImageReader::open(path)
         .ok()?
@@ -176,8 +175,8 @@ pub fn decode_png(path: &str) -> Option<image::DynamicImage> {
     reader.decode().ok()
 }
 
-fn load_png(path: &str, max_side: u32) -> Option<ColorImage> {
-    let img = decode_png(path)?.into_rgba8();
+fn load(path: &str, max_side: u32) -> Option<ColorImage> {
+    let img = decode(path)?.into_rgba8();
     let (w, h) = img.dimensions();
     let (w, h, px) = shrink(w, h, img.into_raw(), max_side);
     Some(ColorImage::from_rgba_unmultiplied(
@@ -284,8 +283,8 @@ mod artwork_cache_tests {
         ));
         let pixels = vec![150u8; 3840 * 16 * 4];
         image::save_buffer(&path, &pixels, 3840, 16, image::ExtendedColorType::Rgba8).unwrap();
-        let full = load_png(path.to_str().unwrap(), 3840).unwrap();
-        let small = load_png(path.to_str().unwrap(), 1600).unwrap();
+        let full = load(path.to_str().unwrap(), 3840).unwrap();
+        let small = load(path.to_str().unwrap(), 1600).unwrap();
         assert_eq!(full.size, [3840, 16]);
         assert!(small.size[0] <= 1600);
         std::fs::remove_file(path).unwrap();

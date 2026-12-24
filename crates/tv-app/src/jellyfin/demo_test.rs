@@ -125,7 +125,8 @@ fn jellyfin_demo_changes_the_quality() {
         (61.0..80.0).contains(&r.number("time-pos"))
     });
     let before = remote.path();
-    // The bar closes by itself. Less bandwidth: from 720p up to the first row, and Back takes it.
+    // The bar closes by itself. Less bandwidth: from 720p up to the first row,
+    // and Back takes it.
     std::thread::sleep(Duration::from_secs(5));
     remote.press("ENTER RIGHT RIGHT RIGHT RIGHT ENTER UP UP UP");
     remote.press("LEFT LEFT LEFT LEFT LEFT LEFT LEFT LEFT LEFT LEFT ESC");

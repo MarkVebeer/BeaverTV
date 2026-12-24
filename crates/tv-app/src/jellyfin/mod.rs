@@ -687,7 +687,7 @@ impl Section for Jellyfin {
         view::draw(c, &self.fin, &self.accounts, &self.settings, &pictures, now);
         self.fetch_pictures();
         if self.playback.active() {
-            widgets::toast(c, "Opening player…  Back to cancel", 1.0);
+            widgets::toast(c, "Opening the video… Back to cancel", 1.0);
         } else if let Some((text, until)) = &self.toast {
             let left = until
                 .saturating_duration_since(Instant::now())

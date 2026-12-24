@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 /// How much longer to wait when YouTube says that we ask too often.
 const SLOWER: Duration = Duration::from_secs(5);
 
+/// The sign-in cannot work before this app knows YouTube's new page.
+fn changed(what: &str) -> String {
+    tv_platform::log!("YouTube's TV {what} has changed");
+    "YouTube has changed its sign-in. Look for an update in the menu".into()
+}
+
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
 /// The YouTube TV app's sign-in client, cached for a day between runs.
@@ -31,9 +37,9 @@ fn client() -> Result<Client, String> {
         return Ok(c);
     }
     let page = request(account::TV_PAGE, None, None)?;
-    let js = account::base_js_path(&page).ok_or("YouTube's TV page has changed")?;
+    let js = account::base_js_path(&page).ok_or_else(|| changed("page"))?;
     let base = request(&format!("https://www.youtube.com{js}"), None, None)?;
-    let c = account::parse_client(&base).ok_or("YouTube's TV app has changed")?;
+    let c = account::parse_client(&base).ok_or_else(|| changed("app"))?;
     let text = format!(
         "{{\"saved_at\":{},\"id\":{},\"secret\":{}}}",
         now(),
@@ -124,7 +130,7 @@ fn wait_at(
             return Err("Cancelled".into());
         }
         if started.elapsed() > Duration::from_secs(code.expires_in) {
-            return Err("The code is too old now".into());
+            return Err("The code has expired".into());
         }
         // Without internet the code still works. It may be back next time.
         let Ok(reply) = ask(url, &account::poll_body(client, &code.device_code)) else {
@@ -142,7 +148,7 @@ fn wait_at(
                 refresh: Some(refresh),
             } => Ok((refresh, access, now() + expires_in)),
             TokenReply::Denied => Err("The sign-in was refused on the phone".into()),
-            TokenReply::Expired | TokenReply::Invalid => Err("The code is too old now".into()),
+            TokenReply::Expired | TokenReply::Invalid => Err("The code has expired".into()),
             _ => Err("YouTube didn't keep the sign-in".into()),
         };
     }

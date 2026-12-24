@@ -77,16 +77,16 @@ enum Step {
     Failed(&'static str),
 }
 
-const AGAIN: &str = "Pairing failed. Please try again.";
+const AGAIN: &str = "Pairing failed. Try again";
 
 fn step(line: &str) -> Option<Step> {
     let has = |text: &str| line.contains(text);
     if has("Pairing with server generation") {
         Some(Step::Waiting)
     } else if has("Incorrect PIN") {
-        Some(Step::Failed("That code was wrong. Please try again."))
+        Some(Step::Failed("That code was wrong. Try again"))
     } else if has("already pairing") {
-        Some(Step::Failed("The PC is still busy with another pairing."))
+        Some(Step::Failed("The PC is still busy with another pairing"))
     } else if has("Executing request") && has("phrase=pairchallenge") {
         Some(Step::Last)
     } else if has("Failed pairing")
@@ -220,7 +220,7 @@ mod tests {
             ),
             (
                 "Qt Critical: Incorrect PIN",
-                Some(Step::Failed("That code was wrong. Please try again.")),
+                Some(Step::Failed("That code was wrong. Try again")),
             ),
             (
                 "Qt Critical: Failed pairing at stage #3",

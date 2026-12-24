@@ -1,4 +1,4 @@
-//! Where Catfyn keeps its files, and small environment helpers.
+//! Where the Jellyfin section keeps its files.
 
 use std::path::PathBuf;
 

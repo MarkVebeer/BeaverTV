@@ -23,8 +23,8 @@ use crate::scan::Scan;
 use crate::settings::{SettingRow, setting_groups, setting_rows};
 use crate::youtube::{Details, Kind, Page, Rating, Shelf, Tile, feeds};
 
-/// The tabs, in order. Signed out, only Home (trending-ish results from
-/// YouTube's own nudge) and Search work; the others ask to sign in.
+/// The tabs, in order. Signed out, only Home (what is popular) and Search
+/// work. The others ask to sign in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Home,
@@ -168,7 +168,7 @@ pub enum Screen {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(String),
-    /// Other recommendations for Home, please; answer with `on_refreshed`.
+    /// Get other recommendations for Home. Answer with `on_refreshed`.
     Refresh,
     /// More rows of a page.
     LoadMore {

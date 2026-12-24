@@ -96,7 +96,7 @@ pub(super) fn draw_quick_connect(
             );
             line(
                 288.0,
-                "Settings, Quick Connect",
+                "Settings › Quick Connect",
                 30.0,
                 theme::accent(),
                 Weight::Semibold,

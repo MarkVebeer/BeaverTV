@@ -10,7 +10,7 @@ use tv_ui::theme::{self, Weight};
 use tv_ui::widgets::{self, ListRow, RowKind};
 
 /// The settings: the accounts (each opens Use / Incognito / Sign out),
-/// "Add account", and playback. Only what someone changes in a media app.
+/// "Add an account", and playback. Only what someone changes in a media app.
 pub(super) fn draw_settings(
     c: &C,
     accounts: &Accounts,
@@ -76,7 +76,7 @@ pub(super) fn draw_settings(
         y,
         accs + fin::SETTINGS_ADD,
         &ListRow {
-            title: "Add account",
+            title: "Add an account",
             subtitle: "",
             value: "",
             kind: Some(RowKind::Action),

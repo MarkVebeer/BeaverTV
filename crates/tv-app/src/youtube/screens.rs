@@ -363,7 +363,7 @@ fn header(c: &C, v: &View, focus: Option<usize>) {
     );
 }
 
-/// Other recommendations, please. The arrow turns while they load.
+/// The button for other recommendations. The arrow turns while they load.
 fn refresh_button(c: &C, x: f32, y: f32, focused: bool, v: &View) {
     const SIZE: f32 = 48.0;
     let rect = c.r(x, y, SIZE, SIZE);
@@ -741,7 +741,7 @@ fn draw_browse(c: &C, v: &View) {
                 message(
                     c,
                     "Search to get started",
-                    "Sign in (the button at the top right) for your recommendations and subscriptions",
+                    "Sign in at the top right for your recommendations and subscriptions",
                 );
             } else {
                 message(c, "Nothing here yet", "");
@@ -815,7 +815,7 @@ pub fn draw_waiting(c: &C, v: &View, tile: &Tile) {
         );
         line(
             312.0,
-            "Only the first time. Then your video starts by itself.",
+            "Only the first time. Then your video starts by itself",
             18.0,
             theme::text2(),
             Weight::Regular,

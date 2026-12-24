@@ -504,7 +504,7 @@ impl State {
     pub fn on_closed(&mut self, uuid: &str, ok: bool, then: Option<Game>) -> Vec<Effect> {
         self.closing = None;
         if !ok {
-            let text = "The PC did not close it. Please try again.";
+            let text = "The PC did not close it. Try again";
             return vec![Effect::Refresh, Effect::Say(text.into())];
         }
         if let Some(live) = self.live.get_mut(uuid) {
