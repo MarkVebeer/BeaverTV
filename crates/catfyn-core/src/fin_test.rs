@@ -1,5 +1,6 @@
 //! `fin.rs` with made-up titles.
 
+use super::home::CONTINUE;
 use super::*;
 use Action::*;
 

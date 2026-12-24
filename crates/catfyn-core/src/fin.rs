@@ -3,7 +3,7 @@
 //! The app owns one [`Fin`]. Input goes to
 //! [`Fin::handle`], which returns [`FinEffect`]s the GUI performs (network
 //! jobs, playback) and feeds back with the `on_*` methods. Drawing lives in
-//! the app's `ui` module; the Jellyfin API in [`crate::jellyfin`].
+//! the app's `jellyfin/view.rs`; the Jellyfin API is in [`crate::jellyfin`].
 //!
 //! Screens (a stack; Back pops; Browse is always the lowest one):
 //!
@@ -24,6 +24,14 @@
 //! Settings  accounts (OK = options: use, incognito, sign out), Add
 //!           account, next-episode autoplay and countdown
 //! ```
+
+mod details;
+mod home;
+mod search;
+
+pub use details::{DetailAction, Details, detail_actions};
+pub use home::{HomeData, Row, one_per_series};
+pub use search::Search;
 
 use crate::input::Action;
 #[cfg(test)]
@@ -124,101 +132,6 @@ pub enum FinEffect {
     Toast(String),
 }
 
-/// A row on the Browse screen.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Row {
-    pub title: String,
-    pub items: Vec<Item>,
-    /// Library tiles (wide, text) instead of posters.
-    pub libraries: bool,
-}
-
-impl Row {
-    /// Continue watching and Next up: landscape stills, and OK plays.
-    pub fn continues(&self) -> bool {
-        self.title == CONTINUE || self.title == NEXT_UP
-    }
-}
-
-const CONTINUE: &str = "Continue watching";
-const NEXT_UP: &str = "Next up";
-
-/// Everything the Browse screen shows, loaded in one go.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct HomeData {
-    pub resume: Vec<Item>,
-    pub next_up: Vec<Item>,
-    pub libraries: Vec<Item>,
-    /// Latest items per library (same order as `libraries`).
-    pub latest: Vec<(String, Vec<Item>)>,
-}
-
-fn same_series(a: &Item, b: &Item) -> bool {
-    !a.series_id.is_empty() && a.series_id == b.series_id
-}
-
-/// Continue watching lists each series once (its most recently played
-/// episode, which the server lists first); half-watched movies all stay
-/// ("same series, multiple half-played episodes all show up").
-pub fn one_per_series(items: &[Item]) -> Vec<Item> {
-    let mut v: Vec<Item> = Vec::new();
-    for i in items {
-        if !v.iter().any(|x| same_series(x, i)) {
-            v.push(i.clone());
-        }
-    }
-    v
-}
-
-impl HomeData {
-    /// What is part way through. A switch on an item's page also ends that,
-    /// before the server's new list is here.
-    fn half_watched(&self) -> Vec<Item> {
-        let begun = |i: &&Item| i.position > 0.0 || i.played_pct.is_some_and(|p| p > 0.0);
-        let list: Vec<Item> = self.resume.iter().filter(begun).cloned().collect();
-        one_per_series(&list)
-    }
-
-    /// Next up, without what was marked as watched since.
-    fn unwatched_next(&self) -> Vec<Item> {
-        let list = self.next_up.iter().filter(|i| !i.played);
-        list.cloned().collect()
-    }
-
-    pub fn rows(&self) -> Vec<Row> {
-        let mut v = Vec::new();
-        for (title, items) in [
-            (CONTINUE, self.half_watched()),
-            (NEXT_UP, self.unwatched_next()),
-        ] {
-            if !items.is_empty() {
-                v.push(Row {
-                    title: title.into(),
-                    items,
-                    libraries: false,
-                });
-            }
-        }
-        if !self.libraries.is_empty() {
-            v.push(Row {
-                title: "Libraries".into(),
-                items: self.libraries.clone(),
-                libraries: true,
-            });
-        }
-        for (lib, items) in &self.latest {
-            if !items.is_empty() {
-                v.push(Row {
-                    title: format!("Latest in {lib}"),
-                    items: items.clone(),
-                    libraries: false,
-                });
-            }
-        }
-        v
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInStep {
     User,
@@ -308,137 +221,6 @@ pub struct LibraryPage {
     pub index: usize,
 }
 
-/// The search page. It stays while other tabs are open.
-#[derive(Debug, Clone)]
-pub struct Search {
-    pub osk: Box<Osk>,
-    /// What the server was asked for. Empty: nothing to look for yet.
-    pub asked: String,
-    /// One row for each kind of title. Older results stay until the next ones
-    /// are here.
-    pub results: Scan<Row>,
-    /// What the results are for.
-    shown: String,
-    /// The results have focus, not the keyboard.
-    pub in_results: bool,
-    pub row: usize,
-    pub cols: Vec<usize>,
-}
-
-/// Typing fewer letters than this finds too much.
-const SEARCH_FROM: usize = 2;
-
-impl Search {
-    fn new() -> Self {
-        Self {
-            osk: Box::new(Osk::new(false, "Search")),
-            asked: String::new(),
-            results: Scan::Idle,
-            shown: String::new(),
-            in_results: false,
-            row: 0,
-            cols: Vec::new(),
-        }
-    }
-
-    /// Column with focus in a row of results.
-    pub fn col(&self, row: usize) -> usize {
-        self.cols.get(row).copied().unwrap_or(0)
-    }
-
-    pub fn focused_item(&self) -> Option<&Item> {
-        let row = self.results.items().get(self.row)?;
-        row.items
-            .get(self.col(self.row))
-            .filter(|_| self.in_results)
-    }
-
-    fn are_shown(&self, text: &str) -> bool {
-        self.shown == text && matches!(self.results, Scan::Done(_))
-    }
-
-    /// Look for what is typed, unless its results are here already.
-    fn ask(&mut self, typing: bool) -> Vec<FinEffect> {
-        let text = self.osk.text().trim().to_string();
-        if text.is_empty() || (typing && text.chars().count() < SEARCH_FROM) {
-            self.asked.clear();
-            self.results = Scan::Idle;
-            return vec![];
-        }
-        if typing && self.asked == text {
-            return vec![];
-        }
-        if self.are_shown(&text) && !self.results.items().is_empty() {
-            self.in_results = true;
-            return vec![];
-        }
-        self.asked = text.clone();
-        if !matches!(self.results, Scan::Done(_)) {
-            self.results = Scan::Busy;
-        }
-        vec![FinEffect::Search { text, typing }]
-    }
-
-    /// Move the focus in the results. False when the action is not a move.
-    fn step(&mut self, action: Action) -> bool {
-        let rows = self.results.items();
-        let last = rows
-            .get(self.row)
-            .map_or(0, |r| r.items.len().saturating_sub(1));
-        let col = self.col(self.row);
-        let col = match action {
-            Action::Up if self.row == 0 => {
-                self.in_results = false;
-                return true;
-            }
-            Action::Up => {
-                self.row -= 1;
-                return true;
-            }
-            Action::Down => {
-                self.row = (self.row + 1).min(rows.len().saturating_sub(1));
-                return true;
-            }
-            Action::Left => col.saturating_sub(1),
-            Action::Right => (col + 1).min(last),
-            _ => return false,
-        };
-        self.cols.resize(rows.len(), 0);
-        self.cols[self.row] = col;
-        true
-    }
-
-    /// New results. The same ones again keep the focus on its poster.
-    fn show(&mut self, new: Vec<Row>) {
-        self.in_results &= !new.is_empty();
-        if !self.are_shown(&self.asked) {
-            self.shown = self.asked.clone();
-            self.row = 0;
-            self.cols.clear();
-            self.results = Scan::Done(new);
-            return;
-        }
-        let old = self.results.items();
-        let title = old.get(self.row).map(|r| &r.title);
-        let row = new.iter().position(|r| Some(&r.title) == title);
-        let cols = new
-            .iter()
-            .map(|r| {
-                let Some(i) = old.iter().position(|o| o.title == r.title) else {
-                    return 0;
-                };
-                let id = old[i].items.get(self.col(i)).map(|x| &x.id);
-                let same = r.items.iter().position(|x| Some(&x.id) == id);
-                same.unwrap_or(self.col(i))
-                    .min(r.items.len().saturating_sub(1))
-            })
-            .collect();
-        self.row = row.unwrap_or(0);
-        self.cols = cols;
-        self.results = Scan::Done(new);
-    }
-}
-
 /// The part of a series page with focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeriesArea {
@@ -456,121 +238,6 @@ pub fn series_area(area: SeriesArea, seasons: &Scan<Item>) -> SeriesArea {
     } else {
         area
     }
-}
-
-/// The page of one title. It shows at once with what the card knew; the rest
-/// follows from the server.
-#[derive(Debug, Clone)]
-pub struct Details {
-    pub item: Item,
-    pub button: DetailAction,
-    pub about: About,
-    /// The posters at the bottom: "More like this", or what is in a
-    /// collection.
-    pub titles: Scan<Item>,
-    /// That row has the focus, not the buttons.
-    pub in_titles: bool,
-    pub col: usize,
-}
-
-impl Details {
-    /// The button with focus. Another one may have gone with new data.
-    pub fn focused(&self) -> DetailAction {
-        let actions = self.actions();
-        if actions.contains(&self.button) {
-            self.button
-        } else {
-            actions[0]
-        }
-    }
-
-    /// Everything that the card did not know.
-    fn load(&self) -> Vec<FinEffect> {
-        let (item, id) = (&self.item, self.item.id.clone());
-        let titles = if self.is_collection() {
-            FinEffect::LoadCollection(id.clone())
-        } else {
-            // An episode has nothing like it, its series does.
-            let of = match item.kind() {
-                Kind::Episode | Kind::Season if !item.series_id.is_empty() => &item.series_id,
-                _ => &item.id,
-            };
-            let of = of.clone();
-            FinEffect::LoadSimilar { id: id.clone(), of }
-        };
-        vec![FinEffect::LoadItem(id), titles]
-    }
-
-    pub fn is_collection(&self) -> bool {
-        self.item.kind() == Kind::Collection
-    }
-
-    /// The buttons. A collection can play as soon as its films are here. The
-    /// button is there before, so that the focus does not start on a switch.
-    pub fn actions(&self) -> Vec<DetailAction> {
-        let mut v = detail_actions(&self.item);
-        if self.is_collection() {
-            match &self.titles {
-                Scan::Failed(_) => v.insert(0, DetailAction::Retry),
-                Scan::Done(_) if self.next().is_none() => {}
-                _ => v.insert(0, DetailAction::Play),
-            }
-        }
-        v
-    }
-
-    pub fn label(&self, action: DetailAction) -> &'static str {
-        match self.next() {
-            Some(film) if action == DetailAction::Play => action.label(film),
-            _ => action.label(&self.item),
-        }
-    }
-
-    /// What Play starts in a collection: the first film not watched yet, or
-    /// the first one when all of them are.
-    fn next(&self) -> Option<&Item> {
-        let films = || {
-            let titles = self.titles.items().iter();
-            titles.filter(|i| self.is_collection() && i.playable())
-        };
-        films().find(|i| !i.played).or_else(|| films().next())
-    }
-}
-
-/// A button on a title's page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetailAction {
-    /// Goes on where it stopped.
-    Play,
-    FromStart,
-    Watched,
-    Favorite,
-    Series,
-    Episodes,
-    /// A collection's titles did not load.
-    Retry,
-}
-
-impl DetailAction {
-    pub fn label(self, item: &Item) -> &'static str {
-        match self {
-            Self::Play if resumes(item) => "Resume",
-            Self::Play => "Play",
-            Self::FromStart => "Play from start",
-            Self::Watched if item.played => "Mark as unwatched",
-            Self::Watched => "Mark as watched",
-            Self::Favorite if item.favorite => "Remove from favorites",
-            Self::Favorite => "Favorite",
-            Self::Series => "Go to series",
-            Self::Episodes => "Episodes",
-            Self::Retry => "Try again",
-        }
-    }
-}
-
-/// Far enough in to go on from there.
-fn resumes(item: &Item) -> bool {
-    item.position > 5.0
 }
 
 /// A switch the server has not confirmed yet. The screen shows it already.
@@ -606,25 +273,6 @@ pub fn quick_actions(code: &Scan<String>) -> &'static [&'static str] {
         Scan::Failed(_) => &[QUICK_NEW, QUICK_PASSWORD],
         _ => &[QUICK_PASSWORD],
     }
-}
-
-/// Details buttons for an item.
-pub fn detail_actions(item: &Item) -> Vec<DetailAction> {
-    let mut v = Vec::new();
-    if item.playable() {
-        v.push(DetailAction::Play);
-        if resumes(item) {
-            v.push(DetailAction::FromStart);
-        }
-    }
-    if item.kind() == Kind::Series {
-        v.push(DetailAction::Episodes);
-    }
-    v.extend([DetailAction::Watched, DetailAction::Favorite]);
-    if matches!(item.kind(), Kind::Episode | Kind::Season) && !item.series_id.is_empty() {
-        v.push(DetailAction::Series);
-    }
-    v
 }
 
 pub const ACCOUNT_OPTIONS: [&str; 3] = ["Use this account", "Incognito", "Sign out"];
