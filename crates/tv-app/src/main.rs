@@ -243,6 +243,21 @@ impl log::Log for GraphicsErrors {
     fn flush(&self) {}
 }
 
+/// Vulkan alone at first: loading DirectX 12 and OpenGL beside it takes over a
+/// second and twice the memory. `all`: whatever the PC has. `WGPU_BACKEND`
+/// chooses for a test.
+fn graphics(all: bool) -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::{egui_wgpu, wgpu::Backends};
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    if !all {
+        setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::VULKAN);
+    }
+    egui_wgpu::WgpuConfiguration {
+        wgpu_setup: setup.into(),
+        ..Default::default()
+    }
+}
+
 fn main() -> eframe::Result {
     tv_platform::dirs::adopt_old();
     tv_platform::log::start();
@@ -271,6 +286,7 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_fullscreen(true),
         renderer,
+        wgpu_options: graphics(chosen.is_some()),
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -278,12 +294,17 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(Window::new(cc, single)))),
     );
+    let next = match chosen.as_deref() {
+        None => Some("wgpu"),
+        Some("wgpu") => Some("glow"),
+        Some(_) => None,
+    };
     if let Err(e) = &result
-        && chosen.is_none()
+        && next.is_some()
     {
         // The event loop cannot start twice in one process.
-        tv_platform::log!("wgpu failed ({e}), trying OpenGL");
-        match restart::again(Some("glow")) {
+        tv_platform::log!("the graphics did not start: {e}");
+        match restart::again(next) {
             Ok(()) => return Ok(()),
             Err(e) => tv_platform::log!("the app could not start again: {e}"),
         }

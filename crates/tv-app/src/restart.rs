@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tv_platform::{process, windows};
 
-/// Set to `glow` for OpenGL or `wgpu`. Without it, wgpu runs first.
+/// Set to `glow` for OpenGL, or to `wgpu` for whatever wgpu finds. Without it,
+/// wgpu runs first, with Vulkan only.
 pub const RENDERER: &str = "BEAVERTV_RENDERER";
 /// Followed by the number of the process that this one replaces.
 const AFTER: &str = "--after";
