@@ -225,7 +225,7 @@ fn main() -> eframe::Result {
     if let Some(code) = youtube::links::answer() {
         std::process::exit(code);
     }
-    restart::wait_for_old();
+    restart::prepare();
     let Some(single) = single::claim(TITLE) else {
         tv_platform::log!("the app runs already");
         return Ok(());
