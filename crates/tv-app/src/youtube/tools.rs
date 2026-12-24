@@ -269,14 +269,13 @@ fn check(tool: &Tool, zip: &Path, sums: &str) -> Result<(), String> {
 }
 
 fn unzip(zip: &Path, to: &Path) -> Result<(), String> {
-    let done = SystemRunner
-        .run(&player::unzip_cmd(zip, to))
-        .map_err(|e| e.to_string())?;
-    if done.success() {
-        return Ok(());
-    }
-    tv_platform::log!("tar failed: {}", done.stderr);
-    let said = done.stderr.to_lowercase();
+    let said = match SystemRunner.run(&player::unzip_cmd(zip, to)) {
+        Ok(done) if done.success() => return Ok(()),
+        Ok(done) => format!("{} {}", done.failure_reason(), done.stderr),
+        Err(e) => e.to_string(),
+    };
+    tv_platform::log!("tar failed: {said}");
+    let said = said.to_lowercase();
     Err(
         if said.contains("no space") || said.contains("disk space") {
             download::DISK_FULL.into()
