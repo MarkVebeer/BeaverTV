@@ -331,7 +331,7 @@ mod tests {
         let url = server(&[PENDING, (403, r#"{"error":"access_denied"}"#)]);
         assert!(wait(&url).unwrap_err().contains("refused"));
         let url = server(&[(400, r#"{"error":"expired_token"}"#)]);
-        assert!(wait(&url).unwrap_err().contains("too old"));
+        assert!(wait(&url).unwrap_err().contains("expired"));
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
         let mut old = code(0);
         old.interval = 1;
         let old = wait_at("", &a_client(), &old, &|| true);
-        assert!(old.unwrap_err().contains("too old"));
+        assert!(old.unwrap_err().contains("expired"));
     }
 
     #[test]
