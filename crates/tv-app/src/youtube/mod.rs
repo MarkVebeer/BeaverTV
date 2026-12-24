@@ -117,6 +117,8 @@ pub struct YouTube {
     /// Pictures the last frame wanted but did not have.
     wanted: RefCell<Vec<String>>,
     fetching: HashSet<String>,
+    /// When pictures that failed were last given another chance.
+    pictures_again: Instant,
     toast: Option<(String, Instant)>,
     /// Bumped to stop waiting for a sign-in code.
     sign_in_wait: Arc<AtomicU64>,
@@ -196,6 +198,7 @@ impl YouTube {
             pictures: HashMap::new(),
             wanted: RefCell::new(Vec::new()),
             fetching: HashSet::new(),
+            pictures_again: Instant::now(),
             toast: None,
             sign_in_wait: Arc::new(AtomicU64::new(0)),
             positions: player::load_positions(&data),
@@ -223,6 +226,10 @@ impl YouTube {
             jobs,
         };
         youtube.get_tools(false);
+        // It did not come at the sign-in.
+        for account in youtube.accounts.list.iter().filter(|a| a.name.is_empty()) {
+            youtube.ask_name(account.refresh_token.clone());
+        }
         // Loaded with the app, so the first list is there on opening.
         let c = youtube.ctx();
         for e in youtube.tube.reload(c) {
@@ -253,6 +260,15 @@ impl YouTube {
 
     fn toast(&mut self, text: &str) {
         self.toast = Some((text.to_string(), Instant::now() + TOAST));
+    }
+
+    /// Whose sign-in this is.
+    fn ask_name(&self, refresh: String) {
+        let ctx = self.yt_ctx();
+        self.jobs.spawn(move || {
+            let name = auth::account_name(&ctx, &refresh);
+            Msg::AccountName(refresh, name)
+        });
     }
 
     fn save_accounts(&mut self) {
@@ -395,7 +411,13 @@ impl YouTube {
                         let _ = tx.send(m);
                         rctx.request_repaint();
                     };
-                    let code = match auth::sign_in_code(&device) {
+                    let keep = || wait.load(Ordering::SeqCst) == generation;
+                    let code = auth::sign_in_code(&device);
+                    // A newer code must not be covered by this one.
+                    if !keep() {
+                        return;
+                    }
+                    let code = match code {
                         Ok(c) => c,
                         Err(e) => return send(Msg::SignInCode(Err(e))),
                     };
@@ -405,7 +427,6 @@ impl YouTube {
                         .trim_start_matches("www.")
                         .to_string();
                     send(Msg::SignInCode(Ok((code.user_code.clone(), url))));
-                    let keep = || wait.load(Ordering::SeqCst) == generation;
                     let r = auth::sign_in_wait(&code, &keep);
                     if keep() {
                         send(Msg::SignedIn(r));
@@ -895,11 +916,7 @@ impl YouTube {
                     self.reset_requests();
                     self.save_accounts();
                     self.toast("Signed in");
-                    let yctx = self.yt_ctx();
-                    self.jobs.spawn(move || {
-                        let n = auth::account_name(&yctx, &refresh);
-                        Msg::AccountName(refresh, n)
-                    });
+                    self.ask_name(refresh);
                     let c = self.ctx();
                     for e in self.tube.on_signed_in(Ok(()), c) {
                         self.effect(e);
@@ -1103,6 +1120,11 @@ impl YouTube {
     }
 
     fn fetch_pictures(&mut self) {
+        // The internet may have been away. Only what is on screen loads again.
+        if self.pictures_again.elapsed() > TRY_AGAIN {
+            self.pictures_again = Instant::now();
+            self.pictures.retain(|_, file| file.is_some());
+        }
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         for url in wanted {
             if self.pictures.contains_key(&url)
@@ -1134,15 +1156,23 @@ impl YouTube {
 
     /// The network may be back. The message stays until a list comes.
     fn try_again(&mut self, ctx: &egui::Context) {
-        if !matches!(self.tube.current(), Some(Scan::Failed(_))) {
-            return;
-        }
+        let failed = |page: Option<&Scan<Page>>| {
+            // Asking again does not bring a sign-in back.
+            matches!(page, Some(Scan::Failed(e)) if e != account::SIGNED_OUT)
+        };
+        let id = match self.tube.screen() {
+            Some(Screen::Page {
+                browse_id, page, ..
+            }) if failed(Some(page)) => browse_id.clone(),
+            _ if failed(self.tube.current()) => {
+                self.tube.section.browse_id().unwrap_or_default().into()
+            }
+            _ => return,
+        };
         let left = TRY_AGAIN.saturating_sub(self.tried_again.elapsed());
         if left.is_zero() {
             self.tried_again = Instant::now();
-            if let Some(id) = self.tube.section.browse_id() {
-                self.effect(Effect::Load(id.into()));
-            }
+            self.effect(Effect::Load(id));
         }
         ctx.request_repaint_after(left.max(Duration::from_secs(1)));
     }
@@ -1261,6 +1291,7 @@ impl AppSection for YouTube {
             votes: &self.votes,
             tools: &self.tools,
             step: tools::step(),
+            toast: self.toast.is_some(),
             now,
         };
         match &self.waiting {

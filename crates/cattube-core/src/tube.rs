@@ -16,6 +16,7 @@
 //! Settings   accounts, quality, playback, SponsorBlock
 //! ```
 
+use crate::account::SIGNED_OUT;
 use crate::input::Action;
 use crate::osk::{Edge, Osk, OskEvent};
 use crate::scan::Scan;
@@ -650,6 +651,7 @@ impl Tube {
                 let id = browse_id.clone();
                 match action {
                     Action::Back => self.back(),
+                    Action::Ok if signed_out(Some(page)) => self.sign_in(),
                     Action::Ok if matches!(page, Scan::Failed(_)) => {
                         *page = Scan::Busy;
                         vec![Effect::Load(id)]
@@ -997,7 +999,8 @@ impl Tube {
                         return vec![];
                     }
                     let s = Section::ALL[self.header_index];
-                    if s.needs_sign_in() && !ctx.signed_in {
+                    let again = s == self.section && signed_out(self.current());
+                    if again || (s.needs_sign_in() && !ctx.signed_in) {
                         self.section = s;
                         return self.sign_in();
                     }
@@ -1024,6 +1027,7 @@ impl Tube {
             match action {
                 Action::Up | Action::Back if self.resume_card(ctx) => self.now_playing = true,
                 Action::Up | Action::Back => self.header = true,
+                Action::Ok if signed_out(self.current()) => return self.sign_in(),
                 Action::Ok if matches!(self.current(), Some(Scan::Failed(_))) => {
                     return self.reload(ctx);
                 }
@@ -1342,6 +1346,11 @@ impl Tube {
             }
         }
     }
+}
+
+/// The list did not come because the account's sign-in has ended.
+fn signed_out(page: Option<&Scan<Page>>) -> bool {
+    matches!(page, Some(Scan::Failed(e)) if e == SIGNED_OUT)
 }
 
 /// Search's place in the top bar.
@@ -1870,6 +1879,26 @@ mod tests {
         t.header_index = Section::ALL.len();
         t.handle(Ok, IN, &no);
         assert!(matches!(t.screen(), Some(Screen::Settings { .. })));
+    }
+
+    #[test]
+    fn ok_signs_in_again_when_the_sign_in_has_ended() {
+        let (mut t, _) = Tube::open(IN);
+        let failed = |e: &str| Err(e.to_string());
+        t.on_page(feeds::HOME, failed("No internet"));
+        assert_eq!(
+            t.handle(Action::Ok, IN, &no),
+            [Effect::Load(feeds::HOME.into())]
+        );
+        t.on_page(feeds::HOME, failed(SIGNED_OUT));
+        for header in [true, false] {
+            t.header = header;
+            assert_eq!(t.handle(Action::Ok, IN, &no), [Effect::SignInStart]);
+            assert_eq!(t.handle(Action::Back, IN, &no), [Effect::SignInStop]);
+        }
+        t.open_page("UCx".into());
+        t.on_page("UCx", failed(SIGNED_OUT));
+        assert_eq!(t.handle(Action::Ok, IN, &no), [Effect::SignInStart]);
     }
 
     #[test]

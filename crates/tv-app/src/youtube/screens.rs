@@ -10,7 +10,7 @@
 use super::prefs::Prefs;
 use super::tools::{Ready, Step};
 use crate::skip::Mode;
-use cattube_core::account::Accounts;
+use cattube_core::account::{Accounts, SIGNED_OUT};
 use cattube_core::community;
 use cattube_core::player;
 use cattube_core::scan::Scan;
@@ -92,6 +92,8 @@ pub struct View<'a> {
     pub votes: &'a HashMap<String, (u64, u64)>,
     pub tools: &'a Scan<Ready>,
     pub step: Option<Step>,
+    /// A message shows at the bottom.
+    pub toast: bool,
     pub now: f64,
 }
 
@@ -687,11 +689,16 @@ fn failed(c: &C, e: &str, y: f32) {
         theme::text2(),
         Weight::Medium,
     );
+    let hint = if e == SIGNED_OUT {
+        "Press OK to sign in again"
+    } else {
+        "Press OK to try again"
+    };
     c.text(
         640.0,
         y + 84.0,
         Align2::CENTER_CENTER,
-        "Press OK to try again",
+        hint,
         16.0,
         theme::text3(),
         Weight::Regular,
@@ -750,17 +757,32 @@ fn draw_browse(c: &C, v: &View) {
 /// While yt-dlp and Deno are downloaded for the first time, and when that did
 /// not work.
 fn tools_note(c: &C, v: &View) {
+    if v.toast {
+        return;
+    }
     let note = match (v.tools, &v.step) {
         (Scan::Busy, Some(step)) if step.needed => format!("Getting ready to play. {step}"),
-        (Scan::Failed(e), _) => format!("Videos can't play yet. {e}"),
+        (Scan::Failed(e), _) => format!("Videos can't play yet. {e}. Trying again soon"),
         _ => return,
     };
     let busy = matches!(v.tools, Scan::Busy);
-    let spinner = if busy { 26.0 } else { 0.0 };
-    let w = c.text_width(&note, 14.0, Weight::Regular) + spinner + 32.0;
-    let place = c.r(48.0, 666.0, w, 36.0);
-    c.fill(place, 18.0, theme::rgba(theme::BG_BOTTOM, 235));
-    widgets::busy_line(c, 64.0, 684.0, &note, busy, v.now);
+    let lead = if busy { 30.0 } else { 0.0 };
+    let w = c.text_width(&note, 15.0, Weight::Medium) + lead + 40.0;
+    let place = c.r(48.0, 664.0, w, 40.0);
+    c.fill(place, 20.0, theme::rgba(theme::BG_BOTTOM, 240));
+    c.outline(place, 20.0, 1.0, theme::rgba(theme::WHITE, 30));
+    if busy {
+        widgets::spinner(c, 76.0, 684.0, 8.0, v.now);
+    }
+    c.text(
+        68.0 + lead,
+        684.0,
+        Align2::LEFT_CENTER,
+        &note,
+        15.0,
+        theme::text(),
+        Weight::Medium,
+    );
 }
 
 /// A video waits for yt-dlp.
@@ -1002,11 +1024,16 @@ fn draw_search(
     match results {
         Scan::Busy => widgets::spinner(c, 640.0, 560.0, 18.0, v.now),
         Scan::Failed(e) => {
+            let text = if e == SIGNED_OUT {
+                format!("{e}. Add it again in Settings")
+            } else {
+                e.clone()
+            };
             c.text(
                 64.0,
                 470.0,
                 Align2::LEFT_TOP,
-                e,
+                &text,
                 17.0,
                 theme::text2(),
                 Weight::Medium,
