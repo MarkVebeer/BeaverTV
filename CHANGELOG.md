@@ -2,6 +2,34 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.0.0
+
+This version has no new functions. It makes the app hold up when something goes wrong.
+
+### Changed
+
+- **The first video waits for its tools in plain sight.** YouTube needs two programs, and the app downloads them the first time. The screen now shows how far they are, and the video you picked starts when they are there. When the download fails, the app says why and OK tries again.
+- **Updates show their progress**, and can be tried again when the download fails.
+- Messages say what is wrong and what to do: whether a server is off, slow, has moved, or is not a Jellyfin server, and why a game in Moonlight did not start.
+- Jellyfin: the player shows the series above the name of the episode.
+
+### Fixed
+
+- **A lost connection no longer ends a video.** It waits, and goes on at the same place when the network or the server is back. If that takes too long, your place is kept.
+- **Network trouble never signs you out.** When YouTube or Jellyfin really ended a sign-in, OK signs in again. The Jellyfin server does not have to be added again.
+- **After sleep** the home screen is lit, no button is stuck, and the linked phone and the lists come back by themselves.
+- After a problem with the graphics driver the app starts again by itself, instead of leaving a black window.
+- Leaving a video that is stuck takes no time.
+- Jellyfin: places and watched marks from while the server was away are sent later, as long as the app stays open.
+- Jellyfin: many libraries, seasons or accounts no longer run off the screen.
+- YouTube: a failed update of yt-dlp no longer breaks the one that works. Comments and related videos can be loaded again with OK. Removing an account keeps the other one in use.
+- Settings and sign-ins survive a power cut or a full disk.
+
+### Security
+
+- Jellyfin's sign-in is only sent to the address of your own server, also when that server points somewhere else.
+- The installer of an update is checked again right before it opens.
+
 ## 0.9.0
 
 ### New
