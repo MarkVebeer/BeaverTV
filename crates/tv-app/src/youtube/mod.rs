@@ -190,6 +190,7 @@ impl YouTube {
         let for_links = data.clone();
         jobs.spawn(move || {
             links::clean(&for_links);
+            extras::clean();
             Msg::Quiet
         });
         let (mut tube, _) = Tube::open(Ctx::default());
@@ -742,6 +743,11 @@ impl YouTube {
         // The app may run for weeks. yt-dlp must not be in use then.
         if !self.playback.active() && self.tools_checked.elapsed() > player::UPDATE_EVERY {
             self.get_tools(false);
+            let data = self.data.clone();
+            self.jobs.spawn(move || {
+                links::clean(&data);
+                Msg::Quiet
+            });
         }
         // Not when the viewer has gone home in the meantime.
         if !std::mem::take(&mut self.on_screen) {
@@ -922,17 +928,12 @@ impl YouTube {
                 }
             }
             Msg::Search(generation, query, r) => {
-                if search_matches(&self.tube, self.search_generation, generation, &query) {
-                    self.tube.on_search(r);
+                if generation == self.search_generation {
+                    self.tube.on_search(&query, r);
                 }
             }
             Msg::SearchMore(generation, r) => {
-                if search_matches(
-                    &self.tube,
-                    self.search_generation,
-                    generation,
-                    &self.search_query,
-                ) {
+                if generation == self.search_generation {
                     self.tube.on_search_more(r);
                 }
             }
@@ -1277,8 +1278,7 @@ impl AppSection for YouTube {
         }
         let c = self.ctx();
         let (positions, elsewhere) = (&self.positions, &self.elsewhere);
-        let resumable =
-            |id: &str| elsewhere.contains_key(id) || positions.iter().any(|(x, _)| x == id);
+        let resumable = |id: &str| can_resume(positions, elsewhere, id);
         for e in self.tube.handle(action, c, &resumable) {
             self.effect(e);
         }
@@ -1350,6 +1350,7 @@ impl AppSection for YouTube {
             prefs: &self.prefs,
             pics: &pics,
             positions: &self.positions,
+            elsewhere: &self.elsewhere,
             votes: &self.votes,
             tools: &self.tools,
             step: tools::step(),
@@ -1487,9 +1488,9 @@ fn recent_searches(data: &Path) -> Vec<String> {
         .collect()
 }
 
-fn search_matches(tube: &Tube, current: u64, received: u64, query: &str) -> bool {
-    current == received
-        && matches!(tube.screen(), Some(Screen::Search { osk, .. }) if osk.text().trim() == query.trim())
+/// The video has a place to go on from: here, or on another device.
+fn can_resume(here: &[(String, f64)], elsewhere: &HashMap<String, f64>, id: &str) -> bool {
+    elsewhere.contains_key(id) || here.iter().any(|(x, _)| x == id)
 }
 
 /// Add where videos stopped to `positions.conf`.
@@ -1511,7 +1512,6 @@ fn save_positions(data: &std::path::Path, ended: &[(String, f64, Option<f64>)]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cattube_core::tube::Section;
 
     #[test]
     fn unfinished_videos_come_first_on_home() {
@@ -1584,24 +1584,5 @@ mod tests {
             ..tile
         };
         assert_eq!(place_elsewhere(&seen, None), None);
-    }
-
-    #[test]
-    fn search_replies_follow_the_current_query_and_request() {
-        let (mut tube, _) = Tube::open(Ctx::default());
-        tube.header = true;
-        tube.header_index = Section::ALL
-            .iter()
-            .position(|s| *s == Section::Search)
-            .unwrap();
-        tube.handle(Action::Ok, Ctx::default(), &|_| false);
-        if let Some(Screen::Search { osk, .. }) = tube.stack.last_mut() {
-            osk.set_text("new query");
-        }
-        assert!(search_matches(&tube, 2, 2, "new query"));
-        assert!(!search_matches(&tube, 2, 1, "new query"));
-        assert!(!search_matches(&tube, 2, 2, "old query"));
-        tube.stack.pop();
-        assert!(!search_matches(&tube, 2, 2, "new query"));
     }
 }

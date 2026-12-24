@@ -99,14 +99,14 @@ impl MenuItem {
     }
 }
 
-/// The menu's entries for a tile (signed in or not; resumable or not).
-pub fn menu_items(tile: &Tile, signed_in: bool, resumable: bool) -> Vec<MenuItem> {
+/// The menu's entries for a video (signed in or not; resumable or not).
+pub fn menu_items(signed_in: bool, resumable: bool) -> Vec<MenuItem> {
     let mut v = vec![MenuItem::Play];
     if resumable {
         v.push(MenuItem::StartOver);
     }
     v.push(MenuItem::Channel);
-    if signed_in && tile.playable() {
+    if signed_in {
         v.extend([
             MenuItem::Like,
             MenuItem::Dislike,
@@ -412,19 +412,18 @@ impl Tube {
         vec![Effect::Load(browse_id)]
     }
 
+    /// Only a video has a menu. A channel or playlist opens.
     fn open_menu(&mut self, tile: Tile) -> Vec<Effect> {
+        if !tile.playable() {
+            return self.open_tile(tile);
+        }
         let id = tile.id.clone();
-        let playable = tile.playable();
         self.stack.push(Screen::Menu {
             tile,
-            details: if playable { Scan::Busy } else { Scan::Idle },
+            details: Scan::Busy,
             index: 0,
         });
-        if playable {
-            vec![Effect::Details(id)]
-        } else {
-            vec![]
-        }
+        vec![Effect::Details(id)]
     }
 
     pub fn sign_in(&mut self) -> Vec<Effect> {
@@ -527,14 +526,18 @@ impl Tube {
                     match action {
                         Action::Up if i == 0 => *suggestion = None,
                         Action::Up => *suggestion = Some(i - 1),
-                        Action::Down if i + 1 < suggestions.len() => *suggestion = Some(i + 1),
+                        Action::Down if i + 1 < suggestions.len().min(SUGGESTIONS) => {
+                            *suggestion = Some(i + 1);
+                        }
                         Action::Down if !results.items().is_empty() => {
                             *suggestion = None;
                             *in_results = true;
                         }
                         Action::Left | Action::Back => *suggestion = None,
                         Action::Ok | Action::OkLong => {
-                            let q = suggestions[i].clone();
+                            let Some(q) = suggestions.get(i).cloned() else {
+                                return vec![];
+                            };
                             osk.set_text(&q);
                             *suggestion = None;
                             *results = Scan::Busy;
@@ -602,7 +605,7 @@ impl Tube {
                 index,
             } => {
                 let subscribed = details.items().first().is_some_and(|d| d.subscribed);
-                let items = menu_items(tile, ctx.signed_in, resumable(&tile.id));
+                let items = menu_items(ctx.signed_in, resumable(&tile.id));
                 match action {
                     // The menu button also closes what it opened.
                     Action::Back | Action::Options => self.back(),
@@ -924,21 +927,23 @@ impl Tube {
         let active = self.section.browse_id() == Some(browse_id);
         let selected = active
             .then(|| {
-                self.current()
-                    .and_then(|p| p.items().first())
-                    .and_then(|p| tile_at(p, self.row, &self.cols))
+                let page = self.current()?.items().first()?;
+                let title = page.shelves.get(self.row)?.title.clone();
+                Some((title, tile_at(page, self.row, &self.cols)?.id))
             })
-            .flatten()
-            .map(|t| t.id);
+            .flatten();
         self.on_page(browse_id, result);
         if active && let Some(page) = self.current().and_then(|p| p.items().first()) {
-            let found = selected.and_then(|id| {
-                page.shelves.iter().enumerate().find_map(|(row, s)| {
-                    s.tiles
-                        .iter()
-                        .position(|t| t.id == id)
-                        .map(|col| (row, col))
+            // A video can be in several rows. The same row counts first, then
+            // the nearest.
+            let found = selected.and_then(|(title, id)| {
+                let all = page.shelves.iter().enumerate();
+                all.filter_map(|(row, s)| {
+                    let col = s.tiles.iter().position(|t| t.id == id)?;
+                    Some((s.title != title, row.abs_diff(self.row), (row, col)))
                 })
+                .min()
+                .map(|(.., at)| at)
             });
             let row = found
                 .map_or(self.row, |(r, _)| r)
@@ -1035,8 +1040,18 @@ impl Tube {
         }
     }
 
-    pub fn on_search(&mut self, result: Result<Page, String>) {
+    /// The search screen, also when a menu or a channel is open over it.
+    fn search_mut(&mut self) -> Option<&mut Screen> {
+        let mut screens = self.stack.iter_mut().rev();
+        screens.find(|s| matches!(s, Screen::Search { .. }))
+    }
+
+    /// The results for `query`. They take the focus, unless the viewer types
+    /// on.
+    pub fn on_search(&mut self, query: &str, result: Result<Page, String>) {
         if let Some(Screen::Search {
+            osk,
+            suggestion,
             results,
             found,
             more,
@@ -1045,8 +1060,9 @@ impl Tube {
             row,
             cols,
             ..
-        }) = self.stack.last_mut()
+        }) = self.search_mut()
         {
+            let waits = osk.text().trim() == query.trim() && suggestion.is_none();
             *loading_more = false;
             *row = 0;
             cols.clear();
@@ -1056,7 +1072,7 @@ impl Tube {
                     *found = tiles;
                     *more = next;
                     let shown = search_layout(found, more.clone());
-                    *in_results = !shown.shelves.is_empty();
+                    *in_results = waits && !shown.shelves.is_empty();
                     *results = Scan::Done(vec![shown]);
                 }
                 Err(e) => {
@@ -1077,7 +1093,7 @@ impl Tube {
             more,
             loading_more,
             ..
-        }) = self.stack.last_mut()
+        }) = self.search_mut()
         {
             *loading_more = false;
             let Ok(p) = result else {
@@ -1096,10 +1112,16 @@ impl Tube {
 
     pub fn on_suggestions(&mut self, query: &str, list: Vec<String>) {
         if let Some(Screen::Search {
-            osk, suggestions, ..
+            osk,
+            suggestions,
+            suggestion,
+            ..
         }) = self.stack.last_mut()
             && osk.text() == query
         {
+            // The selection may be in there already.
+            let last = list.len().min(SUGGESTIONS).checked_sub(1);
+            *suggestion = suggestion.and_then(|i| last.map(|last| i.min(last)));
             *suggestions = list;
         }
     }
@@ -1174,6 +1196,8 @@ fn search_tab() -> usize {
         .unwrap_or(0)
 }
 
+/// The search lists this many suggestions or recent searches.
+pub const SUGGESTIONS: usize = 7;
 /// Search results show this many videos to a row.
 pub const SEARCH_COLS: usize = 4;
 /// The title of the channels row above the videos.

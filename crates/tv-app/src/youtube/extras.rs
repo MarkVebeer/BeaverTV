@@ -223,8 +223,24 @@ fn bgra_thumbnail(cache: &Path, id: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     Some(px)
 }
 
+const OVERLAY: &str = "tv-youtube-";
+
 fn overlay_file(name: &str) -> PathBuf {
-    cattube_core::env::runtime_dir().join(format!("tv-youtube-{}-{name}.bgra", std::process::id()))
+    let file = format!("{OVERLAY}{}-{name}.bgra", std::process::id());
+    cattube_core::env::runtime_dir().join(file)
+}
+
+/// Remove the pictures of an app that ended in the middle of a video.
+pub fn clean() {
+    let own = format!("{OVERLAY}{}-", std::process::id());
+    let files = std::fs::read_dir(cattube_core::env::runtime_dir());
+    for file in files.into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(OVERLAY) && name.ends_with(".bgra") && !name.starts_with(&own) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 /// The Up next card's picture. Its file goes away with it.

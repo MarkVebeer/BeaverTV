@@ -249,7 +249,7 @@ fn video_menu() {
     );
     // Signed out: no rating or subscribing.
     assert_eq!(
-        menu_items(&tile("aaaaaaaaaaa", Kind::Video), false, false),
+        menu_items(false, false),
         vec![MenuItem::Play, MenuItem::Channel]
     );
 }
@@ -296,7 +296,7 @@ fn search_results_are_a_channel_row_and_a_grid_of_videos() {
     // next results are asked for, once.
     let (mut t, _) = Tube::open(IN);
     t.stack.push(search_screen());
-    t.on_search(ok(reply));
+    t.on_search("", ok(reply));
     assert!(matches!(
         t.screen(),
         Some(Screen::Search {
@@ -359,7 +359,7 @@ fn right_and_down_off_the_keyboard_reach_suggestions_and_results() {
         })
     ));
     assert_eq!(t.handle(Ok, IN, &no), vec![Effect::Search("mkbhd".into())]);
-    t.on_search(ok(page(&[&["eeeeeeeeeee"]])));
+    t.on_search("mkbhd", ok(page(&[&["eeeeeeeeeee"]])));
     // Up out of the results, then Down off the keyboard's last row.
     t.handle(Up, IN, &no);
     assert!(t.text_mode());
@@ -391,7 +391,7 @@ fn search_with_suggestions() {
         *suggestion = Some(1);
     }
     assert_eq!(t.handle(Ok, IN, &no), vec![Effect::Search("cars".into())]);
-    t.on_search(ok(page(&[&["eeeeeeeeeee"]])));
+    t.on_search("cars", ok(page(&[&["eeeeeeeeeee"]])));
     assert_eq!(t.focused().unwrap().id, "eeeeeeeeeee");
     // Back from results: the keyboard; again: out of Search.
     t.handle(Back, IN, &no);
@@ -561,4 +561,77 @@ fn settings_move_between_groups_and_rows() {
     assert!(idx(&t).1);
     t.handle(Back, IN, &no);
     assert!(!matches!(t.screen(), Some(Screen::Settings { .. })));
+}
+
+#[test]
+fn a_new_list_of_suggestions_keeps_the_selection_inside() {
+    let (mut t, _) = Tube::open(IN);
+    t.stack.push(search_screen());
+    let selected = |t: &Tube| match t.screen() {
+        Some(Screen::Search { suggestion, .. }) => *suggestion,
+        _ => None,
+    };
+    t.on_suggestions("", (0..12).map(|i| format!("cat {i}")).collect());
+    if let Some(Screen::Search { suggestion, .. }) = t.stack.last_mut() {
+        *suggestion = Some(0);
+    }
+    for _ in 0..12 {
+        t.handle(Down, IN, &no);
+    }
+    assert_eq!(selected(&t), Some(SUGGESTIONS - 1), "no further than shown");
+    t.on_suggestions("", vec!["dogs".into(), "dog food".into()]);
+    assert_eq!(selected(&t), Some(1));
+    t.on_suggestions("", vec![]);
+    assert_eq!(selected(&t), None);
+}
+
+#[test]
+fn results_arrive_under_a_menu_and_while_typing_on() {
+    let (mut t, _) = Tube::open(IN);
+    t.stack.push(search_screen());
+    let in_results = |t: &Tube| match &t.stack[1] {
+        Screen::Search { in_results, .. } => *in_results,
+        _ => panic!("no search"),
+    };
+    t.on_search("cats", ok(page(&[&["eeeeeeeeeee"]])));
+    assert!(!in_results(&t), "the box says something else by now");
+    t.on_search("", ok(page(&[&["eeeeeeeeeee"]])));
+    assert!(in_results(&t));
+    t.handle(OkLong, IN, &no);
+    assert!(matches!(t.screen(), Some(Screen::Menu { .. })));
+    t.on_search_more(ok(page(&[&["fffffffffff"]])));
+    let Screen::Search { found, .. } = &t.stack[1] else {
+        panic!("no search");
+    };
+    assert_eq!(found.len(), 2);
+}
+
+#[test]
+fn a_new_page_keeps_the_selection_in_its_own_row() {
+    let (mut t, _) = Tube::open(IN);
+    t.on_page(
+        feeds::HOME,
+        ok(page(&[&["aaaaaaaaaaa"], &["bbbbbbbbbbb", "ccccccccccc"]])),
+    );
+    t.handle(Down, IN, &no);
+    t.handle(Right, IN, &no);
+    // The video just watched is now in the first row too.
+    let new = page(&[
+        &["ccccccccccc", "aaaaaaaaaaa"],
+        &["bbbbbbbbbbb", "ccccccccccc"],
+    ]);
+    t.replace_page(feeds::HOME, ok(new));
+    assert_eq!((t.row, t.cols[1]), (1, 1));
+}
+
+#[test]
+fn a_channel_or_playlist_opens_instead_of_a_menu() {
+    let (mut t, _) = Tube::open(IN);
+    let mut p = page(&[&["UCchan"]]);
+    p.shelves[0].tiles[0].kind = Kind::Channel;
+    t.on_page(feeds::HOME, ok(p));
+    assert_eq!(
+        t.handle(OkLong, IN, &no),
+        vec![Effect::Load("UCchan".into())]
+    );
 }

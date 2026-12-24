@@ -89,6 +89,8 @@ pub struct View<'a> {
     pub prefs: &'a Prefs,
     pub pics: &'a Pics<'a>,
     pub positions: &'a [(String, f64)],
+    /// Where videos were left on another device.
+    pub elsewhere: &'a HashMap<String, f64>,
     pub votes: &'a HashMap<String, (u64, u64)>,
     pub tools: &'a Scan<Ready>,
     pub step: Option<Step>,
@@ -1000,7 +1002,7 @@ fn draw_search(
             Weight::Semibold,
         );
     }
-    for (i, s) in suggestions.iter().enumerate().take(7) {
+    for (i, s) in suggestions.iter().enumerate().take(tube::SUGGESTIONS) {
         let y = 118.0 + i as f32 * 50.0;
         let t = focus_t(c, ("tube-sugg", i), suggestion == Some(i) && !on_header);
         let r = c.r(x, y, 456.0, 42.0);
@@ -1083,8 +1085,8 @@ fn draw_menu(
     index: usize,
 ) {
     let signed_in = v.accounts.active().is_some();
-    let resumable = v.positions.iter().any(|(id, _)| *id == tile.id);
-    let items = tube::menu_items(tile, signed_in, resumable);
+    let resumable = super::can_resume(v.positions, v.elsewhere, &tile.id);
+    let items = tube::menu_items(signed_in, resumable);
     let subscribed = details.items().first().is_some_and(|d| d.subscribed);
     let h = 238.0 + items.len() as f32 * 56.0;
     let m = widgets::modal(c, 620.0, h.min(660.0));
