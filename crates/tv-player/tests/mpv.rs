@@ -179,10 +179,6 @@ fn starts_pauses_and_seeks() {
             .position
             .is_some_and(|p| (p - 2.0).abs() < 0.1)
     });
-    player.seek_by(6.0).unwrap();
-    until("relative seek", || {
-        player.state().position.is_some_and(|p| p > 6.0)
-    });
 
     // The title and start of one video do not stay for the next, nor does
     // the pause.
@@ -524,7 +520,7 @@ fn a_lost_mpv_comes_back_with_the_next_video() {
     let first_pid = pid(&player);
     let _ = player.client().unwrap().command(&["quit".into()]);
     wait_for(&player, "exited", |e| *e == Event::Exited);
-    assert!(player.toggle_pause().is_err());
+    assert!(player.set_paused(true).is_err());
 
     let second = play(&mut player, &PlayOptions::default());
     assert!(second > first);

@@ -80,7 +80,7 @@ pub fn remember(list: &mut Vec<Tile>, t: &Tile) {
     }
     t.progress = None;
     t.meta.clear();
-    // Opened from the TV's home screen: only the id is known.
+    // Picked on a phone: only the id is known.
     if t.thumb.is_empty() {
         t.thumb = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", t.id);
     }

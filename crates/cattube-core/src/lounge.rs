@@ -21,7 +21,7 @@
 //! `[id, [name, payload?]]` messages spread over lines. Ids only grow; the
 //! last one seen is sent back as `AID`.
 
-use crate::mpv::{Json, json_string, parse_json};
+use crate::mpv::{Json, parse_json};
 use crate::util::percent_encode;
 
 pub const BASE: &str = "https://www.youtube.com/api/lounge";
@@ -549,7 +549,6 @@ pub fn command(m: &Msg) -> Option<Command> {
 // ---------------------------------------------------------------------------
 
 /// Player states the phone knows.
-pub const IDLE: i32 = -1;
 pub const ENDED: i32 = 0;
 pub const PLAYING: i32 = 1;
 pub const PAUSED: i32 = 2;
@@ -653,11 +652,6 @@ pub fn cpn(random: &[u8]) -> String {
         .take(16)
         .map(|b| A[(*b & 63) as usize] as char)
         .collect()
-}
-
-/// A JSON string, for logs.
-pub fn quote(s: &str) -> String {
-    json_string(s)
 }
 
 #[cfg(test)]

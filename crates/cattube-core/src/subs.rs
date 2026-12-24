@@ -138,17 +138,6 @@ pub fn rows(channels: &[Tile], uploads: &[Vec<Upload>]) -> Page {
     }
 }
 
-/// The newest uploads of all channels together (for a TV home screen).
-pub fn newest(uploads: &[Vec<Upload>], n: usize) -> Vec<Tile> {
-    let mut all: Vec<&Upload> = uploads
-        .iter()
-        .flatten()
-        .filter(|u| u.tile.kind != Kind::Short)
-        .collect();
-    all.sort_by_key(|u| std::cmp::Reverse(u.published));
-    all.into_iter().take(n).map(|u| u.tile.clone()).collect()
-}
-
 fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let a = s.find(open)? + open.len();
     let b = s[a..].find(close)?;
@@ -309,13 +298,6 @@ mod tests {
         let all = p.shelves[0].tiles.last().unwrap();
         assert_eq!((all.kind, all.title.as_str()), (Kind::Channel, "View all"));
         assert_eq!(p.shelves[2].tiles.len(), 1, "a quiet channel still opens");
-        assert_eq!(
-            newest(&uploads, 2)
-                .iter()
-                .map(|t| t.id.as_str())
-                .collect::<Vec<_>>(),
-            ["n2", "n1"]
-        );
     }
 
     #[test]

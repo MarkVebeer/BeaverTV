@@ -362,17 +362,6 @@ impl Player {
         self.client()?.set_property("pause", paused)
     }
 
-    pub fn toggle_pause(&self) -> io::Result<()> {
-        self.client()?
-            .command(&["cycle".into(), "pause".into()])
-            .map(|_| ())
-    }
-
-    /// Moves by `seconds`, back when negative.
-    pub fn seek_by(&self, seconds: f64) -> io::Result<()> {
-        self.seek(seconds, "relative")
-    }
-
     /// Moves to `seconds` from the start, exactly.
     pub fn seek_to(&self, seconds: f64) -> io::Result<()> {
         self.seek(seconds, "absolute+exact")
