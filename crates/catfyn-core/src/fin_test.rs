@@ -1018,6 +1018,11 @@ fn an_expired_sign_in_is_renewed_on_the_same_server() {
     f.handle(Ok, &a);
     assert_eq!(f.on_login(Result::Ok(())), vec![FinEffect::LoadHome]);
     assert!(!f.is_expired());
+    // The server went away in the meantime: OK asks again, as the page says.
+    f.on_expired(den);
+    f.on_home(Err("off".into()));
+    assert!(!f.is_expired());
+    assert_eq!(f.handle(Ok, &a), vec![FinEffect::LoadHome]);
 }
 
 #[test]

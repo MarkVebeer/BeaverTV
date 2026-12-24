@@ -1530,7 +1530,11 @@ impl Fin {
                 self.expired = None;
             }
             Err(_) if matches!(self.home, Scan::Done(_)) => {}
-            Err(e) => self.home = Scan::Failed(e),
+            Err(e) => {
+                // Asked anew, and this time nobody said that it has expired.
+                self.expired = None;
+                self.home = Scan::Failed(e);
+            }
         }
     }
 
