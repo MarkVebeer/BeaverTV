@@ -46,17 +46,6 @@ pub enum As {
     Web,
 }
 
-pub fn run(cmd: &Cmd) -> Result<String, String> {
-    match SystemRunner.run(cmd) {
-        Ok(o) if o.success() => Ok(o.stdout),
-        Ok(o) => {
-            tv_platform::log!("{} failed: {}", cmd.program, o.failure_reason());
-            Err(STRANGE.into())
-        }
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 /// A request that got no answer, in a sentence for the TV.
 pub fn unanswered(e: &ureq::Error) -> String {
     tv_platform::log!("YouTube request failed: {e}");

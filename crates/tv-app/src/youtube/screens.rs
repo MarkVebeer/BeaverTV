@@ -8,6 +8,7 @@
 //! focus, the title under each (as on YouTube).
 
 use super::prefs::Prefs;
+use super::tools::{Ready, Step};
 use crate::skip::Mode;
 use cattube_core::account::Accounts;
 use cattube_core::community;
@@ -89,7 +90,8 @@ pub struct View<'a> {
     pub pics: &'a Pics<'a>,
     pub positions: &'a [(String, f64)],
     pub votes: &'a HashMap<String, (u64, u64)>,
-    pub tools: &'a Scan<String>,
+    pub tools: &'a Scan<Ready>,
+    pub step: Option<Step>,
     pub now: f64,
 }
 
@@ -745,18 +747,76 @@ fn draw_browse(c: &C, v: &View) {
     tools_note(c, v);
 }
 
-/// While yt-dlp and Deno are being fetched (the first start).
+/// While yt-dlp and Deno are downloaded for the first time, and when that did
+/// not work.
 fn tools_note(c: &C, v: &View) {
-    if matches!(v.tools, Scan::Busy) && !player::yt_dlp_path(&player::data_home()).is_file() {
-        widgets::busy_line(
-            c,
-            64.0,
-            690.0,
-            "Getting the player ready (first start)…",
-            true,
-            v.now,
+    let note = match (v.tools, &v.step) {
+        (Scan::Busy, Some(step)) if step.needed => format!("Getting ready to play. {step}"),
+        (Scan::Failed(e), _) => format!("Videos can't play yet. {e}"),
+        _ => return,
+    };
+    let busy = matches!(v.tools, Scan::Busy);
+    let spinner = if busy { 26.0 } else { 0.0 };
+    let w = c.text_width(&note, 14.0, Weight::Regular) + spinner + 32.0;
+    let place = c.r(48.0, 666.0, w, 36.0);
+    c.fill(place, 18.0, theme::rgba(theme::BG_BOTTOM, 235));
+    widgets::busy_line(c, 64.0, 684.0, &note, busy, v.now);
+}
+
+/// A video waits for yt-dlp.
+pub fn draw_waiting(c: &C, v: &View, tile: &Tile) {
+    backdrop(c, v, Some(tile));
+    c.glass(c.r(250.0, 150.0, 780.0, 420.0), 32.0);
+    mark(c, 608.0, 208.0, 64.0, 255);
+    let line = |y: f32, text: &str, size: f32, color, weight| {
+        let text = c.fit(text, 700.0, size, weight);
+        c.text(640.0, y, Align2::CENTER_CENTER, &text, size, color, weight);
+    };
+    let small = |y, text: &str| line(y, text, 16.0, theme::text3(), Weight::Regular);
+    if let Scan::Failed(e) = v.tools {
+        line(
+            270.0,
+            "The player is not ready",
+            28.0,
+            theme::text(),
+            Weight::Semibold,
         );
+        icons::draw(c, "refresh", 640.0, 340.0, 30.0, theme::text3());
+        line(392.0, e, 19.0, theme::text2(), Weight::Medium);
+        small(426.0, "Press OK to try again");
+    } else {
+        line(
+            270.0,
+            "Getting the player ready",
+            28.0,
+            theme::text(),
+            Weight::Semibold,
+        );
+        line(
+            312.0,
+            "Only the first time. Then your video starts by itself.",
+            18.0,
+            theme::text2(),
+            Weight::Regular,
+        );
+        let step = v.step.as_ref();
+        let text = step.map_or_else(|| "One moment".into(), Step::to_string);
+        match step.and_then(Step::share) {
+            Some(share) => widgets::progress_line(c, 390.0, 372.0, 500.0, share),
+            None => widgets::spinner(c, 640.0, 374.0, 14.0, v.now),
+        }
+        line(408.0, &text, 18.0, theme::text(), Weight::Medium);
+        if !tile.title.is_empty() {
+            small(456.0, &tile.title);
+        }
     }
+    line(
+        530.0,
+        "Back to cancel",
+        15.0,
+        theme::text3(),
+        Weight::Regular,
+    );
 }
 
 fn message(c: &C, title: &str, sub: &str) {
@@ -1317,9 +1377,15 @@ fn draw_settings(c: &C, v: &View, index: usize, on_groups: bool) {
         let speed = format!("{}×", p.speed);
         let quality = player::resolution_label(p.max_height);
         let tools = match v.tools {
-            Scan::Done(s) => s.first().cloned().unwrap_or_default(),
+            Scan::Done(ready) => ready.first().map_or_else(String::new, |r| {
+                let trouble = r.trouble.iter().map(|t| format!(" · {t}"));
+                r.version.clone() + &trouble.collect::<String>()
+            }),
             Scan::Failed(e) => e.clone(),
-            _ => "Updating…".into(),
+            _ => v
+                .step
+                .as_ref()
+                .map_or_else(|| "Looking for a newer version…".into(), Step::to_string),
         };
         let (title, sub, value, kind, icon): (String, String, String, RowKind, &str) = match row {
             SettingRow::Account(i) => {

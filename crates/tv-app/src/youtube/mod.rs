@@ -14,11 +14,12 @@
 //! | `watch`, `extras` | a visit to the player, and its panels |
 //! | `rescue` | what to do when a video gets stuck |
 //! | `sync` | tells YouTube what was watched |
-//! | `tools` | yt-dlp and Deno |
+//! | `tools`, `download` | yt-dlp and Deno |
 //! | `prefs` | the settings file |
 
 mod api;
 mod auth;
+mod download;
 mod extras;
 mod http;
 pub mod links;
@@ -66,6 +67,10 @@ const TRY_AGAIN: Duration = Duration::from_secs(20);
 /// The row on Home with videos to go on with, and how many it has.
 const CONTINUE_TITLE: &str = "Continue watching";
 const CONTINUE: usize = 12;
+/// How soon the tools are asked for again when they could not be downloaded.
+/// The wait doubles each time.
+const TOOLS_AGAIN: Duration = Duration::from_secs(30);
+const TOOLS_AGAIN_MOST: Duration = Duration::from_secs(60 * 60);
 /// Pictures downloaded at the same time.
 const PICTURE_JOBS: usize = 12;
 
@@ -89,7 +94,7 @@ enum Msg {
     /// A background job with nothing to show.
     Quiet,
     Image(String, Option<String>),
-    Tools(Result<String, String>),
+    Tools(Result<tools::Ready, String>),
     PlaybackDone(watch::Ended),
     TvCode(Result<String, String>),
     Phone(phone::Ask),
@@ -117,7 +122,15 @@ pub struct YouTube {
     sign_in_wait: Arc<AtomicU64>,
     positions: Vec<(String, f64)>,
     votes: HashMap<String, (u64, u64)>,
-    tools: Scan<String>,
+    tools: Scan<tools::Ready>,
+    /// The tools are not all there: when to try again, and the wait after
+    /// that.
+    tools_again: Option<Instant>,
+    tools_wait: Duration,
+    /// The video that starts when yt-dlp is there.
+    waiting: Option<Waiting>,
+    /// Drawn since the last update.
+    on_screen: bool,
     search_generation: u64,
     search_query: String,
     account_generation: u64,
@@ -145,6 +158,16 @@ struct Cast {
     start: f64,
 }
 
+/// What [`YouTube::start`] needs.
+struct Waiting {
+    tile: Tile,
+    start: f64,
+    queue: Vec<Tile>,
+    autoplay: prefs::Autoplay,
+    /// The phone's number for it ([`phone::Ask::Play`]).
+    cast: Option<u64>,
+}
+
 impl YouTube {
     /// `tint` colours the control bar like the rest of the section.
     pub fn new(ctx: &egui::Context, tint: Rgb) -> Self {
@@ -153,10 +176,10 @@ impl YouTube {
         let prefs = prefs::load(&config);
         let accounts = account::load(&config);
         let jobs = Jobs::new(ctx);
-        let for_tools = data.clone();
+        let for_links = data.clone();
         jobs.spawn(move || {
-            links::clean(&for_tools);
-            Msg::Tools(tools::ensure(&for_tools))
+            links::clean(&for_links);
+            Msg::Quiet
         });
         let (mut tube, _) = Tube::open(Ctx::default());
         // Forget what that asked for: `reload` asks again, signed in or not.
@@ -177,7 +200,11 @@ impl YouTube {
             sign_in_wait: Arc::new(AtomicU64::new(0)),
             positions: player::load_positions(&data),
             votes: HashMap::new(),
-            tools: Scan::Busy,
+            tools: Scan::Idle,
+            tools_again: None,
+            tools_wait: TOOLS_AGAIN,
+            waiting: None,
+            on_screen: false,
             search_generation: 0,
             search_query: String::new(),
             account_generation: 0,
@@ -195,6 +222,7 @@ impl YouTube {
             data,
             jobs,
         };
+        youtube.get_tools(false);
         // Loaded with the app, so the first list is there on opening.
         let c = youtube.ctx();
         for e in youtube.tube.reload(c) {
@@ -561,9 +589,7 @@ impl YouTube {
                 }
             }
             SettingRow::UpdateYtDlp => {
-                self.tools = Scan::Busy;
-                let data = self.data.clone();
-                self.jobs.spawn(move || Msg::Tools(tools::update(&data)));
+                self.get_tools(true);
                 return;
             }
             SettingRow::Account(_)
@@ -619,6 +645,74 @@ impl YouTube {
             .unwrap_or_default()
     }
 
+    /// Get yt-dlp and Deno, or newer ones. One look at a time.
+    fn get_tools(&mut self, look: bool) {
+        if matches!(self.tools, Scan::Busy) {
+            return;
+        }
+        self.tools = Scan::Busy;
+        self.tools_again = None;
+        self.tools_checked = Instant::now();
+        let data = self.data.clone();
+        self.jobs
+            .spawn(move || Msg::Tools(tools::ensure(&data, look)));
+    }
+
+    fn tools_came(&mut self, r: Result<tools::Ready, String>) {
+        if r.as_ref().is_ok_and(|ready| ready.whole) {
+            self.tools_wait = TOOLS_AGAIN;
+        } else {
+            self.tools_again = Some(Instant::now() + self.tools_wait);
+            self.tools_wait = (self.tools_wait * 2).min(TOOLS_AGAIN_MOST);
+        }
+        self.tools = match r {
+            Ok(ready) => Scan::Done(vec![ready]),
+            Err(e) => Scan::Failed(e),
+        };
+    }
+
+    /// Look after the tools, and start the video that waits for them.
+    fn tend_tools(&mut self, ctx: &egui::Context) {
+        if let Some(at) = self.tools_again {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.get_tools(false);
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+        // The app may run for weeks. yt-dlp must not be in use then.
+        if !self.playback.active() && self.tools_checked.elapsed() > player::UPDATE_EVERY {
+            self.get_tools(false);
+        }
+        // Not when the viewer has gone home in the meantime.
+        if !std::mem::take(&mut self.on_screen) {
+            self.stop_waiting();
+        }
+        if player::yt_dlp_path(&self.data).is_file()
+            && let Some(w) = self.waiting.take()
+        {
+            self.start(w.tile, w.start, w.queue, w.autoplay);
+            self.cast_started(w.cast);
+        }
+    }
+
+    fn stop_waiting(&mut self) {
+        if let Some(play) = self.waiting.take().and_then(|w| w.cast)
+            && let Some(phone) = &self.phone
+        {
+            phone.ended(play, false);
+        }
+    }
+
+    /// Wait for yt-dlp before this video.
+    fn wait_for_tools(&mut self, waiting: Waiting) {
+        self.stop_waiting();
+        self.waiting = Some(waiting);
+        self.on_screen = true;
+        self.get_tools(false);
+    }
+
     fn play(&mut self, tile: Tile, from_start: bool, queue: Vec<Tile>) {
         self.positions = player::load_positions(&self.data);
         // A video that was watched to its end starts over.
@@ -628,21 +722,22 @@ impl YouTube {
         } else {
             self.resume_at(&tile.id).unwrap_or(0.0)
         };
-        self.start(tile, start, queue, self.prefs.autoplay);
+        let autoplay = self.prefs.autoplay;
+        if player::yt_dlp_path(&self.data).is_file() {
+            self.start(tile, start, queue, autoplay);
+        } else {
+            self.wait_for_tools(Waiting {
+                tile,
+                start,
+                queue,
+                autoplay,
+                cast: None,
+            });
+        }
     }
 
-    /// Open the player. False when it is not ready yet.
-    fn start(
-        &mut self,
-        tile: Tile,
-        start: f64,
-        queue: Vec<Tile>,
-        autoplay: prefs::Autoplay,
-    ) -> bool {
-        if !player::yt_dlp_path(&self.data).is_file() {
-            self.toast("Getting the player ready, try again in a moment");
-            return false;
-        }
+    /// Open the player.
+    fn start(&mut self, tile: Tile, start: f64, queue: Vec<Tile>, autoplay: prefs::Autoplay) {
         let history_of = self.refresh().filter(|_| self.syncs()).map(|refresh| {
             let (tx, ctx) = self.jobs.sender();
             // Threads of the player share it.
@@ -694,7 +789,6 @@ impl YouTube {
             ctx.request_repaint();
             exit
         });
-        true
     }
 
     fn message(&mut self, msg: Msg) {
@@ -829,15 +923,7 @@ impl YouTube {
                 self.fetching.remove(&url);
                 self.pictures.insert(url, path);
             }
-            Msg::Tools(r) => {
-                self.tools = match r {
-                    Ok(v) => Scan::Done(vec![v]),
-                    Err(e) => {
-                        self.toast(&e);
-                        Scan::Failed(e)
-                    }
-                };
-            }
+            Msg::Tools(r) => self.tools_came(r),
             Msg::PlaybackDone(ended) => {
                 self.played(&ended);
                 if let (Some(play), Some(phone)) = (self.cast_playing.take(), &self.phone) {
@@ -873,6 +959,7 @@ impl YouTube {
             }
             phone::Ask::Stop => {
                 self.cast = None;
+                self.waiting.take_if(|w| w.cast.is_some());
                 if self.cast_playing.is_some() {
                     self.playback.leave();
                 }
@@ -892,14 +979,25 @@ impl YouTube {
             ..Tile::default()
         };
         // The phone's queue decides what comes next.
-        let started = self.start(tile, cast.start, Vec::new(), prefs::Autoplay::Off);
-        if let Some(phone) = &self.phone {
-            if started {
-                self.cast_playing = Some(cast.play);
-                phone.started(cast.play);
-            } else {
-                phone.ended(cast.play, false);
-            }
+        let autoplay = prefs::Autoplay::Off;
+        if player::yt_dlp_path(&self.data).is_file() {
+            self.start(tile, cast.start, Vec::new(), autoplay);
+            self.cast_started(Some(cast.play));
+        } else {
+            self.wait_for_tools(Waiting {
+                tile,
+                start: cast.start,
+                queue: Vec::new(),
+                autoplay,
+                cast: Some(cast.play),
+            });
+        }
+    }
+
+    fn cast_started(&mut self, play: Option<u64>) {
+        if let (Some(play), Some(phone)) = (play, &self.phone) {
+            self.cast_playing = Some(play);
+            phone.started(play);
         }
     }
 
@@ -1088,6 +1186,14 @@ impl AppSection for YouTube {
             self.playback.key(action);
             return Flow::Stay;
         }
+        if self.waiting.is_some() {
+            match action {
+                Action::Back => self.stop_waiting(),
+                Action::Ok => self.get_tools(false),
+                _ => {}
+            }
+            return Flow::Stay;
+        }
         let c = self.ctx();
         let (positions, elsewhere) = (&self.positions, &self.elsewhere);
         let resumable =
@@ -1108,12 +1214,7 @@ impl AppSection for YouTube {
         }
         self.fetch_pictures();
         self.try_again(ctx);
-        // The app may run for weeks. yt-dlp must not be in use then.
-        if !self.playback.active() && self.tools_checked.elapsed() > player::UPDATE_EVERY {
-            self.tools_checked = Instant::now();
-            let data = self.data.clone();
-            self.jobs.spawn(move || Msg::Tools(tools::ensure(&data)));
-        }
+        self.tend_tools(ctx);
         if !self.playback.active()
             && let Some(wait) = self.fetch_ahead()
         {
@@ -1145,6 +1246,7 @@ impl AppSection for YouTube {
     }
 
     fn draw(&mut self, c: &Canvas, now: f64) {
+        self.on_screen = true;
         let pics = screens::Pics {
             images: &self.images,
             cache: &self.pictures,
@@ -1158,9 +1260,13 @@ impl AppSection for YouTube {
             positions: &self.positions,
             votes: &self.votes,
             tools: &self.tools,
+            step: tools::step(),
             now,
         };
-        screens::draw(c, &view);
+        match &self.waiting {
+            Some(w) => screens::draw_waiting(c, &view, &w.tile),
+            None => screens::draw(c, &view),
+        }
         if let Some((text, until)) = &self.toast {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1175,7 +1281,7 @@ impl AppSection for YouTube {
     }
 
     fn text_mode(&self) -> bool {
-        !self.playback.active() && self.tube.text_mode()
+        !self.playback.active() && self.waiting.is_none() && self.tube.text_mode()
     }
 
     fn playing(&self) -> bool {
@@ -1302,11 +1408,11 @@ fn save_positions(data: &std::path::Path, ended: &[(String, f64, Option<f64>)]) 
     let mut list = std::fs::read_to_string(&path)
         .map(|t| player::parse_positions(&t))
         .unwrap_or_default();
-    for (id, pos, dur) in ended {
-        player::remember(&mut list, id, *pos, *dur);
+    for (id, pos, _) in ended {
+        player::remember(&mut list, id, *pos);
     }
     let _ = std::fs::create_dir_all(data);
-    let _ = std::fs::write(&path, player::positions_text(&list));
+    let _ = cattube_core::util::write_private(&path, &player::positions_text(&list));
 }
 
 #[cfg(test)]
@@ -1429,8 +1535,8 @@ mod live {
     fn yt_dlp_is_unpacked_and_kept() {
         let first = Instant::now();
         println!(
-            "{} in {:?}",
-            tools::ensure(&data()).unwrap(),
+            "{:?} in {:?}",
+            tools::ensure(&data(), false).unwrap(),
             first.elapsed()
         );
         assert!(player::yt_dlp_dir(&data()).join("yt-dlp.exe").is_file());
@@ -1438,8 +1544,8 @@ mod live {
         assert!(!kept.is_empty(), "the newest version is not known");
         let again = Instant::now();
         println!(
-            "{} in {:?}",
-            tools::update(&data()).unwrap(),
+            "{:?} in {:?}",
+            tools::ensure(&data(), true).unwrap(),
             again.elapsed()
         );
         assert!(
@@ -1484,7 +1590,7 @@ mod live {
     #[test]
     #[ignore = "needs the internet and mpv"]
     fn a_video_plays_and_back_leaves_it() {
-        println!("{}", tools::ensure(&data()).unwrap());
+        println!("{:?}", tools::ensure(&data(), false).unwrap());
         let mut config = player_config(&data(), (239, 68, 68));
         config.fullscreen = false;
         config

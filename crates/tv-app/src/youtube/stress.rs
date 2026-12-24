@@ -89,21 +89,24 @@ struct Stage {
 
 type Watching = JoinHandle<(Player, Session, Exit, Ended)>;
 
+pub fn fake_yt_dlp() -> PathBuf {
+    // How deep the test program lies in `target` depends on Cargo's version.
+    std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .map(|folder| folder.join("examples/fake-yt-dlp.exe"))
+        .find(|file| file.is_file())
+        .expect("Cargo builds the example with the tests")
+}
+
 /// A player with the fake yt-dlp and a server with these faults.
 fn stage(name: &str, height: u32, faults: &[(&'static str, Fault)]) -> Stage {
     let data = std::env::temp_dir().join(format!("beavertv-stress-{name}"));
     let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
-    // How deep the test program lies in `target` depends on Cargo's version.
-    let fake = std::env::current_exe()
-        .unwrap()
-        .ancestors()
-        .map(|folder| folder.join("examples/fake-yt-dlp.exe"))
-        .find(|file| file.is_file())
-        .expect("Cargo builds the example with the tests");
-    std::fs::copy(fake, data.join("yt-dlp.exe")).unwrap();
+    std::fs::copy(fake_yt_dlp(), data.join("yt-dlp.exe")).unwrap();
     // No download of the real one.
-    std::fs::write(data.join("yt-dlp.checked"), "").unwrap();
+    std::fs::write(data.join("yt-dlp.checked"), super::now().to_string()).unwrap();
 
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = server.local_addr().unwrap().port();

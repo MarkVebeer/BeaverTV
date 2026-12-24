@@ -16,7 +16,8 @@ use std::time::Duration;
 
 /// A program that is downloaded from its releases on GitHub.
 pub struct Tool {
-    releases: &'static str,
+    pub name: &'static str,
+    pub releases: &'static str,
     /// The zip with the program.
     pub file: &'static str,
     /// The file next to it with the zip's SHA-256.
@@ -25,26 +26,27 @@ pub struct Tool {
 
 /// The Windows release brings its own Python.
 pub const YT_DLP: Tool = Tool {
+    name: "yt-dlp",
     releases: "https://github.com/yt-dlp/yt-dlp/releases",
     file: "yt-dlp_win.zip",
     sums: "SHA2-256SUMS",
 };
 pub const DENO: Tool = Tool {
+    name: "Deno",
     releases: "https://github.com/denoland/deno/releases",
     file: "deno-x86_64-pc-windows-msvc.zip",
     sums: "deno-x86_64-pc-windows-msvc.zip.sha256sum",
 };
 
 impl Tool {
-    /// The address of `file` in the release `tag`. Without a tag it is the
-    /// newest release.
+    /// The address of `file` in the release `tag`.
     pub fn address(&self, tag: &str, file: &str) -> String {
-        let releases = self.releases;
-        if tag.is_empty() {
-            format!("{releases}/latest/download/{file}")
-        } else {
-            format!("{releases}/download/{tag}/{file}")
-        }
+        format!("{}/download/{tag}/{file}", self.releases)
+    }
+
+    /// This address leads to the page of the newest release.
+    pub fn latest(&self) -> String {
+        format!("{}/latest", self.releases)
     }
 
     /// The zip's SHA-256 in the text of `sums`, in lowercase. yt-dlp lists
@@ -64,16 +66,16 @@ impl Tool {
     }
 }
 
-/// The tag in the address that [`latest_cmd`] prints, or nothing.
-pub fn release_tag(address: &str) -> &str {
-    let tag = address.trim().split_once("/tag/").map_or("", |(_, t)| t);
+/// The tag in the address that [`Tool::latest`] leads to.
+pub fn release_tag(address: &str) -> Option<&str> {
+    let (_, tag) = address.trim().split_once("/tag/")?;
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
-    if tag.bytes().all(plain) { tag } else { "" }
+    (!tag.is_empty() && tag.bytes().all(plain)).then_some(tag)
 }
 
 /// Deno changes less often than yt-dlp, and is large.
 pub const UPDATE_DENO_EVERY: Duration = Duration::from_secs(7 * 24 * 3600);
-/// How often CatTube asks yt-dlp to update itself.
+/// How often a newer yt-dlp is looked for.
 pub const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 /// `%LOCALAPPDATA%\cattube\data`: yt-dlp, Deno, positions.
@@ -100,49 +102,6 @@ pub fn yt_dlp_path(data: &Path) -> PathBuf {
 
 pub fn own_deno_path(data: &Path) -> PathBuf {
     data.join("deno.exe")
-}
-
-/// `curl` saving `url` to `out` (follows GitHub's redirects).
-pub fn download_cmd(url: &str, out: &Path) -> Cmd {
-    Cmd::new("curl")
-        .args([
-            "-sSL".to_string(),
-            "--fail".to_string(),
-            "-m".to_string(),
-            "300".to_string(),
-            "-o".to_string(),
-            out.display().to_string(),
-            "--".to_string(),
-            url.to_string(),
-        ])
-        .timeout(Duration::from_secs(320))
-}
-
-/// The version of the newest release: the last part of the address this
-/// prints.
-pub fn latest_cmd(tool: &Tool) -> Cmd {
-    let page = format!("{}/latest", tool.releases);
-    Cmd::new("curl")
-        .args([
-            "-sSIL",
-            "--fail",
-            "-m",
-            "30",
-            "-o",
-            "NUL",
-            "-w",
-            "%{url_effective}",
-            "--",
-            &page,
-        ])
-        .timeout(Duration::from_secs(40))
-}
-
-/// `curl` printing a short text.
-pub fn text_cmd(url: &str) -> Cmd {
-    Cmd::new("curl")
-        .args(["-sSL", "--fail", "-m", "60", "--", url])
-        .timeout(Duration::from_secs(70))
 }
 
 /// Unpack a zip with the `tar.exe` that Windows 10 (1803) and 11 bring; it
@@ -258,7 +217,6 @@ pub fn format_string(max_h: u32, codec: Codec, hdr: bool) -> String {
     .join("/")
 }
 
-/// Playback speeds the player offers.
 /// Buffer sizes offered (MiB): small for little memory, large for shaky
 /// connections.
 pub const BUFFERS: [u32; 3] = [64, 256, 768];
@@ -269,6 +227,7 @@ pub const REGIONS: [&str; 17] = [
     "TR",
 ];
 
+/// Playback speeds the player offers.
 pub const SPEEDS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 
 // ------------------------------------------------------------- positions
@@ -288,7 +247,7 @@ pub fn parse_positions(text: &str) -> Vec<(String, f64)> {
 }
 
 /// Preserve partial playback, including short videos and their final seconds.
-pub fn remember(list: &mut Vec<(String, f64)>, id: &str, pos: f64, _duration: Option<f64>) {
+pub fn remember(list: &mut Vec<(String, f64)>, id: &str, pos: f64) {
     list.retain(|(x, _)| x != id);
     if pos.is_finite() && pos > 0.0 {
         list.push((id.to_string(), pos));
@@ -325,26 +284,6 @@ pub struct Checkpoint {
     pub position: f64,
     pub duration: Option<f64>,
     pub finished: bool,
-}
-
-pub fn store_checkpoint(data: &Path, id: &str, point: Checkpoint) -> std::io::Result<()> {
-    if !crate::youtube::is_video_id(id) || !point.position.is_finite() || point.position < 0.0 {
-        return Err(std::io::Error::other("invalid playback position"));
-    }
-    let folder = data.join("positions");
-    std::fs::create_dir_all(&folder)?;
-    let path = folder.join(format!("{id}.pos"));
-    let tmp = folder.join(format!("{id}.{}.tmp", std::process::id()));
-    std::fs::write(
-        &tmp,
-        format!(
-            "{:.3} {:.3} {}\n",
-            point.position,
-            point.duration.unwrap_or(0.0),
-            if point.finished { "1 verified" } else { "0" }
-        ),
-    )?;
-    std::fs::rename(tmp, path)
 }
 
 pub fn checkpoint(data: &Path, id: &str) -> Option<Checkpoint> {
@@ -404,7 +343,7 @@ pub fn load_positions(data: &Path) -> Vec<(String, f64)> {
             if point.finished {
                 list.retain(|(video, _)| *video != id);
             } else {
-                remember(&mut list, &id, point.position, point.duration);
+                remember(&mut list, &id, point.position);
             }
         }
     }
@@ -434,16 +373,14 @@ mod tests {
 
     #[test]
     fn the_zip_and_its_checksum_come_from_one_release() {
-        let tag = release_tag("https://github.com/denoland/deno/releases/tag/v2.1.0\n");
+        let tag = release_tag("https://github.com/denoland/deno/releases/tag/v2.1.0\n").unwrap();
         assert_eq!(
             DENO.address(tag, "x"),
             "https://github.com/denoland/deno/releases/download/v2.1.0/x"
         );
-        assert_eq!(release_tag("https://github.com/x/tag/../../evil"), "");
-        assert_eq!(
-            DENO.address("", "x"),
-            "https://github.com/denoland/deno/releases/latest/download/x"
-        );
+        for bad in ["https://github.com/x/tag/../../evil", "https://x/tag/", ""] {
+            assert_eq!(release_tag(bad), None);
+        }
     }
 
     #[test]
@@ -493,16 +430,17 @@ mod tests {
     fn positions() {
         let mut l = parse_positions("WhWc3b3KhnY 120\nbad\nB4EPW7JUMTM 30\n");
         assert_eq!(l.len(), 2);
-        remember(&mut l, "WhWc3b3KhnY", 200.0, Some(1000.0));
+        remember(&mut l, "WhWc3b3KhnY", 200.0);
         assert_eq!(l.last().unwrap(), &("WhWc3b3KhnY".to_string(), 200.0));
         // Stopping near the end still keeps the unwatched final seconds.
-        remember(&mut l, "B4EPW7JUMTM", 990.0, Some(1000.0));
+        remember(&mut l, "B4EPW7JUMTM", 990.0);
         assert!(l.iter().any(|(i, p)| i == "B4EPW7JUMTM" && *p == 990.0));
         assert_eq!(
             positions_text(&l),
             "WhWc3b3KhnY 200.000\nB4EPW7JUMTM 990.000\n"
         );
     }
+
     #[test]
     fn exact_player_checkpoint_wins_over_delayed_watcher_save() {
         let root = std::env::temp_dir().join(format!(
@@ -537,14 +475,9 @@ mod tests {
         std::fs::write(root.join("positions/WhWc3b3KhnY.pos"), "4.240 14.000 1\n").unwrap();
         assert_eq!(load_positions(&root), vec![("WhWc3b3KhnY".into(), 4.24)]);
         // A verified intentional skip to the end stays complete at its last frame.
-        store_checkpoint(
-            &root,
-            "WhWc3b3KhnY",
-            Checkpoint {
-                position: 4.24,
-                duration: Some(14.0),
-                finished: true,
-            },
+        std::fs::write(
+            root.join("positions/WhWc3b3KhnY.pos"),
+            "4.240 14.000 1 verified\n",
         )
         .unwrap();
         assert!(load_positions(&root).is_empty());
