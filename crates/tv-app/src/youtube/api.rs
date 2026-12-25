@@ -4,24 +4,60 @@
 use super::auth::{bearer, token};
 use super::http::{As, STRANGE, fetch_many, request, request_as};
 use super::now;
+use crate::lists;
 use cattube_core::youtube::{self as yt, Details, Page, Rating};
 use cattube_core::{community, mpv, subs, sync};
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Mutex;
 
 /// A refreshed Home has at least this many videos that were not there before,
 /// if YouTube gives as many within `REFRESH_PAGES` answers.
 const FRESH: usize = 24;
 const REFRESH_PAGES: usize = 3;
+/// The name of [`home`]'s answer among the kept ones.
+const KEPT: &str = "home";
 
 pub fn page(ctx: &str, browse_id: &str, refresh: Option<&str>) -> Result<Page, String> {
     if browse_id == yt::feeds::HOME && refresh.is_none() {
         return explore(ctx);
     }
+    yt::parse_page(&browse(ctx, browse_id, refresh)?).ok_or_else(|| STRANGE.into())
+}
+
+fn browse(ctx: &str, browse_id: &str, refresh: Option<&str>) -> Result<String, String> {
     let t = token(refresh)?;
     let body = yt::browse_body(ctx, browse_id).ok_or("That can't be opened")?;
-    let reply = request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())?;
-    yt::parse_page(&reply).ok_or_else(|| STRANGE.into())
+    request(&yt::endpoint_url("browse"), Some(&body), t.as_deref())
+}
+
+/// Home of the signed-in account `owner`. The answer is kept in `cache` for
+/// [`last_home`].
+pub fn home(ctx: &str, refresh: &str, cache: &Path, owner: &str) -> Result<Page, String> {
+    let reply = browse(ctx, yt::feeds::HOME, Some(refresh))?;
+    let home = parse_home(&reply).ok_or(STRANGE)?;
+    // Not known yet right after the sign-in.
+    if !owner.is_empty() {
+        lists::keep(cache, owner, &[(KEPT.to_string(), reply)].into());
+    }
+    Ok(home)
+}
+
+/// What [`home`] showed the last time.
+pub fn last_home(cache: &Path, owner: &str) -> Option<Page> {
+    if owner.is_empty() {
+        return None;
+    }
+    let mut home = parse_home(lists::kept(cache, owner)?.get(KEPT)?)?;
+    // More of it would not fit to the new one, which is on its way.
+    home.continuation = None;
+    (!home.shelves.is_empty()).then_some(home)
+}
+
+fn parse_home(reply: &str) -> Option<Page> {
+    let mut home = yt::parse_page(reply)?;
+    yt::tidy_home(&mut home);
+    Some(home)
 }
 
 /// Home anew, with the videos in `seen` behind the others. YouTube decides

@@ -40,13 +40,14 @@ mod with_account;
 
 pub use http::tls;
 
+use crate::lists;
 use crate::playback::{self, Exit, Playback};
 use crate::section::{Flow, Section as AppSection};
 use cattube_core::account::{self, Accounts};
 use cattube_core::player::{self, Checkpoint, Codec, RESOLUTIONS, SPEEDS};
 use cattube_core::scan::Scan;
 use cattube_core::settings::SettingRow;
-use cattube_core::tube::{Ctx, Effect, Screen, Tube};
+use cattube_core::tube::{Ctx, Effect, Screen, Section, Tube};
 use cattube_core::watched;
 use cattube_core::youtube::{self as ytc, Details, Page, Tile};
 use eframe::egui;
@@ -92,6 +93,8 @@ enum Msg {
     Search(u64, String, Result<Page, String>),
     SearchMore(u64, Result<Page, String>),
     Suggestions(String, Vec<String>),
+    /// What Home showed before the app was closed, if that is known.
+    LastHome(u64, Option<Page>),
     Details(String, Result<Details, String>),
     Votes(String, Option<(u64, u64)>),
     SignInCode(Result<(String, String), String>),
@@ -147,6 +150,8 @@ pub struct YouTube {
     account_generation: u64,
     page_requests: HashSet<(String, String)>,
     home_prefetches: u8,
+    /// Home shows what it had before the app was closed.
+    old_home: Option<OldHome>,
     /// Where videos were left on another device, when further than here.
     elsewhere: HashMap<String, f64>,
     ahead: links::Ahead,
@@ -161,6 +166,18 @@ pub struct YouTube {
     tried_again: Instant,
     /// When a newer yt-dlp was last looked for.
     tools_checked: Instant,
+}
+
+/// While YouTube has not answered yet, or the new list has to wait.
+#[derive(Default)]
+struct OldHome {
+    /// A button was pressed since the section was opened.
+    in_use: bool,
+    /// The new one. It comes when that does not take away the selected video.
+    fresh: Option<Page>,
+    /// Why there is no new one, until it was said.
+    trouble: Option<String>,
+    said: bool,
 }
 
 struct Cast {
@@ -223,6 +240,7 @@ impl YouTube {
             account_generation: 0,
             page_requests: HashSet::new(),
             home_prefetches: 0,
+            old_home: None,
             elsewhere: HashMap::new(),
             ahead: links::Ahead::default(),
             phone: None,
@@ -242,6 +260,7 @@ impl YouTube {
         for e in youtube.tube.reload(c) {
             youtube.effect(e);
         }
+        youtube.show_last_home();
         if phone::is_set_up(&youtube.config) {
             youtube.go_online();
         }
@@ -262,6 +281,16 @@ impl YouTube {
 
     fn refresh(&self) -> Option<String> {
         self.accounts.active().map(|a| a.refresh_token.clone())
+    }
+
+    /// Something to look at until YouTube has answered.
+    fn show_last_home(&self) {
+        if let Some(account) = self.accounts.active() {
+            let (cache, owner) = (self.cache.clone(), account.id.clone());
+            let generation = self.account_generation;
+            self.jobs
+                .spawn(move || Msg::LastHome(generation, api::last_home(&cache, &owner)));
+        }
     }
 
     fn toast(&mut self, text: &str) {
@@ -363,6 +392,14 @@ impl YouTube {
                 }
                 if id == ytc::feeds::HOME {
                     self.home_prefetches = 0;
+                    if let Some(account) = self.accounts.active().cloned() {
+                        let cache = self.cache.clone();
+                        return self.jobs.spawn(move || {
+                            let refresh = &account.refresh_token;
+                            let r = api::home(&yctx, refresh, &cache, &account.id);
+                            Msg::Page(generation, id, r)
+                        });
+                    }
                 }
                 self.jobs.spawn(move || {
                     let mut r = api::page(&yctx, &id, refresh.as_deref());
@@ -501,6 +538,7 @@ impl YouTube {
                     });
                 }
                 self.accounts.remove(i);
+                lists::forget(&self.cache);
                 self.reset_requests();
                 self.save_accounts();
                 self.toast("Signed out");
@@ -869,17 +907,23 @@ impl YouTube {
                         self.history_came(r);
                         return;
                     }
-                    let r = r.map(|mut page| {
-                        if id == ytc::feeds::HOME {
-                            set_continue_row(&mut page, self.unfinished());
-                        }
-                        page
-                    });
-                    self.tube.replace_page(&id, r);
                     if id == ytc::feeds::HOME {
-                        self.prefetch_home();
-                        self.prefetch_subscriptions();
+                        self.home_came(r);
+                    } else {
+                        self.tube.replace_page(&id, r);
                     }
+                }
+            }
+            Msg::LastHome(generation, page) => {
+                let home = ytc::feeds::HOME;
+                let waits = matches!(self.tube.pages.get(home), Some(Scan::Busy));
+                if let Some(mut page) = page
+                    && generation == self.account_generation
+                    && waits
+                {
+                    set_continue_row(&mut page, self.unfinished());
+                    self.tube.replace_page(home, Ok(page));
+                    self.old_home = Some(OldHome::default());
                 }
             }
             Msg::Refreshed(generation, r) => {
@@ -888,6 +932,7 @@ impl YouTube {
                 }
                 match r {
                     Ok(mut page) => {
+                        self.old_home = None;
                         self.learn_places(&page.tiles());
                         let unfinished = self.unfinished();
                         let kept = usize::from(!unfinished.is_empty());
@@ -1104,7 +1149,54 @@ impl YouTube {
         }
     }
 
+    /// The list of Home is there, or why it is not.
+    fn home_came(&mut self, r: Result<Page, String>) {
+        let r = match (&mut self.old_home, r) {
+            (Some(old), Ok(page)) => {
+                old.fresh = Some(page);
+                return self.swap_home();
+            }
+            // The old list is better than none, unless the account is gone.
+            (Some(old), Err(e)) if e != account::SIGNED_OUT => {
+                if !old.said {
+                    old.trouble = Some(e);
+                }
+                return;
+            }
+            (_, r) => r,
+        };
+        self.old_home = None;
+        let r = r.map(|mut page| {
+            set_continue_row(&mut page, self.unfinished());
+            page
+        });
+        self.tube.replace_page(ytc::feeds::HOME, r);
+        self.prefetch_home();
+        self.prefetch_subscriptions();
+    }
+
+    /// Put the new list in place of the old one, as soon as nobody is about to
+    /// open a video that the new one does not have.
+    fn swap_home(&mut self) {
+        let Some(old) = &mut self.old_home else {
+            return;
+        };
+        let Some(page) = &old.fresh else {
+            return;
+        };
+        let mut tiles = page.shelves.iter().flat_map(|s| &s.tiles);
+        let gone = |tile: Tile| !tiles.any(|t| t.id == tile.id);
+        if old.in_use && self.tube.focused().is_some_and(gone) {
+            return;
+        }
+        if let Some(page) = old.fresh.take() {
+            self.old_home = None;
+            self.home_came(Ok(page));
+        }
+    }
+
     fn reset_requests(&mut self) {
+        self.old_home = None;
         self.account_generation += 1;
         self.search_generation += 1;
         self.page_requests.clear();
@@ -1218,6 +1310,12 @@ impl YouTube {
             _ if failed(self.tube.current()) => {
                 self.tube.section.browse_id().unwrap_or_default().into()
             }
+            Some(Screen::Browse)
+                if self.tube.section == Section::Home
+                    && self.old_home.as_ref().is_some_and(|o| o.fresh.is_none()) =>
+            {
+                ytc::feeds::HOME.into()
+            }
             _ => return,
         };
         let left = TRY_AGAIN.saturating_sub(self.tried_again.elapsed());
@@ -1254,6 +1352,9 @@ impl YouTube {
 impl AppSection for YouTube {
     fn open(&mut self, _ctx: &egui::Context) {
         self.read_accounts();
+        if let Some(old) = &mut self.old_home {
+            old.in_use = false;
+        }
         self.play_cast();
     }
 
@@ -1276,6 +1377,9 @@ impl AppSection for YouTube {
             }
             return Flow::Stay;
         }
+        if let Some(old) = &mut self.old_home {
+            old.in_use = true;
+        }
         let c = self.ctx();
         let (positions, elsewhere) = (&self.positions, &self.elsewhere);
         let resumable = |id: &str| can_resume(positions, elsewhere, id);
@@ -1293,6 +1397,7 @@ impl AppSection for YouTube {
         for msg in self.jobs.drain() {
             self.message(msg);
         }
+        self.swap_home();
         self.fetch_pictures();
         self.try_again(ctx);
         self.tend_tools(ctx);
@@ -1339,6 +1444,12 @@ impl AppSection for YouTube {
 
     fn draw(&mut self, c: &Canvas, now: f64) {
         self.on_screen = true;
+        if let Some(old) = &mut self.old_home
+            && let Some(trouble) = old.trouble.take()
+        {
+            old.said = true;
+            self.toast(&trouble);
+        }
         let pics = screens::Pics {
             images: &self.images,
             cache: &self.pictures,
