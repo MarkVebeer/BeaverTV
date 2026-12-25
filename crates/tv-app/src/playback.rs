@@ -22,7 +22,7 @@ use std::time::Duration;
 use tv_input::Action;
 use tv_platform::remote_keys::RemoteKey;
 use tv_platform::video_window;
-use tv_player::{Client, Config, Event, Player};
+use tv_player::{Client, Config, Event, Player, Value};
 
 /// The app's window, and the part of it where videos play.
 static APP: OnceLock<isize> = OnceLock::new();
@@ -83,8 +83,7 @@ fn log_decoder(client: &Client) {
 
 /// Press a media button in the video that plays. False when none does.
 pub fn media_key(key: RemoteKey) -> bool {
-    let playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(client) = &*playing else {
+    let Some(client) = playing() else {
         return false;
     };
     let key = match key {
@@ -98,6 +97,52 @@ pub fn media_key(key: RemoteKey) -> bool {
         RemoteKey::Home | RemoteKey::Menu => return false,
     };
     client.send(&["keypress".into(), key.into()]).is_ok()
+}
+
+/// What plays, for a phone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playing {
+    pub title: String,
+    /// In seconds, like the length. That is zero for a live stream.
+    pub at: f64,
+    pub length: f64,
+    pub paused: bool,
+}
+
+/// The video that plays now, in whichever section. `None` also while it is
+/// being opened.
+pub fn now() -> Option<Playing> {
+    let client = playing()?;
+    let number = |name| client.get_property(name).ok()?.as_f64();
+    let at = number("time-pos")?.max(0.0);
+    let title = client.get_property("media-title").ok()?;
+    let paused = client.get_property("pause").ok()?.as_bool()?;
+    // Then the time stands still, too.
+    let waits = client.get_property("paused-for-cache").ok()?.as_bool()?;
+    Some(Playing {
+        title: title
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect(),
+        at,
+        length: number("duration").unwrap_or(0.0).max(0.0),
+        paused: paused || waits,
+    })
+}
+
+/// Go to `to` seconds in the video that plays.
+pub fn seek(to: f64) {
+    if let Some(client) = playing() {
+        let to = Value::Num(to.max(0.0));
+        let _ = client.send(&["seek".into(), to, "absolute".into()]);
+    }
+}
+
+/// Not under the lock: an mpv that hangs must not hold up a button.
+fn playing() -> Option<Arc<Client>> {
+    PLAYING.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn set_playing(client: Option<Arc<Client>>) {
