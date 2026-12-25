@@ -24,6 +24,7 @@ OWN = {
     "Logos.txt": "crates/tv-ui/assets/logos/README.md",
     "Inter font.txt": "crates/tv-ui/assets/fonts/LICENSE-Inter.txt",
     "Upscaling shaders.txt": "assets/shaders/LICENSE.txt",
+    "Upscaling shaders LGPL 3.txt": "assets/shaders/LICENSE-RAVU.txt",
 }
 TARGET = "x86_64-pc-windows-msvc"
 LINE = "=" * 78

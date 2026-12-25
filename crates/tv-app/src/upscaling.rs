@@ -20,8 +20,11 @@ const SLOW: u32 = 3;
 const BUSY: f64 = 0.85;
 /// The part of the pictures that may come late.
 const LATE: f64 = 0.1;
-/// ArtCNN only runs when the picture gets larger by more than this.
+/// ArtCNN only runs when the picture gets larger by more than this. Both double
+/// it first, and for less than that the usual way is as good, or better.
 const ENOUGH: f64 = 1.3;
+/// The same for RAVU-lite.
+const ENOUGH_LITE: f64 = std::f64::consts::SQRT_2;
 
 /// What the user picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,7 +54,7 @@ impl Mode {
     fn level(self) -> Level {
         match self {
             Self::Off => Level::Nothing,
-            Self::Fast => Level::Fsr,
+            Self::Fast => Level::Ravu,
             Self::Best => Level::Large,
         }
     }
@@ -62,8 +65,9 @@ impl Mode {
 enum Level {
     #[default]
     Nothing,
-    /// AMD FidelityFX Super Resolution 1.
-    Fsr,
+    /// RAVU-lite: filters that were learned from pictures, for every graphics
+    /// card.
+    Ravu,
     /// ArtCNN, a small neural network, in two sizes.
     Small,
     Large,
@@ -83,7 +87,7 @@ impl Level {
         }
         match (self, streamed) {
             (Self::Nothing, _) => None,
-            (Self::Fsr, _) => shader!("FSR.glsl"),
+            (Self::Ravu, _) => shader!("RAVU_Lite_AR_r3.glsl"),
             (Self::Small, false) => shader!("ArtCNN_C4F16.glsl"),
             (Self::Small, true) => shader!("ArtCNN_C4F16_DS.glsl"),
             (Self::Large, false) => shader!("ArtCNN_C4F32.glsl"),
@@ -94,7 +98,7 @@ impl Level {
     fn mode(self) -> Mode {
         match self {
             Self::Nothing => Mode::Off,
-            Self::Fsr => Mode::Fast,
+            Self::Ravu => Mode::Fast,
             Self::Small | Self::Large => Mode::Best,
         }
     }
@@ -102,8 +106,8 @@ impl Level {
     fn less(self) -> Self {
         match self {
             Self::Large => Self::Small,
-            Self::Small => Self::Fsr,
-            Self::Fsr | Self::Nothing => Self::Nothing,
+            Self::Small => Self::Ravu,
+            Self::Ravu | Self::Nothing => Self::Nothing,
         }
     }
 
@@ -111,7 +115,7 @@ impl Level {
     fn runs(self, scale: f64) -> bool {
         match self {
             Self::Nothing => false,
-            Self::Fsr => scale > 1.0,
+            Self::Ravu => scale > ENOUGH_LITE,
             Self::Small | Self::Large => scale > ENOUGH,
         }
     }
@@ -439,7 +443,7 @@ mod tests {
         let (hd, small) = (1920.0 * 1080.0 * 60.0, 1280.0 * 720.0 * 24.0);
         assert_eq!(state.level(hd), Level::Large);
         state.too_much = Some((Level::Small, hd));
-        assert_eq!(state.level(hd), Level::Fsr);
+        assert_eq!(state.level(hd), Level::Ravu);
         assert_eq!(state.level(small), Level::Large);
         state.mode = Mode::Off;
         assert_eq!(state.level(hd), Level::Nothing);
@@ -454,13 +458,16 @@ mod tests {
         for (level, scale, runs) in [
             (Level::Large, 1.0, false),
             (Level::Large, 1.33, true),
-            (Level::Fsr, 1.0, false),
-            (Level::Fsr, 1.2, true),
+            (Level::Ravu, 1.33, false),
+            (Level::Ravu, 1.5, true),
             (Level::Nothing, 3.0, false),
         ] {
             assert_eq!(level.runs(scale), runs, "{level:?} {scale}");
         }
         // The shaders have the same condition.
+        let (_, text) = Level::Ravu.shader(false).unwrap();
+        assert_eq!(text.matches("OUTPUT.h / 0.707106 <").count(), 2);
+        assert!((1.0 / 0.707106 - ENOUGH_LITE).abs() < 1e-5);
         for level in [Level::Small, Level::Large] {
             for streamed in [false, true] {
                 let (_, text) = level.shader(streamed).unwrap();
