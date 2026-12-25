@@ -6,7 +6,7 @@ Every release has a section here, with **New**, **Changed** and **Fixed** as nee
 
 ### New
 
-- **The selection slides between buttons of the player that are right beside each other**, like the one on the tabs of the app. Over the wider gaps it jumps. It keeps its speed when you press an arrow quickly, and fades while the progress bar is selected.
+- **The selection slides from button to button in the player**, like the one on the tabs of the app. Only over the wide gap in the middle it jumps. It keeps its speed when you press an arrow quickly, and fades while the progress bar is selected.
 
 ### Fixed
 
