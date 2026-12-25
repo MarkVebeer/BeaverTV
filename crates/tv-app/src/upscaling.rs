@@ -393,6 +393,9 @@ struct Video {
     height: f64,
     /// Pictures a second.
     rate: f64,
+    /// What there is for it on the screen.
+    wide: f64,
+    high: f64,
     /// How many times larger the screen shows it.
     scale: f64,
     hdr: bool,
@@ -408,6 +411,8 @@ impl Video {
             width,
             height,
             rate: get("container-fps").unwrap_or(30.0),
+            wide,
+            high,
             scale: (wide / width).min(high / height),
             hdr: matches!(curve.as_str(), Some("pq" | "hlg")),
         })
@@ -424,11 +429,14 @@ impl Video {
             Mode::Fast => "Fast",
             Mode::Best => "Best",
         };
-        let size = |scale| {
-            let (width, height) = (self.width * scale, self.height * scale);
-            format!("{width:.0} × {height:.0}")
+        // 854 × 480 is not quite 16:9, and mpv fills the screen with it.
+        let large = |side: f64, screen: f64| {
+            let side = side * self.scale;
+            if screen - side < 3.0 { screen } else { side }
         };
-        format!("Upscaling {name}: {} to {}", size(1.0), size(self.scale))
+        let (width, height) = (self.width, self.height);
+        let (wide, high) = (large(width, self.wide), large(height, self.high));
+        format!("Upscaling {name}: {width:.0} × {height:.0} to {wide:.0} × {high:.0}")
     }
 }
 
@@ -623,15 +631,19 @@ mod tests {
 
     #[test]
     fn the_viewer_hears_what_mpv_really_draws() {
-        let video = Video {
-            width: 854.0,
-            height: 356.0,
-            rate: 24.0,
-            scale: 2560.0 / 854.0,
-            hdr: false,
-        };
-        let text = video.larger(Level::Art);
-        assert_eq!(text, "Upscaling Best: 854 × 356 to 2560 × 1067");
+        for (height, high) in [(356.0, 1067), (480.0, 1440)] {
+            let video = Video {
+                width: 854.0,
+                height,
+                rate: 24.0,
+                wide: 2560.0,
+                high: 1440.0,
+                scale: 2560.0 / 854.0,
+                hdr: false,
+            };
+            let text = format!("Upscaling Best: 854 × {height} to 2560 × {high}");
+            assert_eq!(video.larger(Level::Art), text);
+        }
         let playing = r#"{"fresh":[{"desc":"ArtCNN C4F16 (Conv2D)"}],"redraw":[]}"#;
         let paused = r#"{"fresh":[],"redraw":[{"desc":"RAVU-Lite-AR (step1, r3)"}]}"#;
         for (passes, art, ravu) in [(playing, true, false), (paused, false, true)] {
