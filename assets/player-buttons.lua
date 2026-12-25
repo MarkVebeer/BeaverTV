@@ -2,8 +2,12 @@
 -- the name of the focused one below it. The app puts this file in the place of
 -- the line `--@include player-buttons.lua` (`playback::script`).
 --
+-- One pill in the accent colour marks the focus. It slides from button to
+-- button, like the one on the tab bars of the app (tv-ui, `widgets::tab_bar`).
+--
 -- It uses from the script around it: W, ACCENT, rect, text_width,
--- visible_buttons, focus and on_bar.
+-- visible_buttons, render, focus and on_bar, and from player-extras.lua:
+-- advance and alpha.
 
 -- Outlines on a grid of 2400 x 2400: "x y x y …", one string for each closed
 -- line. Holes go around the other way.
@@ -78,33 +82,69 @@ local ICONS = {
     },
 }
 
--- The numbers of an outline, read from its text the first time it is drawn.
-local function outlines(name)
-    local icon = ICONS[name]
-    for i, line in ipairs(icon) do
-        if type(line) == "string" then
-            local numbers = {}
-            for n in line:gmatch("%d+") do numbers[#numbers + 1] = tonumber(n) end
-            icon[i] = numbers
+-- The icon `name` in white, `size` wide, around the point (cx, cy). Its text
+-- is kept, because the bar is drawn 60 times a second while the pill slides.
+local drawn_icons = {}
+local function draw_icon(a, name, cx, cy, size)
+    local key = table.concat({ name, cx, cy, size }, " ")
+    if not drawn_icons[key] then
+        local scale = size / 2400
+        local x, y = cx - size / 2, cy - size / 2
+        local icon = assdraw.ass_new()
+        icon:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&H00&}")
+        icon:draw_start()
+        for _, line in ipairs(ICONS[name]) do
+            local to = icon.move_to
+            for px, py in line:gmatch("(%d+) (%d+)") do
+                to(icon, x + tonumber(px) * scale, y + tonumber(py) * scale)
+                to = icon.line_to
+            end
         end
+        icon:draw_stop()
+        drawn_icons[key] = icon.text
     end
-    return icon
+    a:new_event()
+    a:append(drawn_icons[key])
 end
 
--- The icon `name` in white, `size` wide, around the point (cx, cy).
-local function draw_icon(a, name, cx, cy, size)
-    local scale = size / 2400
-    local x, y = cx - size / 2, cy - size / 2
-    a:new_event()
-    a:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&H00&}")
-    a:draw_start()
-    for _, points in ipairs(outlines(name)) do
-        a:move_to(x + points[1] * scale, y + points[2] * scale)
-        for i = 3, #points, 2 do
-            a:line_to(x + points[i] * scale, y + points[i + 1] * scale)
-        end
+-- The pill: where its middle is (`x`), and how much of it shows (`light`). It
+-- fades while the seek bar has the focus.
+local marker = { x = nil, light = nil, button = nil, timer = nil, at = 0 }
+
+function marker.rest()
+    if marker.timer then marker.timer:kill(); marker.timer = nil end
+end
+
+-- The controls are gone. The next time the pill starts where the focus is.
+function marker.forget()
+    marker.rest()
+    marker.x, marker.light = nil, nil
+end
+
+-- Send the pill to `button`, which has its middle at `x`.
+function marker.go(button, x, light)
+    if not marker.x then
+        marker.x = { value = x, speed = 0, target = x }
+        marker.light = { value = light, speed = 0, target = light }
+    elseif marker.button == button then
+        -- Other buttons came or went: it stays on this one.
+        marker.x.value = marker.x.value + x - marker.x.target
+        marker.x.target = x
     end
-    a:draw_stop()
+    marker.button = button
+    if marker.x.target == x and marker.light.target == light then return end
+    marker.x.target, marker.light.target = x, light
+    if marker.timer then return end
+    marker.at = mp.get_time()
+    marker.timer = mp.add_periodic_timer(1 / 60, function()
+        local now = mp.get_time()
+        local dt = math.max(0, math.min(0.05, now - marker.at))
+        marker.at = now
+        local moving = advance(marker.x, dt, 0.2)
+        moving = advance(marker.light, dt, 0.002) or moving
+        if not moving then marker.rest() end
+        render()
+    end)
 end
 
 -- Episodes and playback from the left edge, tracks to the right edge.
@@ -120,33 +160,44 @@ local function draw_buttons(a)
         play = left + (count.ep > 0 and width("ep") + space or 0),
         track = right - width("track"),
     }
-    for i, b in ipairs(shown_buttons) do
-        local cx, cy = x[b.group] + size / 2, top + size / 2
-        x[b.group] = x[b.group] + size + gap
-        local focused = i == focus and not on_bar
+    local function circle(cx, tags)
         a:new_event()
-        if focused then
-            a:append("{\\an7\\pos(0,0)\\bord4\\shad0\\3c&HFFFFFF&\\3a&H00&\\1c" .. ACCENT .. "\\1a&H00&}")
-        else
-            -- Solid dark, with a hairline: never tinted by the picture.
-            a:append("{\\an7\\pos(0,0)\\bord1.5\\shad0\\3c&HFFFFFF&\\3a&HC8&\\1c&H14100E&\\1a&H48&}")
-        end
+        a:append("{\\an7\\pos(0,0)\\shad0" .. tags .. "}")
         a:draw_start()
         rect(a, cx - size / 2, top, size, size, size / 2)
         a:draw_stop()
+    end
+    local middles, cy = {}, top + size / 2
+    for i, b in ipairs(shown_buttons) do
+        middles[i] = x[b.group] + size / 2
+        x[b.group] = x[b.group] + size + gap
+        -- Solid dark, with a hairline: never tinted by the picture.
+        circle(middles[i], "\\bord1.5\\3c&HFFFFFF&\\3a&HC8&\\1c&H14100E&\\1a&H48&")
+    end
+    marker.go(shown_buttons[focus], middles[focus], on_bar and 0 or 1)
+    local at, light = marker.x.value, marker.light.value
+    if light > 0.01 then
+        circle(at, "\\bord4\\3c&HFFFFFF&\\3a" .. alpha(light) .. "\\1c" .. ACCENT .. "\\1a" .. alpha(light))
+    end
+    for i, b in ipairs(shown_buttons) do
         if b.value then
             a:new_event()
-            a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs25\\b1\\1c&HFFFFFF&\\1a&H00&}%s", cx, cy, b.value))
+            a:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs25\\b1\\1c&HFFFFFF&\\1a&H00&}%s",
+                middles[i], cy, b.value))
         else
-            draw_icon(a, b.icon, cx, cy, b.big and 48 or 42)
+            draw_icon(a, b.icon, middles[i], cy, b.big and 48 or 42)
         end
-        if focused then
-            -- Below the button, and never past the edges of the bar.
+    end
+    -- The names go along with the pill. Each shows as much as the pill covers
+    -- its button.
+    for i, b in ipairs(shown_buttons) do
+        local shows = light * (1 - math.abs(at - middles[i]) / (size / 2))
+        if shows > 0.01 then
+            -- Never past the edges of the bar.
             local half = text_width(b.label, 28) / 2
-            local at = math.max(left + half, math.min(right - half, cx))
             a:new_event()
-            a:append(string.format("{\\an8\\pos(%.1f,%d)\\bord0\\shad0\\fs28\\b1\\1c&HFFFFFF&\\1a&H00&}%s",
-                at, top + size + 10, b.label))
+            a:append(string.format("{\\an8\\pos(%.1f,%d)\\bord0\\shad0\\fs28\\b1\\1c&HFFFFFF&\\1a%s}%s",
+                math.max(left + half, math.min(right - half, at)), top + size + 10, alpha(shows), b.label))
         end
     end
 end

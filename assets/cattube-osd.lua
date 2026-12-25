@@ -979,6 +979,7 @@ end
 
 local function hide()
     shown = false
+    marker.forget()
     menu = nil
     on_bar = false
     scrubs = 0
