@@ -290,12 +290,26 @@ fn unzip(zip: &Path, to: &Path) -> Result<(), String> {
 fn replace(new: &Path, now: &Path, old: &Path) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("Could not replace {} ({e})", now.display());
     if now.exists() {
-        std::fs::rename(now, old).map_err(failed)?;
+        rename(now, old).map_err(failed)?;
     }
-    std::fs::rename(new, now).map_err(|e| {
-        let _ = std::fs::rename(old, now);
+    rename(new, now).map_err(|e| {
+        let _ = rename(old, now);
         failed(e)
     })
+}
+
+/// A virus scanner holds a program for a moment after it was unpacked or ran,
+/// and Windows then does not let it move.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..20 {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 /// The JavaScript runtime for yt-dlp (`deno:C:\\…`), if there is one yet.
