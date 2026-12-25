@@ -18,6 +18,7 @@ mod pad;
 mod passthrough;
 mod playback;
 mod refresh;
+mod remote;
 mod restart;
 mod section;
 mod shell;
@@ -32,6 +33,7 @@ use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use idle::Idle;
 use jellyfin::Jellyfin;
 use moonlight::Moonlight;
+use remote::Remote;
 use shell::{App, Shell};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -106,6 +108,7 @@ impl Window {
         let (tx, outside) = channel();
         let mut own = 0;
         pad::listen(cc.egui_ctx.clone(), tx.clone());
+        let phones = tx.clone();
         if let Ok(handle) = cc.window_handle()
             && let RawWindowHandle::Win32(window) = handle.as_raw()
         {
@@ -131,7 +134,8 @@ impl Window {
                 true
             });
         }
-        let mut shell = Shell::new(&cc.egui_ctx, apps(&cc.egui_ctx, own));
+        let remote = Remote::new(&cc.egui_ctx, own, phones);
+        let mut shell = Shell::new(&cc.egui_ctx, apps(&cc.egui_ctx, own), remote);
         shell.start(&cc.egui_ctx);
         cache::keep_small();
         Self {
@@ -187,12 +191,14 @@ impl Window {
         // The drifting light belongs to the home screen. Sections draw their
         // own pictures behind their content.
         c.background_at(Some(tint), !open && !self.hidden, now);
-        let place = (open, self.shell.focus() * usize::from(open));
+        let phones = self.shell.on_remote();
+        let place = (open, phones, self.shell.focus() * usize::from(open));
         let enter = c.entrance("place", place, motion::PAGE);
         let content = c.translated(0.0, 14.0 * (1.0 - enter)).opacity(enter);
         match self.shell.open_section() {
             Some(section) => section.draw(&content, now),
             None if self.hidden => {}
+            None if phones => remote::view::draw(&content, self.shell.remote(), now),
             None => home::draw(&content, &self.shell),
         }
         // Over the whole page, also while it glides away.
@@ -217,6 +223,7 @@ impl eframe::App for Window {
             restart::if_needed();
         }
         self.input(&ctx, now);
+        self.shell.tell_phones(ctx.input(|i| i.focused));
         // `pointer::hide` does the work. Without this, the window library
         // would still set an arrow when the pointer comes in.
         ctx.set_cursor_icon(egui::CursorIcon::None);

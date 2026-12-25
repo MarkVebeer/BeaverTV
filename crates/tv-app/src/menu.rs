@@ -32,11 +32,12 @@ enum Row {
     Upscaling,
     MatchRate,
     Passthrough,
+    Remote,
     Update,
 }
 
 /// Exit is last of the ones about power: an accidental OK must not end the app.
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 11] = [
     Row::Sleep,
     Row::ShutDown,
     Row::Exit,
@@ -46,6 +47,7 @@ const ROWS: [Row; 10] = [
     Row::Upscaling,
     Row::MatchRate,
     Row::Passthrough,
+    Row::Remote,
     Row::Update,
 ];
 /// The row that is selected when the menu opens. A second press on it does no
@@ -110,6 +112,10 @@ pub struct Menu {
     match_rate: bool,
     /// Dolby and DTS go to the amplifier as they are.
     passthrough: bool,
+    /// How the phone remote is.
+    remote: String,
+    /// The user wants its page.
+    wants_remote: bool,
     updates: Updates,
     error: Option<String>,
     jobs: Jobs<Message>,
@@ -135,6 +141,8 @@ impl Menu {
             upscaling,
             match_rate,
             passthrough,
+            remote: String::new(),
+            wants_remote: false,
             apps,
             updates: Updates::Unknown,
             error: None,
@@ -202,6 +210,20 @@ impl Menu {
         self.autostart = autostart::is_on();
     }
 
+    /// Back from a page that the menu has opened.
+    pub fn show_again(&mut self) {
+        self.open = true;
+    }
+
+    /// The user has just picked the phone remote.
+    pub fn wants_remote(&mut self) -> bool {
+        std::mem::take(&mut self.wants_remote)
+    }
+
+    pub fn set_remote(&mut self, text: String) {
+        self.remote = text;
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.asking = None;
@@ -266,6 +288,10 @@ impl Menu {
             Row::Passthrough => {
                 self.passthrough = !self.passthrough;
                 Some(Task::Save)
+            }
+            Row::Remote => {
+                self.wants_remote = true;
+                None
             }
             Row::Update => match self.updates {
                 Updates::Looking | Updates::Loading(..) | Updates::Opening(_) => None,
@@ -445,14 +471,14 @@ impl Menu {
     }
 
     fn draw_rows(&self, c: &Canvas, x: f32) {
-        widgets::title(c, x + 4.0, 46.0, "Menu", 27.0);
-        widgets::section(c, x + 4.0, 104.0, "Power");
-        widgets::section(c, x + 4.0, 260.0, "Settings");
+        widgets::title(c, x + 4.0, 40.0, "Menu", 27.0);
+        widgets::section(c, x + 4.0, 95.0, "Power");
+        widgets::section(c, x + 4.0, 254.0, "Settings");
         for (i, row) in ROWS.iter().enumerate() {
-            let y = 122.0 + i as f32 * 44.0 + if i < 3 { 0.0 } else { 24.0 };
+            let y = 111.0 + i as f32 * 43.0 + if i < 3 { 0.0 } else { 30.0 };
             let focused = self.open && self.asking.is_none() && i == self.index;
             let t = c.anim(("menu-row", i), if focused { 1.0 } else { 0.0 });
-            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 40.0), *row, t);
+            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 39.0), *row, t);
         }
         let (text, color) = match &self.error {
             Some(error) => (error.clone(), theme::rgb(theme::DANGER)),
@@ -470,14 +496,14 @@ impl Menu {
                 Weight::Medium,
             );
         };
-        line(644.0, &text, 15.0, color);
+        line(635.0, &text, 15.0, color);
         line(
-            665.0,
+            657.0,
             r"Log: %LOCALAPPDATA%\BeaverTV\logs",
             13.0,
             theme::text3(),
         );
-        line(684.0, "Back closes the menu", 13.0, theme::text3());
+        line(676.0, "Back closes the menu", 13.0, theme::text3());
     }
 
     fn draw_row(&self, c: &Canvas, rect: egui::Rect, row: Row, t: f32) {
@@ -517,6 +543,10 @@ impl Menu {
             Row::Passthrough => {
                 let on = RowKind::Toggle(Some(self.passthrough));
                 ("Audio passthrough", "", "", Some(on), "speaker")
+            }
+            Row::Remote => {
+                let value = self.remote.as_str();
+                ("Phone remote", "", value, Some(RowKind::Action), "phone")
             }
             Row::Update => (update.0.as_str(), update.1.as_str(), "", None, "download"),
         };
@@ -634,6 +664,8 @@ mod tests {
             upscaling: Mode::Off,
             match_rate: false,
             passthrough: false,
+            remote: String::new(),
+            wants_remote: false,
             updates: Updates::Unknown,
             error: None,
             jobs: Jobs::new(&egui::Context::default()),

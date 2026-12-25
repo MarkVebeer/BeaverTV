@@ -1,9 +1,10 @@
 //! The home screen's state and the way between it and the sections.
 
 use crate::menu::Menu;
+use crate::remote::{Ask, Remote, Screen, Typing};
 use crate::section::{Flow, Section};
 use eframe::egui;
-use tv_input::Action;
+use tv_input::{Action, osk::Osk};
 use tv_ui::theme::Rgb;
 
 /// A section and its tile on the home screen.
@@ -24,11 +25,13 @@ pub struct Shell {
     /// The "Menu" button at the top of the home screen is selected.
     on_menu: bool,
     menu: Menu,
+    /// Phones, and their page over the home screen.
+    remote: Remote,
 }
 
 impl Shell {
     /// There must be at least one app.
-    pub fn new(ctx: &egui::Context, apps: Vec<App>) -> Self {
+    pub fn new(ctx: &egui::Context, apps: Vec<App>, remote: Remote) -> Self {
         assert!(!apps.is_empty(), "the home screen needs a tile");
         let names = apps.iter().map(|a| a.name).collect();
         Self {
@@ -37,12 +40,14 @@ impl Shell {
             open: false,
             on_menu: false,
             menu: Menu::new(ctx, names),
+            remote,
         }
     }
 
     /// Open the section that the user wants to see first.
     pub fn start(&mut self, ctx: &egui::Context) {
         self.menu.watch_updates();
+        self.remote.start();
         if let Some(i) = self.menu.open_at() {
             self.show(ctx, i);
         }
@@ -50,6 +55,7 @@ impl Shell {
 
     fn show(&mut self, ctx: &egui::Context, i: usize) {
         self.menu.close();
+        self.remote.close();
         self.on_menu = false;
         self.focus = i;
         self.open = true;
@@ -58,6 +64,15 @@ impl Shell {
 
     pub fn menu(&self) -> &Menu {
         &self.menu
+    }
+
+    pub fn remote(&mut self) -> &mut Remote {
+        &mut self.remote
+    }
+
+    /// The page of the phone remote is there instead of the home screen.
+    pub fn on_remote(&self) -> bool {
+        !self.open && self.remote.is_open()
     }
 
     pub fn on_menu(&self) -> bool {
@@ -101,8 +116,19 @@ impl Shell {
             }
             return;
         }
+        if self.remote.is_open() {
+            self.remote.handle(action);
+            if !self.remote.is_open() && action != Action::Home {
+                self.menu.show_again();
+            }
+            return;
+        }
         if self.menu.is_open() {
             self.menu.handle(ctx, action);
+            if self.menu.wants_remote() {
+                self.menu.close();
+                self.remote.open();
+            }
             return;
         }
         if self.on_menu {
@@ -137,6 +163,63 @@ impl Shell {
                 Flow::Show => self.show(ctx, i),
             }
         }
+        self.remote.update(ctx);
+        for ask in self.remote.asks() {
+            self.phone(ctx, ask);
+        }
+        self.menu.set_remote(self.remote.label());
+    }
+
+    /// Do what a phone asks for, besides buttons.
+    fn phone(&mut self, ctx: &egui::Context, ask: Ask) {
+        match ask {
+            // In a game this ends the game's picture, like on any remote.
+            Ask::Home if self.playing() => self.handle(ctx, Action::Home),
+            Ask::Home => self.remote.bring_to_front(),
+            Ask::Text { text, done } => {
+                if let Some(action) = self.keyboard().and_then(|k| k.retype(&text)) {
+                    self.handle(ctx, action);
+                }
+                let secret = self.keyboard().is_none_or(|k| k.masked);
+                if done
+                    && !secret
+                    && let Some(action) = self.keyboard().map(Osk::finish)
+                {
+                    self.handle(ctx, action);
+                }
+            }
+            Ask::Video { id, start } => {
+                self.remote.bring_to_front();
+                let mut apps = self.apps.iter_mut();
+                apps.any(|app| app.section.play_video(&id, start));
+            }
+            Ask::Look => {}
+        }
+    }
+
+    fn keyboard(&mut self) -> Option<&mut Osk> {
+        self.open_section().and_then(Section::keyboard)
+    }
+
+    /// Tell the phones what is on the screen now.
+    pub fn tell_phones(&mut self, in_front: bool) {
+        let place = if self.open {
+            self.current().name
+        } else {
+            "Home"
+        };
+        let busy = self.playing();
+        let typing = match self.keyboard() {
+            None => Typing::No,
+            Some(keyboard) if keyboard.masked => Typing::Secret,
+            Some(keyboard) => Typing::Text(keyboard.text().into()),
+        };
+        self.remote.tell(Screen {
+            place: place.into(),
+            in_front,
+            busy,
+            typing,
+        });
     }
 }
 
@@ -165,8 +248,9 @@ mod tests {
     }
 
     fn shell() -> Shell {
+        let ctx = egui::Context::default();
         Shell::new(
-            &egui::Context::default(),
+            &ctx,
             ["a", "b", "c"]
                 .map(|name| App {
                     name,
@@ -176,6 +260,7 @@ mod tests {
                     section: Box::<Pages>::default(),
                 })
                 .into(),
+            Remote::nobody(&ctx),
         )
     }
 
