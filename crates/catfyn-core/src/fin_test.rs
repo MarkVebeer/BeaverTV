@@ -493,6 +493,35 @@ fn home_refresh_keeps_focus_on_a_remaining_card() {
 }
 
 #[test]
+fn the_last_home_waits_for_the_new_one() {
+    let a = signed_in();
+    let list = |ids: &[&str]| HomeData {
+        resume: ids.iter().map(|id| begun(id, "Movie")).collect(),
+        ..Default::default()
+    };
+    let (mut f, _) = Fin::open(&a);
+    f.on_last_home(list(&["m1", "m2"]));
+    assert_eq!(f.focused_item().unwrap().id, "m1");
+    // No server: it stays, and the server is asked again.
+    f.on_home(Err("gone".into()));
+    assert!(f.is_old() && f.focused_item().is_some());
+    assert_eq!(f.retry(), [FinEffect::LoadHome]);
+    // The focus was not moved, so it does not follow the film.
+    f.on_home(Result::Ok(list(&["m0", "m1", "m2"])));
+    assert_eq!(f.focused_item().unwrap().id, "m0");
+    assert!(!f.is_old() && f.retry().is_empty());
+    // Too late.
+    f.on_last_home(list(&["m9"]));
+    assert_eq!(f.focused_item().unwrap().id, "m0");
+
+    let (mut f, _) = Fin::open(&a);
+    f.on_last_home(list(&["m1", "m2"]));
+    f.handle(Right, &a);
+    f.on_home(Result::Ok(list(&["m0", "m1", "m2"])));
+    assert_eq!(f.focused_item().unwrap().id, "m2");
+}
+
+#[test]
 fn details_actions() {
     let labels =
         |i: &Item| -> Vec<&str> { detail_actions(i).into_iter().map(|a| a.label(i)).collect() };

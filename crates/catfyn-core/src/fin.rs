@@ -274,6 +274,8 @@ pub struct Fin {
     /// Nothing was pressed since Home was opened, so its rows take the focus
     /// when they arrive.
     landing: bool,
+    /// Home shows what it had before the app was closed.
+    old: bool,
     changes: Vec<Change>,
     /// The server that no longer knows the saved sign-in, and the user's name
     /// there. OK on Home signs in again.
@@ -297,6 +299,7 @@ impl Fin {
             header: true,
             header_tab: Tab::Home,
             landing: true,
+            old: false,
             changes: Vec::new(),
             expired: None,
             error: None,
@@ -327,6 +330,7 @@ impl Fin {
         self.header = true;
         self.header_tab = Tab::Home;
         self.landing = true;
+        self.old = false;
         self.changes.clear();
         self.expired = None;
     }
@@ -481,7 +485,7 @@ impl Fin {
         if self.is_expired() {
             return vec![];
         }
-        if matches!(self.home, Scan::Failed(_)) {
+        if self.old || matches!(self.home, Scan::Failed(_)) {
             return vec![FinEffect::LoadHome];
         }
         let failed = |list: &Scan<Item>| matches!(list, Scan::Failed(_));
@@ -1330,10 +1334,16 @@ impl Fin {
     pub fn on_home(&mut self, result: Result<HomeData, String>) {
         match result {
             Ok(d) => {
+                let first = self.row == 0 && self.col(0) == 0;
                 self.change_home(|f| {
                     f.home = Scan::Done(vec![d]);
                     f.show_changes();
                 });
+                // Nobody chose what an old list has at the first place.
+                if std::mem::take(&mut self.old) && first {
+                    self.row = 0;
+                    self.cols.iter_mut().take(1).for_each(|col| *col = 0);
+                }
                 self.expired = None;
             }
             Err(_) if matches!(self.home, Scan::Done(_)) => {}
@@ -1343,6 +1353,19 @@ impl Fin {
                 self.home = Scan::Failed(e);
             }
         }
+    }
+
+    /// Home as it was before the app was closed, until the server answers.
+    pub fn on_last_home(&mut self, d: HomeData) {
+        if matches!(self.home, Scan::Busy) {
+            self.on_home(Ok(d));
+            self.old = true;
+        }
+    }
+
+    /// Home shows [`Self::on_last_home`]'s lists.
+    pub fn is_old(&self) -> bool {
+        self.old
     }
 
     /// Change what Home shows. Every row keeps its place by title, and its

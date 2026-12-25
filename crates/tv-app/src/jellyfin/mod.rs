@@ -19,6 +19,7 @@ mod stall;
 mod view;
 mod watch;
 
+use crate::lists;
 use crate::playback::{self, Exit, Playback};
 use crate::section::{Flow, Section};
 use catfyn_core::fin::{Fin, FinEffect, HomeData, Row, Screen, Tab};
@@ -67,6 +68,8 @@ enum Msg {
     /// may have switched since), what it is, and the number of the request.
     Loaded(Account, String, u64, Box<Msg>),
     Home(Reply<HomeData>),
+    /// What Home showed before the app was closed, if that is known.
+    LastHome(Account, Option<HomeData>),
     Library(String, Reply<Vec<Item>>),
     Seasons(String, Reply<Vec<Item>>),
     Episodes(String, Reply<Vec<Item>>),
@@ -120,6 +123,8 @@ pub struct Jellyfin {
     logins: u64,
     /// When to ask again for what the server did not answer.
     again: Option<Instant>,
+    /// The section came on screen, and Home was not asked for since.
+    opened: bool,
 }
 
 impl Jellyfin {
@@ -149,9 +154,22 @@ impl Jellyfin {
             toast: None,
             logins: 0,
             again: None,
+            opened: false,
         };
         section.carry_out(effects);
+        section.show_last_home();
         section
+    }
+
+    /// Something to look at until the server has answered.
+    fn show_last_home(&self) {
+        if let Some(account) = self.accounts.active().cloned() {
+            let cache = self.cache.clone();
+            self.jobs.spawn(move || {
+                let home = server::last_home(&account, &cache);
+                Msg::LastHome(account, home)
+            });
+        }
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -219,7 +237,10 @@ impl Jellyfin {
             FinEffect::QuickConnect(server) => self.quick_connect(device, server),
             FinEffect::QuickConnectStop => self.stop_quick_connect(),
             FinEffect::LoadHome => {
-                self.load("home".into(), move |a| Msg::Home(server::home(&device, a)));
+                let cache = self.cache.clone();
+                self.load("home".into(), move |a| {
+                    Msg::Home(server::home(&device, a, &cache))
+                });
             }
             FinEffect::LoadLibrary(id) => {
                 let libraries = self.fin.header_libraries();
@@ -289,6 +310,9 @@ impl Jellyfin {
             FinEffect::SetIncognito(i, on) => {
                 if let Some(a) = self.accounts.list.get_mut(i) {
                     a.incognito = on;
+                    if on {
+                        lists::forget(&self.cache);
+                    }
                     self.say(if on {
                         "Incognito: nothing is marked as watched"
                     } else {
@@ -310,6 +334,7 @@ impl Jellyfin {
                     });
                 }
                 self.accounts.remove(i);
+                lists::forget(&self.cache);
                 self.save_accounts();
             }
             FinEffect::ToggleAutoplay => {
@@ -488,10 +513,20 @@ impl Jellyfin {
             }
             Msg::Home(result) => {
                 let result = self.checked(result);
-                if result.is_ok() {
-                    self.catch_up();
+                match &result {
+                    Ok(_) => self.catch_up(),
+                    // Else nothing would tell that the lists are old.
+                    Err(e) if self.fin.is_old() && std::mem::take(&mut self.opened) => {
+                        self.say(e.clone());
+                    }
+                    Err(_) => {}
                 }
                 self.fin.on_home(result);
+            }
+            Msg::LastHome(account, home) => {
+                if let Some(home) = home.filter(|_| self.in_use(&account)) {
+                    self.fin.on_last_home(home);
+                }
             }
             Msg::Library(id, result) => {
                 let result = self.checked(result);
@@ -641,6 +676,7 @@ impl Jellyfin {
 impl Section for Jellyfin {
     fn open(&mut self, _ctx: &egui::Context) {
         self.read_accounts();
+        self.opened = true;
         // The server may have news, or was not awake when the app started.
         match (self.fin.screen(), &self.fin.home) {
             (Some(Screen::Connect { .. }), _) => {

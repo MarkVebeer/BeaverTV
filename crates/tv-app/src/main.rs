@@ -11,6 +11,7 @@ mod home;
 mod idle;
 mod jellyfin;
 mod keys;
+mod lists;
 mod menu;
 mod moonlight;
 mod pad;

@@ -25,6 +25,10 @@ impl Got {
     }
 }
 
+fn home(device: &str, a: &Account) -> Reply<HomeData> {
+    home_from(a, &|url| own_page(device, a, url))
+}
+
 type Answer = fn(&Got) -> (u16, Vec<u8>);
 
 struct Fake {
@@ -336,6 +340,25 @@ fn the_sign_in_does_not_follow_a_redirect() {
     let moved = format!("The server has moved to {}. ", elsewhere.address);
     assert!(failure.text.starts_with(&moved), "{}", failure.text);
     assert!(elsewhere.got().is_empty());
+}
+
+#[test]
+fn the_last_home_is_there_without_the_server() {
+    let fake = Fake::new(library);
+    let folder = Folder::new("last-home");
+    let mut a = fake.account();
+    assert_eq!(last_home(&a, &folder.0), None);
+    let now = super::home("dev", &a, &folder.0).unwrap();
+    let asked = fake.got().len();
+    assert_eq!(last_home(&a, &folder.0), Some(now));
+    assert_eq!(fake.got().len(), asked);
+    // Nothing of an account that wants to leave no trace.
+    a.incognito = true;
+    assert_eq!(last_home(&a, &folder.0), None);
+    lists::forget(&folder.0);
+    super::home("dev", &a, &folder.0).unwrap();
+    a.incognito = false;
+    assert_eq!(last_home(&a, &folder.0), None);
 }
 
 #[test]

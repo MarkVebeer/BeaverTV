@@ -4,10 +4,12 @@
 //! From Catfyn (MIT, see `crates/catfyn-core/LICENSE`).
 
 use super::http::{self, Ask, Failure};
+use crate::lists::{self, Answers};
 use catfyn_core::fin::{self, HomeData, Row};
 use catfyn_core::jellyfin::{self as jf, About, Account, Flag, Item, Quick, Report, Server};
 use catfyn_core::quality::{self, Quality, Source};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -174,14 +176,43 @@ fn quick_login(device: &str, server: &Server, secret: &str) -> Reply<Account> {
 
 // ------------------------------------------------------------------ browse
 
-/// Everything the first screen shows. A row that the server cannot make, or
-/// not in time, is left empty. Without any row the server is gone, and there is
-/// no answer at all.
-pub fn home(device: &str, a: &Account) -> Reply<HomeData> {
-    let views = own_page(device, a, &jf::views_url(a))?;
-    let libraries = jf::video_libraries(listed(a, &views)?);
+/// Everything the first screen shows. The answers are kept in `cache` for
+/// [`last_home`], unless the account is incognito.
+pub fn home(device: &str, a: &Account, cache: &Path) -> Reply<HomeData> {
+    let answers = Mutex::new(Answers::new());
+    let home = home_from(a, &|url| {
+        let body = own_page(device, a, url)?;
+        let mut answers = answers.lock().unwrap_or_else(|e| e.into_inner());
+        answers.insert(url.into(), body.clone());
+        Ok(body)
+    })?;
+    if !a.incognito {
+        let answers = answers.into_inner().unwrap_or_else(|e| e.into_inner());
+        lists::keep(cache, &owner(a), &answers);
+    }
+    Ok(home)
+}
+
+/// What [`home`] showed the last time.
+pub fn last_home(a: &Account, cache: &Path) -> Option<HomeData> {
+    let answers = lists::kept(cache, &owner(a)).filter(|_| !a.incognito)?;
+    let answer = |url: &str| {
+        let missing = || Failure::says(404, "not kept");
+        answers.get(url).cloned().ok_or_else(missing)
+    };
+    home_from(a, &answer).ok()
+}
+
+fn owner(a: &Account) -> String {
+    format!("{} {}", a.user_id, a.server)
+}
+
+/// A row that the server cannot make, or not in time, is left empty. Without
+/// any row the server is gone, and there is no answer at all.
+fn home_from(a: &Account, ask: &(dyn Fn(&str) -> Reply<String> + Sync)) -> Reply<HomeData> {
+    let libraries = jf::video_libraries(listed(a, &ask(&jf::views_url(a))?)?);
     let row = |url: String| {
-        move || match items(device, a, &url) {
+        move || match ask(&url).and_then(|body| listed(a, &body)) {
             Err(e) if e.status.is_none() => Err(e),
             list => Ok(list.unwrap_or_default()),
         }
