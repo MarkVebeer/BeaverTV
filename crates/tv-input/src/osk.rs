@@ -131,6 +131,38 @@ impl Osk {
         self.cursor = self.text.chars().count();
     }
 
+    /// Put another text here, as a phone does, which has the whole of it. The
+    /// action that comes back does the last bit of the change: the screen gets
+    /// it like any other, and so sees that somebody types. `None` when there
+    /// is nothing to change, or when the text is a secret.
+    pub fn retype(&mut self, text: &str) -> Option<Action> {
+        let text = text.chars().filter(|c| !c.is_control());
+        let mut text: String = text.take(self.max_len).collect();
+        if self.masked || text == self.text {
+            return None;
+        }
+        self.accent = None;
+        self.in_field = false;
+        Some(match text.pop() {
+            Some(last) => {
+                self.set_text(&text);
+                Action::Char(last)
+            }
+            None => {
+                self.set_text("x");
+                Action::Erase
+            }
+        })
+    }
+
+    /// Go to the Done key. The action that comes back presses it.
+    pub fn finish(&mut self) -> Action {
+        self.accent = None;
+        self.in_field = false;
+        (self.row, self.col) = self.done_position();
+        Action::Ok
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
@@ -587,5 +619,31 @@ mod tests {
         assert_eq!(k.cursor(), 3);
         k.set_text("ab");
         assert_eq!(k.cursor(), 2);
+    }
+
+    #[test]
+    fn a_phone_changes_the_whole_text() {
+        let mut osk = Osk::new(false, "Search");
+        osk.handle(Action::Up);
+        osk.handle(Action::Up);
+        assert!(osk.in_field());
+        for (text, last) in [
+            ("főz", Action::Char('z')),
+            ("fő", Action::Char('ő')),
+            ("a\nb", Action::Char('b')),
+            ("", Action::Erase),
+        ] {
+            let action = osk.retype(text);
+            assert_eq!(action, Some(last));
+            assert_eq!(osk.handle(last), OskEvent::Edited);
+            assert_eq!(osk.text(), text.replace('\n', ""));
+            assert_eq!(osk.retype(text), None);
+        }
+        osk.retype("abc");
+        osk.set_focus(0, 0);
+        let done = osk.finish();
+        assert_eq!(osk.handle(done), OskEvent::Submitted);
+        // Not over a connection that others can read.
+        assert_eq!(Osk::new(true, "Sign in").retype("secret"), None);
     }
 }
