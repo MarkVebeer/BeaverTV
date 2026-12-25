@@ -265,6 +265,13 @@ pub fn draw(c: &Canvas, name: &str, cx: f32, cy: f32, size: f32, color: Color32)
             c.ring(cx, cy - 0.4 * u, 0.4 * u, w, color);
             c.polyline(&arc(cx, cy + 0.9 * u, 0.7 * u, PI, 2.0 * PI, 14), w, color);
         }
+        "wifi" => {
+            for r in [0.42, 0.88, 1.34] {
+                let bow = arc(cx, cy + 0.62 * u, r * u, -PI * 0.75, -PI * 0.25, 14);
+                c.polyline(&bow, w * 1.2, color);
+            }
+            c.circle(cx, cy + 0.62 * u, w * 1.1, color);
+        }
         "phone" => {
             let (x0, y0) = at(-0.5, -0.95);
             c.outline(c.r(x0, y0, 1.0 * u, 1.9 * u), 0.22 * u, w, color);
