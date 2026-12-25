@@ -5,6 +5,7 @@
 use crate::passthrough;
 use crate::refresh;
 use crate::update::{self, Failure, Update};
+use crate::upscaling::{self, Mode};
 use eframe::egui::{self, Align2};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -28,19 +29,21 @@ enum Row {
     Autostart,
     OpenAt,
     Dim,
+    Upscaling,
     MatchRate,
     Passthrough,
     Update,
 }
 
 /// Exit is last of the ones about power: an accidental OK must not end the app.
-const ROWS: [Row; 9] = [
+const ROWS: [Row; 10] = [
     Row::Sleep,
     Row::ShutDown,
     Row::Exit,
     Row::Autostart,
     Row::OpenAt,
     Row::Dim,
+    Row::Upscaling,
     Row::MatchRate,
     Row::Passthrough,
     Row::Update,
@@ -101,6 +104,8 @@ pub struct Menu {
     /// The section that opens at the start, `None` for the home screen.
     open_at: Option<usize>,
     dim: u32,
+    /// How a small video is made large.
+    upscaling: Mode,
     /// The screen changes its rate for a video.
     match_rate: bool,
     /// Dolby and DTS go to the amplifier as they are.
@@ -113,6 +118,9 @@ pub struct Menu {
 impl Menu {
     pub fn new(ctx: &egui::Context, apps: Vec<&'static str>) -> Self {
         let text = std::fs::read_to_string(settings_path()).unwrap_or_default();
+        let upscaling = value(&text, "upscaling").and_then(Mode::parse);
+        let upscaling = upscaling.unwrap_or_default();
+        upscaling::want(upscaling);
         let match_rate = value(&text, "match_frame_rate") == Some("on");
         refresh::want(match_rate);
         let passthrough = value(&text, "audio_passthrough") == Some("on");
@@ -124,6 +132,7 @@ impl Menu {
             autostart: false,
             open_at: parse_open_at(&text, &apps),
             dim: parse_dim(&text),
+            upscaling,
             match_rate,
             passthrough,
             apps,
@@ -229,6 +238,8 @@ impl Menu {
             Action::Right if row == Row::OpenAt => return self.turn_open_at(true),
             Action::Left if row == Row::Dim => return self.turn_dim(false),
             Action::Right if row == Row::Dim => return self.turn_dim(true),
+            Action::Left if row == Row::Upscaling => return self.turn_upscaling(false),
+            Action::Right if row == Row::Upscaling => return self.turn_upscaling(true),
             Action::Ok => return self.choose(row),
             _ => {}
         }
@@ -247,6 +258,7 @@ impl Menu {
             Row::Autostart => Some(Task::Autostart(!self.autostart)),
             Row::OpenAt => self.turn_open_at(true),
             Row::Dim => self.turn_dim(true),
+            Row::Upscaling => self.turn_upscaling(true),
             Row::MatchRate => {
                 self.match_rate = !self.match_rate;
                 Some(Task::Save)
@@ -272,8 +284,12 @@ impl Menu {
     }
 
     fn turn_dim(&mut self, forward: bool) -> Option<Task> {
-        let now = DIM.iter().position(|d| *d == self.dim).unwrap_or(0);
-        self.dim = DIM[(now + if forward { 1 } else { DIM.len() - 1 }) % DIM.len()];
+        self.dim = turn(&DIM, self.dim, forward);
+        Some(Task::Save)
+    }
+
+    fn turn_upscaling(&mut self, forward: bool) -> Option<Task> {
+        self.upscaling = turn(&Mode::ALL, self.upscaling, forward);
         Some(Task::Save)
     }
 
@@ -288,6 +304,7 @@ impl Menu {
                 Err(e) => self.fail("Windows did not save this", &e),
             },
             Task::Save => {
+                upscaling::want(self.upscaling);
                 refresh::want(self.match_rate);
                 passthrough::want(self.passthrough);
                 if let Err(e) = self.save() {
@@ -320,8 +337,9 @@ impl Menu {
         let rate = on_off(self.match_rate);
         let sound = on_off(self.passthrough);
         let dim = self.dim;
+        let larger = self.upscaling.name();
         let text = format!(
-            "open_at = {name}\ndim_minutes = {dim}\nmatch_frame_rate = {rate}\naudio_passthrough = {sound}\n"
+            "open_at = {name}\ndim_minutes = {dim}\nupscaling = {larger}\nmatch_frame_rate = {rate}\naudio_passthrough = {sound}\n"
         );
         tv_platform::fs::write_settings(&settings_path(), &text)
     }
@@ -379,6 +397,10 @@ impl Menu {
 
     /// Take the results of the jobs.
     pub fn update(&mut self, ctx: &egui::Context) {
+        if let Some(mode) = upscaling::picked() {
+            self.upscaling = mode;
+            self.run(ctx, Task::Save);
+        }
         for message in self.jobs.drain() {
             match message {
                 Message::Looked(Ok(None)) => self.updates = Updates::Current,
@@ -424,13 +446,13 @@ impl Menu {
 
     fn draw_rows(&self, c: &Canvas, x: f32) {
         widgets::title(c, x + 4.0, 46.0, "Menu", 27.0);
-        widgets::section(c, x + 4.0, 108.0, "Power");
-        widgets::section(c, x + 4.0, 286.0, "Settings");
+        widgets::section(c, x + 4.0, 104.0, "Power");
+        widgets::section(c, x + 4.0, 260.0, "Settings");
         for (i, row) in ROWS.iter().enumerate() {
-            let y = 126.0 + i as f32 * 50.0 + if i < 3 { 0.0 } else { 26.0 };
+            let y = 122.0 + i as f32 * 44.0 + if i < 3 { 0.0 } else { 24.0 };
             let focused = self.open && self.asking.is_none() && i == self.index;
             let t = c.anim(("menu-row", i), if focused { 1.0 } else { 0.0 });
-            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 45.0), *row, t);
+            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 40.0), *row, t);
         }
         let (text, color) = match &self.error {
             Some(error) => (error.clone(), theme::rgb(theme::DANGER)),
@@ -448,14 +470,14 @@ impl Menu {
                 Weight::Medium,
             );
         };
-        line(620.0, &text, 15.0, color);
+        line(644.0, &text, 15.0, color);
         line(
-            642.0,
+            665.0,
             r"Log: %LOCALAPPDATA%\BeaverTV\logs",
             13.0,
             theme::text3(),
         );
-        line(668.0, "Back closes the menu", 13.0, theme::text3());
+        line(684.0, "Back closes the menu", 13.0, theme::text3());
     }
 
     fn draw_row(&self, c: &Canvas, rect: egui::Rect, row: Row, t: f32) {
@@ -479,6 +501,14 @@ impl Menu {
                     _ => "15 min",
                 };
                 ("Dim when idle", "", value, Some(RowKind::Choice), "moon")
+            }
+            Row::Upscaling => {
+                let value = match self.upscaling {
+                    Mode::Off => "Off",
+                    Mode::Fast => "Fast",
+                    Mode::Best => "Best",
+                };
+                ("Upscaling", "", value, Some(RowKind::Choice), "spark")
             }
             Row::MatchRate => {
                 let on = RowKind::Toggle(Some(self.match_rate));
@@ -573,6 +603,13 @@ fn parse_open_at(text: &str, apps: &[&str]) -> Option<usize> {
     apps.iter().position(|a| *a == name)
 }
 
+/// The choice after `now`, or the one before. Around at the ends.
+fn turn<T: PartialEq + Copy>(choices: &[T], now: T, forward: bool) -> T {
+    let at = choices.iter().position(|c| *c == now).unwrap_or(0);
+    let step = if forward { 1 } else { choices.len() - 1 };
+    choices[(at + step) % choices.len()]
+}
+
 fn parse_dim(text: &str) -> u32 {
     value(text, "dim_minutes")
         .and_then(|v| v.parse().ok())
@@ -594,12 +631,17 @@ mod tests {
             apps: vec!["YouTube", "Jellyfin"],
             open_at: None,
             dim: 5,
+            upscaling: Mode::Off,
             match_rate: false,
             passthrough: false,
             updates: Updates::Unknown,
             error: None,
             jobs: Jobs::new(&egui::Context::default()),
         }
+    }
+
+    fn place(row: Row) -> usize {
+        ROWS.iter().position(|r| *r == row).unwrap()
     }
 
     fn press(menu: &mut Menu, actions: &[Action]) -> Option<Task> {
@@ -613,7 +655,7 @@ mod tests {
         assert_eq!(m.index, 0);
         press(&mut m, &[Down, Down]);
         assert_eq!(m.index, 2);
-        press(&mut m, &[Down; 9]);
+        press(&mut m, &[Down; ROWS.len()]);
         assert_eq!(ROWS[m.index], Row::Update);
     }
 
@@ -642,7 +684,7 @@ mod tests {
     #[test]
     fn open_at_goes_around_and_is_read_back() {
         let mut m = menu();
-        m.index = 4;
+        m.index = place(Row::OpenAt);
         let mut seen = Vec::new();
         for action in [Right, Ok, Right, Left] {
             assert_eq!(m.press(action), Some(Task::Save));
@@ -657,7 +699,7 @@ mod tests {
     #[test]
     fn dimming_goes_around_and_is_read_back() {
         let mut m = menu();
-        m.index = 5;
+        m.index = place(Row::Dim);
         let mut seen = Vec::new();
         for action in [Right, Ok, Left] {
             assert_eq!(m.press(action), Some(Task::Save));
@@ -670,9 +712,21 @@ mod tests {
     }
 
     #[test]
+    fn upscaling_goes_from_off_to_best_and_around() {
+        let mut m = menu();
+        m.index = place(Row::Upscaling);
+        let mut seen = Vec::new();
+        for action in [Right, Ok, Right, Left] {
+            assert_eq!(m.press(action), Some(Task::Save));
+            seen.push(m.upscaling);
+        }
+        assert_eq!(seen, [Mode::Fast, Mode::Best, Mode::Off, Mode::Best]);
+    }
+
+    #[test]
     fn matching_the_frame_rate_is_off_until_it_is_turned_on() {
         let mut m = menu();
-        m.index = 6;
+        m.index = place(Row::MatchRate);
         for on in [true, false] {
             assert_eq!(m.press(Ok), Some(Task::Save));
             assert_eq!(m.match_rate, on);
@@ -682,7 +736,7 @@ mod tests {
     #[test]
     fn the_passthrough_is_off_until_it_is_turned_on() {
         let mut m = menu();
-        m.index = 7;
+        m.index = place(Row::Passthrough);
         for on in [true, false] {
             assert_eq!(m.press(Ok), Some(Task::Save));
             assert_eq!(m.passthrough, on);
@@ -728,14 +782,14 @@ mod tests {
         m.update(&egui::Context::default());
         assert_eq!(m.updates, Updates::Found(new));
         assert_eq!(m.error.as_deref(), Some("The download failed"));
-        m.index = 8;
+        m.index = place(Row::Update);
         assert_eq!(m.press(Ok), Some(Task::Update));
     }
 
     #[test]
     fn an_update_that_runs_is_not_started_twice() {
         let mut m = menu();
-        m.index = 8;
+        m.index = place(Row::Update);
         m.updates = Updates::Looking;
         assert_eq!(m.press(Ok), None);
         m.updates = Updates::Failed("no");

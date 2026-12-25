@@ -401,6 +401,7 @@ local function quality_items()
             selected = h == quality.height,
         }
     end
+    upscaling.add_row(items)
     return items
 end
 

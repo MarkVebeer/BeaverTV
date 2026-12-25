@@ -1,6 +1,6 @@
 -- What both control bars share: how things move and fade, a line about what
 -- just happened, the offer to skip a part of the video, the size and delay of
--- the subtitles, and the speed. The app puts this file in the place of the line
+-- the subtitles, the upscaling, and the speed. The app puts this file in the place of the line
 -- `--@include player-extras.lua` (`playback::script`).
 --
 -- It uses from the script around it: open_menu, W, H, ACCENT, NAME ("cattube"
@@ -12,6 +12,9 @@
 --   NAME-skip hide         it is over
 --   NAME-skip-now          to the app: the viewer wants to skip it
 --   NAME-subtitle-size N   to the app: keep this size (mpv's sub-scale)
+--   NAME-upscaling MODE    to the app: off, fast or best
+--   tv-upscaling MODE      what is on, also when the app changed it
+--   tv-toast TEXT          the same as NAME-toast, from either section
 
 -- One step of a spring that lands without overshoot, as fast as the ones of the
 -- app (tv-ui, `motion::FOCUS`). A new target in the middle of a movement keeps
@@ -46,6 +49,7 @@ local function show_toast(text)
     render()
 end
 mp.register_script_message(NAME .. "-toast", show_toast)
+mp.register_script_message("tv-toast", show_toast)
 
 local function render_toast(a, y)
     local w = math.min(1500, text_width(toast.text, 27) + 96)
@@ -209,6 +213,37 @@ end
 function subtitles.new_video()
     mp.set_property_number("sub-delay", 0)
 end
+
+-- The first row of the quality menu: a sharper way to make a small picture
+-- large. The video behind the menu shows the difference at once. The app keeps
+-- the choice, and takes a lighter way when the graphics card is too slow.
+local upscaling = { modes = { { "off", "Off" }, { "fast", "Fast" }, { "best", "Best" } }, at = 1, last = 3 }
+
+function upscaling.text()
+    return "Upscaling:  ‹ " .. upscaling.modes[upscaling.at][2] .. " ›"
+end
+
+-- OK turns it off and on.
+function upscaling.turn(dir)
+    local at = upscaling.at + dir
+    if dir == 0 then at = upscaling.at == 1 and upscaling.last or 1 end
+    at = math.max(1, math.min(#upscaling.modes, at))
+    if at == upscaling.at then return end
+    upscaling.at = at
+    if at > 1 then upscaling.last = at end
+    mp.commandv("script-message", NAME .. "-upscaling", upscaling.modes[at][1])
+end
+
+function upscaling.add_row(items)
+    table.insert(items, 1, { label = upscaling.text(), row = upscaling })
+end
+
+mp.register_script_message("tv-upscaling", function(mode)
+    for i, m in ipairs(upscaling.modes) do
+        if m[1] == mode then upscaling.at = i end
+    end
+    if upscaling.at > 1 then upscaling.last = upscaling.at end
+end)
 
 -- They move up above the controls while those show. `sub-pos` moves a line that
 -- is on screen already, `sub-margin-y` only the next one.

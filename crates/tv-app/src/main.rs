@@ -24,6 +24,7 @@ mod shell;
 mod skip;
 mod subtitles;
 mod update;
+mod upscaling;
 mod youtube;
 
 use eframe::egui;

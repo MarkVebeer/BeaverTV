@@ -519,6 +519,7 @@ local function build_menu(kind)
         for _, q in ipairs(QUALITIES) do
             items[#items + 1] = { label = q[1], id = tostring(q[2]), selected = q[2] == cap }
         end
+        upscaling.add_row(items)
         local now = quality_class()
         title = "Quality" .. (now > 0 and (" · now " .. tostring(now) .. "p") or "")
     end

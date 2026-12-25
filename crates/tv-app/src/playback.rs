@@ -46,6 +46,7 @@ pub fn opened(player: &mut Player) {
         crate::refresh::fit(player, *window);
     }
     if let Ok(client) = player.client() {
+        crate::upscaling::opened(client);
         let client = client.clone();
         std::thread::spawn(move || log_decoder(&client));
     }
@@ -296,6 +297,7 @@ fn worker(queue: &Receiver<(u64, Session)>, shared: &Shared, config: Config, ctx
                 None => {
                     if let Ok(client) = player.client() {
                         crate::subtitles::apply(client);
+                        crate::upscaling::apply(client);
                     }
                     set_playing(player.client().ok().cloned());
                     session(&mut player)
@@ -315,6 +317,7 @@ fn worker(queue: &Receiver<(u64, Session)>, shared: &Shared, config: Config, ctx
                 break left;
             }
         };
+        crate::upscaling::closed();
         // The user left before the video.
         let Some(mut exit) = exit else {
             set_playing(None);

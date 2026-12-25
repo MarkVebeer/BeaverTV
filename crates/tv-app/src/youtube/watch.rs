@@ -753,6 +753,11 @@ fn follow(
             if let Some(size) = messages.want("cattube-subtitle-size") {
                 crate::subtitles::keep(size);
             }
+            if let Some(mode) = messages.want("cattube-upscaling")
+                && let Ok(client) = player.client()
+            {
+                crate::upscaling::pick(client, mode);
+            }
             if let Some([on, lang, ..]) = messages.last("cattube-subtitle") {
                 let on = on == "yes";
                 s.subs_on = on;

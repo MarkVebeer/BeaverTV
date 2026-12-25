@@ -284,6 +284,9 @@ impl Watch {
                         if let ["catfyn-subtitle-size", size] = args[..] {
                             crate::subtitles::keep(size);
                         }
+                        if let ["catfyn-upscaling", mode] = args[..] {
+                            crate::upscaling::pick(&client, mode);
+                        }
                         if args.first() == Some(&"catfyn-skip-now") {
                             skip_now = true;
                         }

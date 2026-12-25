@@ -1,0 +1,500 @@
+//! Makes a video that is smaller than the screen large with more care than mpv
+//! does by itself. Only when the user wants it: the menu's "Upscaling", or the
+//! first row of the player's quality menu (`assets/player-extras.lua`).
+//!
+//! The work is done by shaders for mpv on the graphics card. They look at the
+//! size of the picture themselves, so nothing runs for a video that is as
+//! large as the screen. A card that is too slow gets less to do.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tv_player::Client;
+use tv_player::json::Json;
+
+/// How often to look whether the graphics card keeps up.
+const LOOK: Duration = Duration::from_secs(1);
+/// It is too slow when it does not keep up this many times in a row.
+const SLOW: u32 = 3;
+/// The part of a picture's time that the card may work on it.
+const BUSY: f64 = 0.85;
+/// The part of the pictures that may come late.
+const LATE: f64 = 0.1;
+/// ArtCNN only runs when the picture gets larger by more than this.
+const ENOUGH: f64 = 1.3;
+
+/// What the user picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Off,
+    Fast,
+    Best,
+}
+
+impl Mode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fast, Self::Best];
+
+    /// Its name in the settings and in the player.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fast => "fast",
+            Self::Best => "best",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    fn level(self) -> Level {
+        match self {
+            Self::Off => Level::Nothing,
+            Self::Fast => Level::Fsr,
+            Self::Best => Level::Large,
+        }
+    }
+}
+
+/// What runs on the graphics card, from the least work to the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+enum Level {
+    #[default]
+    Nothing,
+    /// AMD FidelityFX Super Resolution 1.
+    Fsr,
+    /// ArtCNN, a small neural network, in two sizes.
+    Small,
+    Large,
+}
+
+impl Level {
+    /// The file for mpv, and what is in it. ArtCNN also comes trained to take
+    /// away the marks of strong compression, for `streamed` video.
+    fn shader(self, streamed: bool) -> Option<(&'static str, &'static str)> {
+        macro_rules! shader {
+            ($name:literal) => {
+                Some((
+                    $name,
+                    include_str!(concat!("../../../assets/shaders/", $name)),
+                ))
+            };
+        }
+        match (self, streamed) {
+            (Self::Nothing, _) => None,
+            (Self::Fsr, _) => shader!("FSR.glsl"),
+            (Self::Small, false) => shader!("ArtCNN_C4F16.glsl"),
+            (Self::Small, true) => shader!("ArtCNN_C4F16_DS.glsl"),
+            (Self::Large, false) => shader!("ArtCNN_C4F32.glsl"),
+            (Self::Large, true) => shader!("ArtCNN_C4F32_DS.glsl"),
+        }
+    }
+
+    fn mode(self) -> Mode {
+        match self {
+            Self::Nothing => Mode::Off,
+            Self::Fsr => Mode::Fast,
+            Self::Small | Self::Large => Mode::Best,
+        }
+    }
+
+    fn less(self) -> Self {
+        match self {
+            Self::Large => Self::Small,
+            Self::Small => Self::Fsr,
+            Self::Fsr | Self::Nothing => Self::Nothing,
+        }
+    }
+
+    /// Whether it does anything for a picture that gets `scale` times larger.
+    fn runs(self, scale: f64) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Fsr => scale > 1.0,
+            Self::Small | Self::Large => scale > ENOUGH,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    mode: Mode,
+    /// Picked in the player, and not in the settings yet.
+    picked: bool,
+    /// This was too much for the graphics card, at so many pixels a second.
+    too_much: Option<(Level, f64)>,
+    /// Counts the videos and the picks. A thread that looks after an older one
+    /// ends.
+    visit: u64,
+}
+
+impl State {
+    /// What to run for a video with so many pixels a second.
+    fn level(&self, pixels: f64) -> Level {
+        let level = self.mode.level();
+        match self.too_much {
+            Some((slow, at)) if pixels > at * 0.95 => level.min(slow.less()),
+            _ => level,
+        }
+    }
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    mode: Mode::Off,
+    picked: false,
+    too_much: None,
+    visit: 0,
+});
+
+fn state() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Set it for the next video.
+pub fn want(mode: Mode) {
+    state().mode = mode;
+}
+
+/// What was picked in the player since the last call, for the settings.
+pub fn picked() -> Option<Mode> {
+    let mut state = state();
+    std::mem::take(&mut state.picked).then_some(state.mode)
+}
+
+/// Get mpv ready for a session. The size of the video is not known yet.
+pub fn apply(client: &Client) {
+    let (mode, level) = {
+        let state = state();
+        (state.mode, state.level(0.0))
+    };
+    run(client, level);
+    tell(client, mode);
+}
+
+/// A video has just opened in `client`.
+pub fn opened(client: &Arc<Client>) {
+    look_after(client, false);
+}
+
+/// The session is over.
+pub fn closed() {
+    state().visit += 1;
+}
+
+/// The viewer picked `mode` in the player.
+pub fn pick(client: &Arc<Client>, mode: &str) {
+    let Some(mode) = Mode::parse(mode) else {
+        return;
+    };
+    {
+        let mut state = state();
+        state.mode = mode;
+        state.picked = true;
+        // Whoever asks again wants to see it for themselves.
+        state.too_much = None;
+    }
+    look_after(client, true);
+}
+
+/// Run what the user wants, and less if the graphics card is too slow.
+/// `asked`: say so when there is nothing to do.
+fn look_after(client: &Arc<Client>, asked: bool) {
+    let (visit, mode) = {
+        let mut state = state();
+        state.visit += 1;
+        (state.visit, state.mode)
+    };
+    if mode == Mode::Off {
+        run(client, Level::Nothing);
+        return tell(client, mode);
+    }
+    if asked {
+        run(client, mode.level());
+    }
+    let client = client.clone();
+    std::thread::spawn(move || watch(&client, visit, asked));
+}
+
+fn watch(client: &Client, visit: u64, asked: bool) {
+    let current = || state().visit == visit;
+    // The first picture says how large the video is.
+    let video = loop {
+        if !current() || client.silence() > Duration::from_secs(5) {
+            return;
+        }
+        if let Some(video) = Video::of(client) {
+            break video;
+        }
+        std::thread::sleep(LOOK / 4);
+    };
+    let mut level = state().level(video.pixels());
+    let sharp = |level: Level| video.hdr || !level.runs(video.scale);
+    if sharp(level) {
+        // The curve of an HDR picture is not what the shaders expect.
+        if video.hdr {
+            run(client, Level::Nothing);
+        }
+        if asked && level != Level::Nothing {
+            let why = if video.hdr {
+                "Upscaling is only for videos without HDR"
+            } else {
+                "No upscaling needed: the video is about as large as the screen"
+            };
+            toast(client, why);
+        }
+        return;
+    }
+    tv_platform::log!("upscaling {:.2} times with {level:?}", video.scale);
+    run(client, level);
+    tell(client, level.mode());
+    let mut slow = 0;
+    let mut before = None;
+    while current() && level != Level::Nothing {
+        std::thread::sleep(LOOK);
+        let Some(now) = Load::of(client) else {
+            // Paused, waiting for data, or gone.
+            (slow, before) = (0, None);
+            if client.silence() > Duration::from_secs(5) {
+                return;
+            }
+            continue;
+        };
+        let late = before.replace(now).map_or(0.0, |b| now.late_since(b));
+        if now.busy < BUSY && late < LATE {
+            slow = 0;
+            continue;
+        }
+        slow += 1;
+        if slow < SLOW || !current() {
+            continue;
+        }
+        tv_platform::log!(
+            "{level:?} is too much for the graphics card ({:.0}% busy, {:.0}% late)",
+            now.busy * 100.0,
+            late * 100.0
+        );
+        state().too_much = Some((level, video.pixels()));
+        let mode = level.mode();
+        level = level.less();
+        run(client, level);
+        tell(client, level.mode());
+        if level.mode() != mode {
+            let now = match level.mode() {
+                Mode::Off => "off",
+                _ => "on Fast",
+            };
+            let text = format!("Too much for the graphics card: Upscaling is {now} for this video");
+            toast(client, &text);
+        }
+        (slow, before) = (0, None);
+    }
+}
+
+fn number(client: &Client, name: &str) -> Option<f64> {
+    client.get_property(name).ok()?.as_f64()
+}
+
+fn is_on(client: &Client, name: &str) -> bool {
+    client.get_property(name).ok().and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// What there is to make larger.
+struct Video {
+    width: f64,
+    height: f64,
+    /// Pictures a second.
+    rate: f64,
+    /// How many times larger the screen shows it.
+    scale: f64,
+    hdr: bool,
+}
+
+impl Video {
+    fn of(client: &Client) -> Option<Self> {
+        let get = |name| number(client, name).filter(|n| *n > 0.0);
+        let (width, height) = (get("video-params/w")?, get("video-params/h")?);
+        let (wide, high) = (get("osd-width")?, get("osd-height")?);
+        let curve = client.get_property("video-params/gamma").ok()?;
+        Some(Self {
+            width,
+            height,
+            rate: get("container-fps").unwrap_or(30.0),
+            scale: (wide / width).min(high / height),
+            hdr: matches!(curve.as_str(), Some("pq" | "hlg")),
+        })
+    }
+
+    fn pixels(&self) -> f64 {
+        self.width * self.height * self.rate
+    }
+}
+
+/// How the graphics card keeps up.
+#[derive(Clone, Copy)]
+struct Load {
+    /// The part of the time that it works on the pictures.
+    busy: f64,
+    /// So far: pictures that did not come in time, and the position.
+    late: f64,
+    at: f64,
+    rate: f64,
+}
+
+impl Load {
+    fn of(client: &Client) -> Option<Self> {
+        if is_on(client, "pause") || is_on(client, "paused-for-cache") || is_on(client, "seeking") {
+            return None;
+        }
+        let rate = number(client, "container-fps")? * number(client, "speed")?;
+        let passes = client.get_property("vo-passes").ok()?;
+        let late = ["frame-drop-count", "vo-delayed-frame-count"];
+        Some(Self {
+            busy: seconds(&passes) * rate,
+            late: late.into_iter().filter_map(|n| number(client, n)).sum(),
+            at: number(client, "time-pos")?,
+            rate,
+        })
+    }
+
+    /// The part of the pictures that came late since `before`.
+    fn late_since(self, before: Self) -> f64 {
+        let pictures = (self.at - before.at) * self.rate;
+        // Also after a jump: the first pictures from there do not count.
+        if pictures < 1.0 || pictures > 5.0 * self.rate {
+            return 0.0;
+        }
+        (self.late - before.late).max(0.0) / pictures
+    }
+}
+
+/// How long the graphics card needs for a new picture, from mpv's list of what
+/// it does for one.
+fn seconds(passes: &Json) -> f64 {
+    let fresh = passes.get("fresh").and_then(Json::as_arr).unwrap_or(&[]);
+    let one = |pass: &Json| pass.get("avg").and_then(Json::as_f64);
+    fresh.iter().filter_map(one).sum::<f64>() / 1e9
+}
+
+/// Give mpv the shader of `level`, unless it has it.
+fn run(client: &Client, level: Level) {
+    // Only the mpv of YouTube has yt-dlp.
+    let shader = level.shader(is_on(client, "ytdl"));
+    let path = match shader.map(|(name, text)| file(name, text)).transpose() {
+        Ok(path) => path.map(|p| p.display().to_string()),
+        Err(e) => return tv_platform::log!("no upscaling: {e}"),
+    };
+    let list = client.get_property("glsl-shaders").ok();
+    let has = list.as_ref().and_then(Json::as_arr).unwrap_or(&[]);
+    if has.iter().filter_map(Json::as_str).eq(path.as_deref()) {
+        return;
+    }
+    let change = |what: &str, value: &str| {
+        let command = ["change-list", "glsl-shaders", what, value];
+        let _ = client.send(&command.map(Into::into));
+    };
+    change("clr", "");
+    if let Some(path) = path {
+        change("append", &path);
+    }
+}
+
+/// Put a shader that is built into the program where mpv can read it.
+fn file(name: &str, text: &str) -> std::io::Result<PathBuf> {
+    let dir = tv_platform::dirs::cache_dir(tv_platform::dirs::APP).join("shaders");
+    let path = dir.join(name);
+    // The other section's mpv may have the file open.
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() == text.len() as u64) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
+/// Show in the quality menu what is on.
+fn tell(client: &Client, mode: Mode) {
+    let _ = client.send(&[
+        "script-message".into(),
+        "tv-upscaling".into(),
+        mode.name().into(),
+    ]);
+}
+
+fn toast(client: &Client, text: &str) {
+    let _ = client.send(&["script-message".into(), "tv-toast".into(), text.into()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tv_player::json::parse_json;
+
+    #[test]
+    fn a_card_that_was_too_slow_gets_less_for_as_large_a_video() {
+        let mut state = State {
+            mode: Mode::Best,
+            ..State::default()
+        };
+        let (hd, small) = (1920.0 * 1080.0 * 60.0, 1280.0 * 720.0 * 24.0);
+        assert_eq!(state.level(hd), Level::Large);
+        state.too_much = Some((Level::Small, hd));
+        assert_eq!(state.level(hd), Level::Fsr);
+        assert_eq!(state.level(small), Level::Large);
+        state.mode = Mode::Off;
+        assert_eq!(state.level(hd), Level::Nothing);
+        // Down to nothing, step by step.
+        let steps = std::iter::successors(Some(Level::Large), |l| Some(l.less()));
+        let modes: Vec<_> = steps.take(5).map(|l| l.mode().name()).collect();
+        assert_eq!(modes, ["best", "best", "fast", "off", "off"]);
+    }
+
+    #[test]
+    fn it_is_for_pictures_that_get_larger() {
+        for (level, scale, runs) in [
+            (Level::Large, 1.0, false),
+            (Level::Large, 1.33, true),
+            (Level::Fsr, 1.0, false),
+            (Level::Fsr, 1.2, true),
+            (Level::Nothing, 3.0, false),
+        ] {
+            assert_eq!(level.runs(scale), runs, "{level:?} {scale}");
+        }
+        // The shaders have the same condition.
+        for level in [Level::Small, Level::Large] {
+            for streamed in [false, true] {
+                let (_, text) = level.shader(streamed).unwrap();
+                assert!(text.contains(&format!("//!WHEN OUTPUT.w LUMA.w / {ENOUGH} >")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_graphics_card_that_does_not_keep_up_is_noticed() {
+        let passes = parse_json(
+            r#"{"fresh":[{"desc":"a","avg":9000000},{"desc":"b","avg":1000000}],"redraw":[{"avg":5}]}"#,
+        );
+        assert!((seconds(&passes.unwrap()) - 0.01).abs() < 1e-9);
+        assert_eq!(seconds(&Json::Null), 0.0);
+        let at = |at, late| Load {
+            busy: 0.0,
+            late,
+            at,
+            rate: 50.0,
+        };
+        assert_eq!(at(11.0, 7.0).late_since(at(10.0, 2.0)), 0.1);
+        // After a jump, and while it stands still.
+        assert_eq!(at(90.0, 7.0).late_since(at(10.0, 2.0)), 0.0);
+        assert_eq!(at(10.0, 7.0).late_since(at(10.0, 2.0)), 0.0);
+    }
+
+    #[test]
+    fn the_names_are_the_ones_of_the_player() {
+        let bar = include_str!("../../../assets/player-extras.lua");
+        for mode in Mode::ALL {
+            assert_eq!(Mode::parse(mode.name()), Some(mode));
+            assert!(bar.contains(&format!("{{ \"{}\", ", mode.name())));
+        }
+        assert_eq!(Mode::parse("max"), None);
+    }
+}
