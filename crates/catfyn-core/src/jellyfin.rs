@@ -548,8 +548,18 @@ pub fn episodes_url(a: &Account, series: &str, season: &str) -> String {
     )
 }
 
+/// How wide the pictures are asked for: what a 4K screen shows, not more. A
+/// bigger one only takes longer to come and to decode.
+pub const CARD_POSTER: u32 = 480;
+pub const PAGE_POSTER: u32 = 720;
+pub const CARD_WIDE: u32 = 800;
+pub const PAGE_WIDE: u32 = 1280;
+/// The backdrop is blurred, so it has no detail to lose.
+pub const BACKDROP: u32 = 1280;
+
 /// Picture of an item. `kind` is `Primary` (poster / episode still) or
-/// `Backdrop`. PNG because the app decodes PNG only.
+/// `Backdrop`. JPEG: a poster is many times smaller than as PNG, and decodes
+/// faster than PNG and WebP.
 pub fn image_url(server: &str, item_id: &str, kind: &str, max_width: u32) -> String {
     let kind = if kind == "Backdrop" {
         "Backdrop/0"
@@ -557,34 +567,36 @@ pub fn image_url(server: &str, item_id: &str, kind: &str, max_width: u32) -> Str
         "Primary"
     };
     format!(
-        "{server}/Items/{}/Images/{kind}?maxWidth={max_width}&quality=85&format=Png",
+        "{server}/Items/{}/Images/{kind}?maxWidth={max_width}&quality=90&format=Jpg",
         q(item_id)
     )
 }
 
-/// An item's poster.
-pub fn poster_url(it: &Item) -> String {
-    image_url(&it.server, &it.id, "Primary", 2160)
+/// An item's poster, `width` pixels wide.
+pub fn poster_url(it: &Item, width: u32) -> String {
+    image_url(&it.server, &it.id, "Primary", width)
 }
 
-/// A landscape picture: the episode still, else the backdrop.
-pub fn wide_url(it: &Item) -> String {
-    match (it.kind(), &it.backdrop_item) {
-        (Kind::Episode, _) if it.has_primary => still_url(it),
-        (_, Some(b)) => image_url(&it.server, b, "Backdrop", 3840),
-        _ => still_url(it),
+/// A landscape picture `width` pixels wide: the episode still, else the
+/// backdrop.
+pub fn wide_url(it: &Item, width: u32) -> String {
+    match &it.backdrop_item {
+        Some(b) if it.kind() != Kind::Episode || !it.has_primary => {
+            image_url(&it.server, b, "Backdrop", width)
+        }
+        _ => image_url(&it.server, &it.id, "Primary", width),
     }
 }
 
 /// The softened backdrop behind a page, when the item has one.
 pub fn backdrop_url(it: &Item, blur: u32) -> Option<String> {
     let b = it.backdrop_item.as_ref()?;
-    Some(image_url_blurred(&it.server, b, "Backdrop", 3840, blur))
+    Some(image_url_blurred(&it.server, b, "Backdrop", BACKDROP, blur))
 }
 
 /// The still or poster for the "Next episode" card.
 pub fn still_url(it: &Item) -> String {
-    image_url(&it.server, &it.id, "Primary", 3840)
+    image_url(&it.server, &it.id, "Primary", CARD_WIDE)
 }
 
 /// [`image_url`] with the server's own Gaussian blur (`blur` = sigma in
@@ -1227,7 +1239,7 @@ pub fn video_libraries(views: Vec<Item>) -> Vec<Item> {
 
 // -------------------------------------------------------------------- cache
 
-/// `images/<hash>.png` in the cache folder `cache`
+/// `images/<hash>.jpg` in the cache folder `cache`
 /// ([`crate::env::cache_dir`]) for an image URL (FNV-1a).
 pub fn image_cache_path(cache: &Path, url: &str) -> PathBuf {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -1235,7 +1247,7 @@ pub fn image_cache_path(cache: &Path, url: &str) -> PathBuf {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    cache.join("images").join(format!("{h:016x}.png"))
+    cache.join("images").join(format!("{h:016x}.jpg"))
 }
 
 // --------------------------------------------------------------------- mpv

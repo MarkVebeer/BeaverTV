@@ -43,6 +43,11 @@ impl FinPics<'_> {
         self.get_sized(c, url, 3840)
     }
 
+    /// Only if it has been downloaded for something else already.
+    fn get_if_here(&self, c: &C, url: &str) -> Option<TextureId> {
+        self.cache.contains_key(url).then(|| self.get(c, url))?
+    }
+
     fn get_sized(&self, c: &C, url: &str, max_side: u32) -> Option<TextureId> {
         match self.cache.get(url) {
             Some(Some(path)) => self.images.get_art(&c.ctx, path, max_side),
@@ -70,13 +75,14 @@ fn sourced<'a>(server: &str, it: &'a Item) -> std::borrow::Cow<'a, Item> {
     }
 }
 
-/// Landscape picture of an item (episode still, else backdrop).
+/// Landscape picture of an item for a card (episode still, else backdrop).
 fn wide_url(server: &str, it: &Item) -> String {
-    jf::wide_url(&sourced(server, it))
+    jf::wide_url(&sourced(server, it), jf::CARD_WIDE)
 }
 
+/// The poster of an item for a card.
 fn poster_url(server: &str, it: &Item) -> String {
-    jf::poster_url(&sourced(server, it))
+    jf::poster_url(&sourced(server, it), jf::CARD_POSTER)
 }
 
 fn backdrop_url(server: &str, it: &Item) -> Option<String> {
@@ -85,7 +91,7 @@ fn backdrop_url(server: &str, it: &Item) -> Option<String> {
 
 /// Soft blur of the backdrop art (server-side): enough that the
 /// text floats on it, not so much that the picture is lost.
-const BACKDROP_BLUR: u32 = 6;
+const BACKDROP_BLUR: u32 = 2;
 
 /// Corner radius of the cards.
 const RADIUS: f32 = 24.0;
@@ -135,13 +141,26 @@ fn card(c: &C, pics: &FinPics, url: &str, x: f32, y: f32, w: f32, h: f32, t: f32
     let rect = widgets::lifted(c, c.r(x, y, w, h), t);
     let radius = RADIUS.min(h / 4.0);
     widgets::focus_lift(c, rect, radius, t);
-    picture(c, pics, url, rect, radius, label);
+    picture(c, pics, url, None, rect, radius, label);
     widgets::focus_sheen(c, rect, radius, t);
 }
 
-/// The picture of a card.
-fn picture(c: &C, pics: &FinPics, url: &str, rect: Rect, radius: f32, label: &str) {
+/// The picture of a card. `before` is a smaller one of the same thing: it
+/// shows until `url` is here.
+fn picture(
+    c: &C,
+    pics: &FinPics,
+    url: &str,
+    before: Option<&str>,
+    rect: Rect,
+    radius: f32,
+    label: &str,
+) {
     c.fill(rect, radius, theme::rgba(theme::BG_TOP, 210));
+    let before = before.and_then(|u| pics.get_if_here(c, u));
+    if let Some(tex) = before {
+        c.image_rounded(rect, radius, tex, Color32::WHITE);
+    }
     if let Some(tex) = pics.get(c, url) {
         let k = c.appear(("fin-pic", url), 0.35);
         c.image_rounded(
@@ -150,7 +169,7 @@ fn picture(c: &C, pics: &FinPics, url: &str, rect: Rect, radius: f32, label: &st
             tex,
             Color32::from_white_alpha((255.0 * k) as u8),
         );
-    } else {
+    } else if before.is_none() {
         c.fill(rect, radius, theme::glass());
         let (rx, ry) = c.to_design(rect.min);
         let (rw, rh) = c.dsize(rect);

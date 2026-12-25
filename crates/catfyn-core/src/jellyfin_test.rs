@@ -216,7 +216,7 @@ fn urls_and_reports() {
     assert!(latest_url(&a, "lib 1", 5).contains("ParentId=lib%201"));
     assert_eq!(
         image_url(&a.server, "m1", "Backdrop", 1280),
-        "http://10.0.0.5:8096/Items/m1/Images/Backdrop/0?maxWidth=1280&quality=85&format=Png"
+        "http://10.0.0.5:8096/Items/m1/Images/Backdrop/0?maxWidth=1280&quality=90&format=Jpg"
     );
     assert!(stream_url(&a, "m1").ends_with("/Videos/m1/stream?static=true&MediaSourceId=m1"));
     let (url, body) = report(&a, Report::Progress, "m1", 90.5, true, "");
@@ -377,7 +377,7 @@ fn next_episode_lookup() {
 }
 
 #[test]
-fn shared_art_requests_4k_landscapes_and_high_resolution_posters() {
+fn pictures_are_asked_for_as_big_as_they_show() {
     let mut item = Item {
         id: "movie".into(),
         server: "https://media.example".into(),
@@ -385,13 +385,14 @@ fn shared_art_requests_4k_landscapes_and_high_resolution_posters() {
         backdrop_item: Some("movie".into()),
         ..Item::default()
     };
-    assert!(wide_url(&item).contains("Backdrop/0?maxWidth=3840"));
-    assert!(poster_url(&item).contains("maxWidth=2160"));
-    assert!(backdrop_url(&item, 6).unwrap().contains("maxWidth=3840"));
+    assert!(wide_url(&item, CARD_WIDE).contains("Backdrop/0?maxWidth=800&"));
+    assert!(poster_url(&item, PAGE_POSTER).contains("/Primary?maxWidth=720&"));
+    assert!(backdrop_url(&item, 2).unwrap().ends_with("&blur=2"));
     item.kind_raw = "Episode".into();
     item.has_primary = true;
-    assert!(wide_url(&item).contains("/movie/Images/Primary?maxWidth=3840"));
-    assert!(still_url(&item).contains("maxWidth=3840"));
+    assert!(wide_url(&item, PAGE_WIDE).contains("/movie/Images/Primary?maxWidth=1280&"));
+    // The card in the player takes the picture that the lists already have.
+    assert_eq!(still_url(&item), wide_url(&item, CARD_WIDE));
 }
 
 #[test]

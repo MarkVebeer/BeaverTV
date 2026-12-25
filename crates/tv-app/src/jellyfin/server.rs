@@ -313,7 +313,7 @@ pub fn mark(device: &str, a: &Account, item: &str, flag: Flag, on: bool) -> Repl
 /// What came of asking for a picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Picture {
-    /// The path of its PNG.
+    /// The path of its file.
     Here(String),
     /// The server has none.
     Missing,
@@ -328,12 +328,13 @@ pub fn fetch_image(cache: &Path, url: &str) -> Picture {
         if !catfyn_core::mpv::is_playable_url(url) {
             return Picture::Missing;
         }
-        let png = match http::request(url, Ask::Get, &[]) {
-            Ok(body) if body.starts_with(b"\x89PNG") => body,
+        let picture = match http::request(url, Ask::Get, &[]) {
+            // A server can send its own file instead of what was asked for.
+            Ok(body) if body.starts_with(b"\xff\xd8\xff") || body.starts_with(b"\x89PNG") => body,
             Err(e) if e.status.is_none_or(|s| s >= 500) => return Picture::Later,
             _ => return Picture::Missing,
         };
-        if let Err(e) = keep(&path, &png) {
+        if let Err(e) = keep(&path, &picture) {
             tv_platform::log!("could not keep a picture: {e}");
             return Picture::Later;
         }

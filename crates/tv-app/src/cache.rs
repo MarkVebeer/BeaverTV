@@ -19,6 +19,7 @@ pub fn keep_small() {
             cattube_core::env::cache_dir().join("images"),
             catfyn_core::env::cache_dir().join("images"),
         ];
+        drop_pngs(&folders[1]);
         loop {
             let (count, bytes) = trim(&folders, LIMIT);
             if count > 0 {
@@ -41,6 +42,17 @@ pub fn cached(path: &Path) -> bool {
         let _ = file.set_modified(SystemTime::now());
     }
     about.is_file()
+}
+
+/// Up to 1.2.0 the pictures of Jellyfin were large PNG files. Nothing asks for
+/// them any more, so they would only fill the disk.
+fn drop_pngs(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "png") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Delete the oldest files until the rest fits into `limit` bytes. Returns
@@ -74,6 +86,18 @@ fn trim(folders: &[PathBuf], limit: u64) -> (usize, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_old_png_files_of_jellyfin_go() {
+        let dir = std::env::temp_dir().join(format!("tv-pngs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["old.png", "new.jpg"] {
+            std::fs::write(dir.join(name), [0; 10]).unwrap();
+        }
+        drop_pngs(&dir);
+        assert!(!dir.join("old.png").exists() && dir.join("new.jpg").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_pictures_unused_for_longest_go_first() {

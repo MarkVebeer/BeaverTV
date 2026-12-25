@@ -119,16 +119,19 @@ fn note(c: &C, y: f32, text: &str) {
 /// The poster at the right (an episode's still), and the room it leaves for
 /// the text.
 fn draw_details_art(c: &C, pics: &FinPics, server: &str, item: &Item, dy: f32) -> f32 {
-    let (url, w, h) = if item.kind() == Kind::Episode {
-        (wide_url(server, item), 400.0, 225.0)
+    let full = sourced(server, item);
+    let (url, card, w, h) = if item.kind() == Kind::Episode {
+        let url = jf::wide_url(&full, jf::PAGE_WIDE);
+        (url, wide_url(server, item), 400.0, 225.0)
     } else {
-        (poster_url(server, item), 240.0, 360.0)
+        let url = jf::poster_url(&full, jf::PAGE_POSTER);
+        (url, poster_url(server, item), 240.0, 360.0)
     };
     let (x, y) = (1216.0 - w, 96.0);
     // Not a card: it cannot have the focus.
     let rect = c.r(x, y + dy, w, h);
     c.soft_shadow(rect, RADIUS, 16.0, 12.0, theme::rgba(theme::BLACK, 130));
-    picture(c, pics, &url, rect, RADIUS, &item.name);
+    picture(c, pics, &url, Some(&card), rect, RADIUS, &item.name);
     card_state(c, item, x, y + dy, w, h);
     1216.0 - w - 48.0 - 64.0
 }

@@ -136,7 +136,7 @@ impl Drop for Folder {
 
 fn library(got: &Got) -> (u16, Vec<u8>) {
     if got.path.contains("/Images/") {
-        return (200, [&b"\x89PNG"[..], &[7; 150_000]].concat());
+        return (200, [&b"\xff\xd8\xff"[..], &[7; 60_000]].concat());
     }
     if got.path.ends_with("/Views") {
         let view = |id: &str| {
@@ -459,7 +459,8 @@ fn a_closed_connection_is_opened_again() {
 #[test]
 fn pictures_go_to_the_cache() {
     let fake = Fake::new(|got| match got.path.as_str() {
-        "/good" => (200, b"\x89PNG...".to_vec()),
+        "/good" => (200, b"\xff\xd8\xff...".to_vec()),
+        "/own" => (200, b"\x89PNG...".to_vec()),
         "/page" => (200, b"<html>".to_vec()),
         "/broken" => (503, Vec::new()),
         _ => (404, b"no".to_vec()),
@@ -469,7 +470,8 @@ fn pictures_go_to_the_cache() {
     let Picture::Here(path) = get("good") else {
         panic!("no picture");
     };
-    assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG...");
+    assert_eq!(std::fs::read(&path).unwrap(), b"\xff\xd8\xff...");
+    assert!(matches!(get("own"), Picture::Here(_)));
     for name in ["bad", "page"] {
         assert_eq!(get(name), Picture::Missing);
     }
@@ -479,10 +481,10 @@ fn pictures_go_to_the_cache() {
     assert_eq!(file, Picture::Missing);
     // The second time it comes from the disk, and nothing half-done is left.
     assert_eq!(get("good"), Picture::Here(path));
-    assert_eq!(fake.got().len(), 4);
+    assert_eq!(fake.got().len(), 5);
     assert_eq!(
         std::fs::read_dir(folder.0.join("images")).unwrap().count(),
-        1
+        2
     );
 }
 

@@ -17,6 +17,10 @@ const TEXTURE_BUDGET: usize = 256 * 1024 * 1024;
 const ASYNC_BYTES: u64 = 16 * 1024;
 /// Never decode anything larger than this (a broken or hostile file).
 const DECODE_LIMIT: u32 = 8192;
+/// Pictures decoded at the same time, and how many decoded ones may wait for
+/// the next frame.
+const AT_ONCE: usize = 4;
+const WAITING: usize = 2 * AT_ONCE;
 
 type Decoded = Arc<Mutex<HashMap<String, Option<ColorImage>>>>;
 
@@ -133,7 +137,7 @@ impl Images {
     fn decode_later(&self, ctx: &egui::Context, path: &str, file: String, max_side: u32) {
         {
             let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if p.len() >= 2 || !p.insert(path.to_string()) {
+            if p.len() >= AT_ONCE || !p.insert(path.to_string()) {
                 return;
             }
         }
@@ -145,7 +149,7 @@ impl Images {
             let img = std::panic::catch_unwind(|| load(&file, max_side)).unwrap_or(None);
             {
                 let mut ready = decoded.lock().unwrap_or_else(|e| e.into_inner());
-                if ready.len() >= 4
+                if ready.len() >= WAITING
                     && let Some(old) = ready.keys().next().cloned()
                 {
                     ready.remove(&old);

@@ -1017,10 +1017,10 @@ fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> R
 fn thumbnail(cache: &Path, next: &Item, osd_width: f64) -> Option<Thumbnail> {
     let scale = (osd_width / 1920.0).clamp(0.5, 4.0);
     let (width, height) = ((256.0 * scale) as u32, (144.0 * scale) as u32);
-    let server::Picture::Here(png) = server::fetch_image(cache, &jf::still_url(next)) else {
+    let server::Picture::Here(file) = server::fetch_image(cache, &jf::still_url(next)) else {
         return None;
     };
-    let mut pixels = tv_ui::images::decode(&png)?
+    let mut pixels = tv_ui::images::decode(&file)?
         .resize_to_fill(width, height, image::imageops::FilterType::Triangle)
         .to_rgba8()
         .into_raw();
