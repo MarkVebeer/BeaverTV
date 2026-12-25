@@ -8,6 +8,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR, SOCKADDR_IN};
+use windows_sys::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
 
 /// Ethernet and Wi-Fi, by the numbers of the IANA.
 const CABLE: u32 = 6;
@@ -42,6 +43,21 @@ pub fn home_addresses() -> Vec<Ipv4Addr> {
         }
     }
     Vec::new()
+}
+
+/// The name that finds this PC in its home network, whatever its address is
+/// today. Windows itself answers to it (mDNS). `None` when browsers would write
+/// the name in another way.
+pub fn local_name() -> Option<String> {
+    let mut text = [0u16; 256];
+    let mut length = text.len() as u32;
+    // SAFETY: `text` has room for `length` characters.
+    let done =
+        unsafe { GetComputerNameExW(ComputerNameDnsHostname, text.as_mut_ptr(), &mut length) };
+    let name = String::from_utf16_lossy(text.get(..length as usize).filter(|_| done != 0)?);
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    (!name.is_empty() && name.chars().all(plain))
+        .then(|| format!("{}.local", name.to_ascii_lowercase()))
 }
 
 fn read(mut next: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Ipv4Addr> {
@@ -85,6 +101,13 @@ unsafe fn ipv4(address: *const SOCKADDR) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_is_one_for_browsers() {
+        if let Some(name) = local_name() {
+            assert!(name.ends_with(".local") && !name.starts_with('.'), "{name}");
+        }
+    }
 
     #[test]
     fn the_addresses_are_real_ones() {
