@@ -402,6 +402,18 @@ const isApple = isPad || /iPhone|iPod/.test(agent);
 const chrome = /Android/.test(agent) && !/Firefox/.test(agent) && Number((agent.match(/Chrome\/(\d+)/) || [])[1]);
 const isApp = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 
+if (isApp && isApple) {
+  const look = document.documentElement.classList;
+  look.add("on-iphone");
+  const measure = () => {
+    // iOS does not turn the size of the screen with the phone.
+    const sides = [screen.width, screen.height].sort((a, b) => a - b);
+    look.toggle("short", sides[innerHeight > innerWidth ? 1 : 0] - innerHeight >= 20);
+  };
+  addEventListener("resize", measure);
+  measure();
+}
+
 let offer = null;
 addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();

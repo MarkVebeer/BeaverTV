@@ -15,9 +15,20 @@
   --glass-2: rgb(255 255 255 / .12);
   --edge: rgb(255 255 255 / .1);
   --gap: clamp(10px, 1.9dvh, 20px);
+  /* What the phone keeps for itself above and below the page. */
+  --high: env(safe-area-inset-top);
+  --low: env(safe-area-inset-bottom);
   color-scheme: dark;
   transition: --accent .5s ease;
 }
+
+/* On the Home Screen of an iPhone, iOS blurs a little of the page below the
+   clock. */
+:root.on-iphone { --high: calc(env(safe-area-inset-top) + min(22px, .4 * env(safe-area-inset-top))); }
+/* There it can also make the page less high than the screen (WebKit bug
+   313800). The strip below the page shows only the colour of the page, and the
+   bar to swipe on is in it. */
+:root.short { --low: 0px; }
 
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
 
@@ -29,9 +40,10 @@ body {
   min-height: 100%;
   font: 500 16px/1.45 Inter, system-ui, sans-serif;
   color: var(--ink);
+  /* No light at the lower edge, so that a strip below it does not show. */
   background:
     radial-gradient(90vw 46dvh at 12% -4%, color-mix(in srgb, var(--accent) 34%, transparent), transparent),
-    radial-gradient(80vw 40dvh at 108% 104%, color-mix(in srgb, var(--accent) 16%, transparent), transparent),
+    radial-gradient(80vw 36dvh at 112% 62%, color-mix(in srgb, var(--accent) 16%, transparent), transparent),
     #0b0e16;
   background-attachment: fixed;
   -webkit-user-select: none;
@@ -45,8 +57,8 @@ main {
   min-height: 100dvh;
   max-width: 460px;
   margin: 0 auto;
-  padding: calc(env(safe-area-inset-top) + 14px) calc(env(safe-area-inset-right) + 20px)
-    calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 20px);
+  padding: calc(var(--high) + 14px) calc(env(safe-area-inset-right) + 20px)
+    calc(var(--low) + 16px) calc(env(safe-area-inset-left) + 20px);
   display: flex;
   flex-direction: column;
   gap: var(--gap);
@@ -257,16 +269,16 @@ ul li { background: var(--glass); border: 1px solid var(--edge); border-radius: 
 @keyframes turn { to { transform: rotate(1turn); } }
 
 dialog {
-  width: min(100vw, 460px); max-width: none;
-  margin: auto auto 0;
-  border: 1px solid var(--edge); border-bottom: 0;
-  border-radius: 30px 30px 0 0;
+  width: min(100vw - 16px, 460px); max-width: none;
+  margin: auto auto 8px;
+  border: 1px solid var(--edge);
+  border-radius: 30px;
   background: #171b28;
   color: var(--ink);
-  padding: 26px 22px calc(env(safe-area-inset-bottom) + 12px);
+  padding: 26px 22px calc(var(--low) + 12px);
 }
 dialog[open] { animation: up .26s cubic-bezier(.2, .9, .3, 1); }
-dialog::backdrop { background: rgb(4 6 12 / .66); }
+dialog::backdrop { background: rgb(11 14 22 / .72); }
 @keyframes up { from { transform: translateY(60%); opacity: 0; } }
 dialog p { color: var(--ink-2); margin-bottom: 14px; }
 dialog .trouble { color: #ff9c9c; margin: 8px 2px; font-size: 15px; }
@@ -279,7 +291,7 @@ ol svg { width: 21px; height: 21px; }
 ol b { font-weight: 600; }
 
 #toast {
-  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px);
+  position: fixed; left: 50%; bottom: calc(var(--low) + 24px);
   max-width: calc(100vw - 40px);
   padding: 12px 20px;
   border-radius: 24px;
@@ -301,8 +313,15 @@ ol b { font-weight: 600; }
   #title { -webkit-line-clamp: 1; }
 }
 
+/* As an app on an iPhone, with a card above the pad: all of it still fits. */
+@media (orientation: portrait) and (min-height: 641px) {
+  .on-iphone #remote:has(> .card:not(#volume, [hidden])) .pad { --size: min(74vw, 300px, 32dvh); }
+}
+
 /* On its side: the pad on the left, the rest beside it. */
 @media (orientation: landscape) and (max-height: 520px) {
+  /* Here the strip can be above the page as well. */
+  body { background-image: radial-gradient(60vw 50dvh at 0% 50%, color-mix(in srgb, var(--accent) 30%, transparent), transparent); }
   #remote { max-width: 900px; display: grid; grid-template-columns: auto 1fr; grid-auto-rows: min-content; align-content: center; column-gap: 34px; row-gap: 10px; padding-block: 8px; }
   #remote > * { grid-column: 2; }
   #remote .pad { --size: min(76dvh, 44vw); grid-column: 1; grid-row: 1 / span 5; align-self: center; }
