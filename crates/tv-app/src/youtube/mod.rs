@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tv_input::Action;
+use tv_input::{Action, osk::Osk};
 use tv_ui::canvas::Canvas;
 use tv_ui::images::Images;
 use tv_ui::jobs::Jobs;
@@ -157,7 +157,8 @@ pub struct YouTube {
     ahead: links::Ahead,
     /// Online for linked phones, once one was linked.
     phone: Option<phone::Phone>,
-    /// The video a phone picked, until the screen is free for it.
+    /// The video a phone picked, until the screen is free for it. It can be a
+    /// phone linked in YouTube, or the phone remote.
     cast: Option<Cast>,
     /// The phone's video that plays now ([`phone::Ask::Play`]).
     cast_playing: Option<u64>,
@@ -181,7 +182,8 @@ struct OldHome {
 }
 
 struct Cast {
-    play: u64,
+    /// The linked phone's number for it ([`phone::Ask::Play`]).
+    play: Option<u64>,
     id: String,
     start: f64,
 }
@@ -1064,7 +1066,11 @@ impl YouTube {
     fn phone_asks(&mut self, ask: phone::Ask) {
         match ask {
             phone::Ask::Play { play, id, start } => {
-                self.cast = Some(Cast { play, id, start });
+                self.cast = Some(Cast {
+                    play: Some(play),
+                    id,
+                    start,
+                });
                 // One screen: what plays makes room.
                 if self.playback.active() {
                     self.playback.leave();
@@ -1081,7 +1087,7 @@ impl YouTube {
         }
     }
 
-    /// Play what the phone picked.
+    /// Play what a phone picked.
     fn play_cast(&mut self) {
         let Some(cast) = self.cast.take() else {
             return;
@@ -1095,14 +1101,14 @@ impl YouTube {
         let autoplay = prefs::Autoplay::Off;
         if player::yt_dlp_path(&self.data).is_file() {
             self.start(tile, cast.start, Vec::new(), autoplay);
-            self.cast_started(Some(cast.play));
+            self.cast_started(cast.play);
         } else {
             self.wait_for_tools(Waiting {
                 tile,
                 start: cast.start,
                 queue: Vec::new(),
                 autoplay,
-                cast: Some(cast.play),
+                cast: cast.play,
             });
         }
     }
@@ -1359,8 +1365,9 @@ impl AppSection for YouTube {
     }
 
     fn refuse(&mut self) {
-        if let (Some(cast), Some(phone)) = (self.cast.take(), &self.phone) {
-            phone.ended(cast.play, false);
+        let play = self.cast.take().and_then(|cast| cast.play);
+        if let (Some(play), Some(phone)) = (play, &self.phone) {
+            phone.ended(play, false);
         }
     }
 
@@ -1487,6 +1494,25 @@ impl AppSection for YouTube {
 
     fn text_mode(&self) -> bool {
         !self.playback.active() && self.waiting.is_none() && self.tube.text_mode()
+    }
+
+    fn keyboard(&mut self) -> Option<&mut Osk> {
+        if !AppSection::text_mode(self) {
+            return None;
+        }
+        self.tube.keyboard()
+    }
+
+    fn play_video(&mut self, id: &str, start: f64) -> bool {
+        self.cast = Some(Cast {
+            play: None,
+            id: id.into(),
+            start,
+        });
+        if self.playback.active() {
+            self.playback.leave();
+        }
+        true
     }
 
     fn playing(&self) -> bool {

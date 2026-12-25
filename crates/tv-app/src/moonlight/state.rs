@@ -169,6 +169,14 @@ impl State {
         matches!(self.screen, Screen::Address { .. })
     }
 
+    /// The keyboard on the screen.
+    pub fn keyboard(&mut self) -> Option<&mut Osk> {
+        match &mut self.screen {
+            Screen::Address { osk, .. } if self.menu.is_none() => Some(osk),
+            _ => None,
+        }
+    }
+
     // ---------------------------------------------------------- buttons
 
     pub fn handle(&mut self, action: Action) -> Vec<Effect> {

@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tv_input::Action;
+use tv_input::{Action, osk::Osk};
 use tv_ui::canvas::Canvas;
 use tv_ui::images::Images;
 use tv_ui::jobs::Jobs;
@@ -780,6 +780,13 @@ impl Section for Jellyfin {
 
     fn text_mode(&self) -> bool {
         self.fin.text_mode() && !self.playback.active()
+    }
+
+    fn keyboard(&mut self) -> Option<&mut Osk> {
+        if !Section::text_mode(self) {
+            return None;
+        }
+        self.fin.keyboard()
     }
 
     fn playing(&self) -> bool {

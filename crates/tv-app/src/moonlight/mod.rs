@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use stream::Stream;
-use tv_input::Action;
+use tv_input::{Action, osk::Osk};
 use tv_platform::windows;
 use tv_ui::canvas::Canvas;
 use tv_ui::images::Images;
@@ -380,6 +380,13 @@ impl Section for Moonlight {
 
     fn text_mode(&self) -> bool {
         self.state.text_mode() && !self.playing()
+    }
+
+    fn keyboard(&mut self) -> Option<&mut Osk> {
+        if !Section::text_mode(self) {
+            return None;
+        }
+        self.state.keyboard()
     }
 
     /// Moonlight is in front. After Home it only closes.

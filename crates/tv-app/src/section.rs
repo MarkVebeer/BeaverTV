@@ -1,7 +1,7 @@
 //! What the shell needs from YouTube, Jellyfin and Moonlight.
 
 use eframe::egui;
-use tv_input::Action;
+use tv_input::{Action, osk::Osk};
 use tv_ui::canvas::Canvas;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +38,18 @@ pub trait Section {
 
     /// An on-screen keyboard is open: a real keyboard types into it.
     fn text_mode(&self) -> bool {
+        false
+    }
+
+    /// That keyboard, for a phone that types into it.
+    fn keyboard(&mut self) -> Option<&mut Osk> {
+        None
+    }
+
+    /// Play a video of YouTube from `start` seconds on, instead of what plays
+    /// here. The section asks for the screen with [`Flow::Show`]. False when
+    /// this is not the section for it.
+    fn play_video(&mut self, _id: &str, _start: f64) -> bool {
         false
     }
 

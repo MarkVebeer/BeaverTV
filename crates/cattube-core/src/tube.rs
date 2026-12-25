@@ -285,6 +285,17 @@ impl Tube {
         )
     }
 
+    /// The keyboard on the screen, while it has the focus.
+    pub fn keyboard(&mut self) -> Option<&mut Osk> {
+        if self.header || !self.text_mode() {
+            return None;
+        }
+        match self.stack.last_mut() {
+            Some(Screen::Search { osk, .. }) => Some(osk),
+            _ => None,
+        }
+    }
+
     /// The page the Browse screen shows.
     pub fn current(&self) -> Option<&Scan<Page>> {
         self.section.browse_id().and_then(|b| self.pages.get(b))

@@ -346,6 +346,17 @@ impl Fin {
         }
     }
 
+    /// The keyboard on the screen, while it has the focus.
+    pub fn keyboard(&mut self) -> Option<&mut Osk> {
+        if !self.text_mode() {
+            return None;
+        }
+        match self.stack.last_mut() {
+            Some(Screen::Address { osk } | Screen::SignIn { osk, .. }) => Some(osk),
+            _ => Some(&mut self.search.osk),
+        }
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         match &self.home {
             Scan::Done(v) => v.first().map(HomeData::rows).unwrap_or_default(),
