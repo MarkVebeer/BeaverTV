@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.3.2
+
+### Changed
+
+- **The player says when Upscaling runs**, and from which size to which, for example "Upscaling Best: 854 × 356 to 2560 × 1067". Before, there was no way to tell, because in many scenes the difference is small.
+
 ## 1.3.1
 
 ### Fixed
