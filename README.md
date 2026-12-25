@@ -130,7 +130,7 @@ Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at s
 | **Fast** | [RAVU-lite](https://github.com/bjin/mpv-prescalers), filters that were learned from pictures. For every graphics card | 1.4 times larger |
 | **Best** | [ArtCNN](https://github.com/Artoriuz/ArtCNN), a small neural network. Needs Vulkan and a better graphics card | 1.3 times larger |
 
-It helps most with clean 480p and 720p videos. With strongly compressed ones the difference is small. HDR videos stay as they are. When the graphics card does not keep up, the app takes the next smaller choice for this video and says so. The very first video with **Best** needs two or three seconds until it is sharp.
+It helps most with clean 480p and 720p videos, at edges and lettering. It cannot bring back what the small video does not have, so with strongly compressed ones, and in soft scenes, the difference is hard to see. When you pick a mode in the player, a line on the picture says from which size to which the graphics card draws. HDR videos stay as they are. When the graphics card does not keep up, the app takes the next smaller choice for this video and says so. The very first video with **Best** needs two or three seconds until it is sharp.
 
 **Match frame rate** is off at first. Turned on, a film with 24 pictures a second plays on 24 Hz, if the screen has that in the same resolution. The screen can be black for a moment when a video starts and when you leave it. It stays as it is between episodes that need the same rate. When the usual rate already fits, nothing changes.
 

@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tv_player::Client;
 use tv_player::json::Json;
 
@@ -102,6 +102,15 @@ impl Level {
             Self::Nothing => Mode::Off,
             Self::Ravu => Mode::Fast,
             Self::Art => Mode::Best,
+        }
+    }
+
+    /// What mpv calls it in its list of what it draws with.
+    fn trace(self) -> Option<&'static str> {
+        match self {
+            Self::Nothing => None,
+            Self::Ravu => Some("RAVU"),
+            Self::Art => Some("ArtCNN"),
         }
     }
 
@@ -223,7 +232,8 @@ pub fn pick(client: &Arc<Client>, mode: &str) {
 }
 
 /// Run what the user wants, and less if the graphics card is too slow.
-/// `asked`: say so when there is nothing to do.
+/// `asked`: say what happens. Off and on look alike in many scenes, so the
+/// picture alone does not tell.
 fn look_after(client: &Arc<Client>, asked: bool) {
     let (visit, mode) = {
         let mut state = state();
@@ -232,6 +242,9 @@ fn look_after(client: &Arc<Client>, asked: bool) {
     };
     if mode == Mode::Off {
         run(client, Level::Nothing);
+        if asked {
+            toast(client, "Upscaling is off");
+        }
         return tell(client, mode);
     }
     let client = client.clone();
@@ -279,9 +292,23 @@ fn watch(client: &Client, visit: u64, asked: bool) {
         }
         return;
     }
-    tv_platform::log!("upscaling {:.2} times with {level:?}", video.scale);
     run(client, level);
     tell(client, level.mode());
+    let what = video.larger(level);
+    let start = Instant::now();
+    while current() && !draws(client, level) {
+        if start.elapsed() > Duration::from_secs(3) {
+            tv_platform::log!("mpv does not say that it draws with {level:?} ({what})");
+            break;
+        }
+        std::thread::sleep(LOOK / 10);
+    }
+    if current() && draws(client, level) {
+        tv_platform::log!("{what}, with {level:?}");
+        if asked {
+            toast(client, &what);
+        }
+    }
     let mut slow = 0;
     let mut before = None;
     while current() && level != Level::Nothing {
@@ -389,6 +416,20 @@ impl Video {
     fn pixels(&self) -> f64 {
         self.width * self.height * self.rate
     }
+
+    /// What `level` does with it, for the viewer.
+    fn larger(&self, level: Level) -> String {
+        let name = match level.mode() {
+            Mode::Off => "Off",
+            Mode::Fast => "Fast",
+            Mode::Best => "Best",
+        };
+        let size = |scale| {
+            let (width, height) = (self.width * scale, self.height * scale);
+            format!("{width:.0} × {height:.0}")
+        };
+        format!("Upscaling {name}: {} to {}", size(1.0), size(self.scale))
+    }
 }
 
 /// How the graphics card keeps up.
@@ -427,6 +468,24 @@ impl Load {
         }
         (self.late - before.late).max(0.0) / pictures
     }
+}
+
+/// Whether mpv drew the last picture with the shader of `level`.
+fn draws(client: &Client, level: Level) -> bool {
+    let passes = client.get_property("vo-passes").ok();
+    passes.is_some_and(|passes| names(&passes, level))
+}
+
+fn names(passes: &Json, level: Level) -> bool {
+    let Some(name) = level.trace() else {
+        return false;
+    };
+    // While the video is paused, mpv only draws the same picture again.
+    let lists = ["fresh", "redraw"]
+        .into_iter()
+        .filter_map(|k| passes.get(k)?.as_arr());
+    let mut texts = lists.flatten().filter_map(|p| p.get("desc")?.as_str());
+    texts.any(|text| text.contains(name))
 }
 
 /// How long the graphics card needs for a new picture, from mpv's list of what
@@ -562,6 +621,34 @@ mod tests {
         assert_eq!(Mode::parse("max"), None);
     }
 
+    #[test]
+    fn the_viewer_hears_what_mpv_really_draws() {
+        let video = Video {
+            width: 854.0,
+            height: 356.0,
+            rate: 24.0,
+            scale: 2560.0 / 854.0,
+            hdr: false,
+        };
+        let text = video.larger(Level::Art);
+        assert_eq!(text, "Upscaling Best: 854 × 356 to 2560 × 1067");
+        let playing = r#"{"fresh":[{"desc":"ArtCNN C4F16 (Conv2D)"}],"redraw":[]}"#;
+        let paused = r#"{"fresh":[],"redraw":[{"desc":"RAVU-Lite-AR (step1, r3)"}]}"#;
+        for (passes, art, ravu) in [(playing, true, false), (paused, false, true)] {
+            let passes = parse_json(passes).unwrap();
+            assert_eq!(names(&passes, Level::Art), art);
+            assert_eq!(names(&passes, Level::Ravu), ravu);
+            assert!(!names(&passes, Level::Nothing));
+        }
+        // The shaders bear these names.
+        for level in [Level::Ravu, Level::Art] {
+            for streamed in [false, true] {
+                let (_, text) = level.shader(streamed).unwrap();
+                assert!(text.contains(&format!("//!DESC {}", level.trace().unwrap())));
+            }
+        }
+    }
+
     /// A window that nobody sees, as large as a TV.
     fn hidden_window() -> isize {
         use std::ptr::{null, null_mut};
@@ -634,7 +721,7 @@ mod tests {
             apply(&client);
             let _ = client.command(&["loadfile".into(), video.as_str().into()]);
             let width = size.split('x').next().unwrap().parse().ok();
-            let start = std::time::Instant::now();
+            let start = Instant::now();
             while number(&client, "video-params/w") != width {
                 assert!(start.elapsed() < Duration::from_secs(10), "{size}");
                 std::thread::sleep(Duration::from_millis(5));
@@ -642,7 +729,7 @@ mod tests {
             opened(&client);
         };
         let wait = |what: &str, vulkan: bool, runs: (bool, bool)| {
-            let start = std::time::Instant::now();
+            let start = Instant::now();
             let fits = || context().is_some_and(|c| (c == "winvk") == vulkan);
             while !(fits() && shader() == Some(runs)) {
                 let (is, now) = (context(), shader());
