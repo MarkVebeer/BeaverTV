@@ -11,6 +11,7 @@
 //! that is. Everything else mpv gets from the Jellyfin server.
 
 use super::http::{self, Headers};
+use crate::farewell;
 use catfyn_core::jellyfin as jf;
 use catfyn_core::util::random_hex;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -177,7 +178,9 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
-    stream.write_all(&body)
+    stream.write_all(&body)?;
+    farewell::finish(stream);
+    Ok(())
 }
 
 /// The list with the pieces that come from here under their numbers.

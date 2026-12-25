@@ -7,6 +7,7 @@
 
 mod browse;
 mod cache;
+mod farewell;
 mod home;
 mod idle;
 mod jellyfin;

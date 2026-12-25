@@ -22,7 +22,7 @@ use super::Ask;
 use super::http::{self, Answer, Request};
 use super::phones::{Phones, Refused};
 use super::tv::{Tv, Typing};
-use crate::playback;
+use crate::{farewell, playback};
 use cattube_core::youtube;
 use eframe::egui;
 use std::io::BufReader;
@@ -241,9 +241,10 @@ impl Desk {
             };
             let last = request.last || self.stopped();
             if answer.write(&mut stream, origin.as_deref(), last).is_err() || last {
-                return;
+                break;
             }
         }
+        farewell::finish(stream);
     }
 
     /// Whether a phone means this PC with `host`. The page of a stranger could
@@ -801,11 +802,21 @@ mod tests {
     fn a_phone_waits_for_news_and_hears_the_end() {
         let test = Test::new();
         let key = test.pair();
-        let (_, now) = test.post("/state", &format!(r#"{{"key":"{key}"}}"#));
-        let body = format!(r#"{{"key":"{key}","seen":"{}"}}"#, text(&now, "v"));
         let port = test.server.port();
+        let ask = |seen: &str| {
+            let body = format!(r#"{{"key":"{key}","seen":"{seen}"}}"#);
+            post(port, "/state", &body)
+        };
+        let seen = text(&ask("").1, "v").to_string();
         std::thread::scope(|scope| {
-            let phone = scope.spawn(|| post(port, "/state", &body));
+            // The volume of this PC can be news before that.
+            let phone = scope.spawn(|| {
+                let mut news = ask(&seen);
+                while news.0 == 200 && text(&news.1, "place").is_empty() {
+                    news = ask(text(&news.1, "v"));
+                }
+                news
+            });
             std::thread::sleep(Duration::from_millis(300));
             test.show("Jellyfin", false);
             let (status, news) = phone.join().unwrap();
