@@ -49,6 +49,8 @@ const IDLE: Duration = Duration::from_secs(60);
 const CONNECTIONS: usize = 64;
 /// A phone that holds a button says so more often than this. Else it is gone.
 const HOLDS: Duration = Duration::from_millis(900);
+/// A wrong code takes this long, so nobody can try them all.
+const WRONG_CODE: Duration = Duration::from_millis(400);
 /// Controllers have small numbers. Phones start here.
 const FIRST_PAD: usize = 1000;
 
@@ -106,6 +108,8 @@ struct Desk {
     /// A guest came, or holds a button.
     news: Condvar,
     connections: AtomicUsize,
+    /// One code after the other, see [`WRONG_CODE`].
+    guess: Mutex<()>,
     stop: AtomicBool,
 }
 
@@ -141,6 +145,7 @@ impl Server {
             guests: Mutex::default(),
             news: Condvar::new(),
             connections: AtomicUsize::new(0),
+            guess: Mutex::default(),
             stop: AtomicBool::new(false),
         });
         let for_all = desk.clone();
@@ -327,6 +332,7 @@ impl Desk {
 
     fn pair(&self, all: &Json) -> Answer {
         let (code, name, old) = (text(all, "code"), text(all, "name"), text(all, "old"));
+        let _one = self.guess.lock().unwrap_or_else(|e| e.into_inner());
         let paired = self.shared.phones().pair(code, name, old);
         match paired {
             Ok(key) => {
@@ -337,6 +343,7 @@ impl Desk {
             }
             Err(Refused::Closed) => trouble(409, "Open Menu › Phone remote on the TV first"),
             Err(Refused::Wrong) => {
+                std::thread::sleep(WRONG_CODE);
                 self.shared.ask(Ask::Look);
                 trouble(403, "That is not the code on the TV")
             }
