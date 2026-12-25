@@ -1,6 +1,6 @@
 The shaders for Upscaling, unchanged. mpv runs them on the graphics card.
 
-ArtCNN_C4F16.glsl, ArtCNN_C4F16_DS.glsl, ArtCNN_C4F32.glsl, ArtCNN_C4F32_DS.glsl
+ArtCNN_C4F16.glsl, ArtCNN_C4F16_DS.glsl
 https://github.com/Artoriuz/ArtCNN (commit 0837e53)
 
 MIT License

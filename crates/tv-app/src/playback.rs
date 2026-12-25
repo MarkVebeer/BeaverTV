@@ -189,6 +189,10 @@ impl Playback {
             Ok(args) => config.extra_args.extend(args),
             Err(e) => tv_platform::log!("the player has no font ({e})"),
         }
+        // What the graphics card needs for upscaling takes a while to make.
+        let ready = tv_platform::dirs::cache_dir(tv_platform::dirs::APP).join("gpu");
+        let ready = format!("--gpu-shader-cache-dir={}", ready.display());
+        config.extra_args.push(ready);
         let config = Config {
             window: WINDOW.get().copied(),
             ..config

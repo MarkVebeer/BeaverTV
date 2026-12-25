@@ -5,6 +5,10 @@
 //! The work is done by shaders for mpv on the graphics card. They look at the
 //! size of the picture themselves, so nothing runs for a video that is as
 //! large as the screen. A card that is too slow gets less to do.
+//!
+//! mpv draws with Direct3D 11 as long as it can. That needs 20 seconds to get
+//! ArtCNN ready, and Vulkan 2 (Radeon RX 6700), so mpv changes to Vulkan for it.
+//! The next time both have it at once, from mpv's cache.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -55,7 +59,7 @@ impl Mode {
         match self {
             Self::Off => Level::Nothing,
             Self::Fast => Level::Ravu,
-            Self::Best => Level::Large,
+            Self::Best => Level::Art,
         }
     }
 }
@@ -68,9 +72,9 @@ enum Level {
     /// RAVU-lite: filters that were learned from pictures, for every graphics
     /// card.
     Ravu,
-    /// ArtCNN, a small neural network, in two sizes.
-    Small,
-    Large,
+    /// ArtCNN, a small neural network. There is one of twice the size, which
+    /// needs five times the work for a difference that nobody sees.
+    Art,
 }
 
 impl Level {
@@ -88,10 +92,8 @@ impl Level {
         match (self, streamed) {
             (Self::Nothing, _) => None,
             (Self::Ravu, _) => shader!("RAVU_Lite_AR_r3.glsl"),
-            (Self::Small, false) => shader!("ArtCNN_C4F16.glsl"),
-            (Self::Small, true) => shader!("ArtCNN_C4F16_DS.glsl"),
-            (Self::Large, false) => shader!("ArtCNN_C4F32.glsl"),
-            (Self::Large, true) => shader!("ArtCNN_C4F32_DS.glsl"),
+            (Self::Art, false) => shader!("ArtCNN_C4F16.glsl"),
+            (Self::Art, true) => shader!("ArtCNN_C4F16_DS.glsl"),
         }
     }
 
@@ -99,14 +101,13 @@ impl Level {
         match self {
             Self::Nothing => Mode::Off,
             Self::Ravu => Mode::Fast,
-            Self::Small | Self::Large => Mode::Best,
+            Self::Art => Mode::Best,
         }
     }
 
     fn less(self) -> Self {
         match self {
-            Self::Large => Self::Small,
-            Self::Small => Self::Ravu,
+            Self::Art => Self::Ravu,
             Self::Ravu | Self::Nothing => Self::Nothing,
         }
     }
@@ -116,27 +117,44 @@ impl Level {
         match self {
             Self::Nothing => false,
             Self::Ravu => scale > ENOUGH_LITE,
-            Self::Small | Self::Large => scale > ENOUGH,
+            Self::Art => scale > ENOUGH,
         }
     }
 }
 
-#[derive(Default)]
 struct State {
     mode: Mode,
     /// Picked in the player, and not in the settings yet.
     picked: bool,
     /// This was too much for the graphics card, at so many pixels a second.
     too_much: Option<(Level, f64)>,
+    /// The last video needed Vulkan, so the next one likely does.
+    vulkan: bool,
+    /// Whether Vulkan works on this PC. `None` before the first try.
+    works: Option<bool>,
     /// Counts the videos and the picks. A thread that looks after an older one
     /// ends.
     visit: u64,
 }
 
 impl State {
+    const fn new() -> Self {
+        Self {
+            mode: Mode::Off,
+            picked: false,
+            too_much: None,
+            vulkan: true,
+            works: None,
+            visit: 0,
+        }
+    }
+
     /// What to run for a video with so many pixels a second.
     fn level(&self, pixels: f64) -> Level {
-        let level = self.mode.level();
+        let level = match self.mode.level() {
+            Level::Art if self.works == Some(false) => Level::Ravu,
+            level => level,
+        };
         match self.too_much {
             Some((slow, at)) if pixels > at * 0.95 => level.min(slow.less()),
             _ => level,
@@ -144,12 +162,7 @@ impl State {
     }
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
-    mode: Mode::Off,
-    picked: false,
-    too_much: None,
-    visit: 0,
-});
+static STATE: Mutex<State> = Mutex::new(State::new());
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -168,10 +181,18 @@ pub fn picked() -> Option<Mode> {
 
 /// Get mpv ready for a session. The size of the video is not known yet.
 pub fn apply(client: &Client) {
-    let (mode, level) = {
+    let (mode, mut level, vulkan, works) = {
         let state = state();
-        (state.mode, state.level(0.0))
+        (state.mode, state.level(0.0), state.vulkan, state.works)
     };
+    let vulkan = vulkan && level == Level::Art;
+    // Nothing is on the screen yet, so nobody sees the change.
+    let _ = client.set_property("gpu-api", api(vulkan));
+    if level == Level::Art && !(vulkan && works == Some(true)) {
+        // With Direct3D the picture would stand still for a long time. `watch`
+        // looks what it is.
+        level = Level::Nothing;
+    }
     run(client, level);
     tell(client, mode);
 }
@@ -213,9 +234,6 @@ fn look_after(client: &Arc<Client>, asked: bool) {
         run(client, Level::Nothing);
         return tell(client, mode);
     }
-    if asked {
-        run(client, mode.level());
-    }
     let client = client.clone();
     std::thread::spawn(move || watch(&client, visit, asked));
 }
@@ -233,12 +251,24 @@ fn watch(client: &Client, visit: u64, asked: bool) {
         std::thread::sleep(LOOK / 4);
     };
     let mut level = state().level(video.pixels());
-    let sharp = |level: Level| video.hdr || !level.runs(video.scale);
-    if sharp(level) {
-        // The curve of an HDR picture is not what the shaders expect.
-        if video.hdr {
-            run(client, Level::Nothing);
+    // The curve of an HDR picture is not what the shaders expect.
+    let runs = |level: Level| !video.hdr && level.runs(video.scale);
+    let vulkan = level == Level::Art && runs(level);
+    state().vulkan = vulkan;
+    if vulkan {
+        let works = draw_with(client, true);
+        state().works = Some(works);
+        if !works {
+            tv_platform::log!("Vulkan does not work, so ArtCNN does not run");
+            level = Level::Ravu;
         }
+    } else if !asked {
+        // The usual way is better for a large video: it stays on the card.
+        run(client, Level::Nothing);
+        draw_with(client, false);
+    }
+    if !runs(level) {
+        run(client, Level::Nothing);
         if asked && level != Level::Nothing {
             let why = if video.hdr {
                 "Upscaling is only for videos without HDR"
@@ -293,6 +323,33 @@ fn watch(client: &Client, visit: u64, asked: bool) {
         }
         (slow, before) = (0, None);
     }
+}
+
+fn api(vulkan: bool) -> &'static str {
+    // Direct3D when there is no Vulkan: a picture in any case.
+    if vulkan { "vulkan,d3d11" } else { "auto" }
+}
+
+/// Let mpv draw with Vulkan, or as usual. While a video plays, its picture is
+/// away for a second. False when mpv did not do it.
+fn draw_with(client: &Client, vulkan: bool) -> bool {
+    let now = || {
+        let context = client.get_property("current-gpu-context").ok()?;
+        Some(context.as_str()? == "winvk")
+    };
+    if now() == Some(vulkan) {
+        return true;
+    }
+    if client.set_property("gpu-api", api(vulkan)).is_err() {
+        return false;
+    }
+    for _ in 0..50 {
+        if let Some(now) = now() {
+            return now == vulkan;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 fn number(client: &Client, name: &str) -> Option<f64> {
@@ -438,26 +495,28 @@ mod tests {
     fn a_card_that_was_too_slow_gets_less_for_as_large_a_video() {
         let mut state = State {
             mode: Mode::Best,
-            ..State::default()
+            ..State::new()
         };
         let (hd, small) = (1920.0 * 1080.0 * 60.0, 1280.0 * 720.0 * 24.0);
-        assert_eq!(state.level(hd), Level::Large);
-        state.too_much = Some((Level::Small, hd));
+        assert_eq!(state.level(hd), Level::Art);
+        state.too_much = Some((Level::Art, hd));
         assert_eq!(state.level(hd), Level::Ravu);
-        assert_eq!(state.level(small), Level::Large);
+        assert_eq!(state.level(small), Level::Art);
+        state.works = Some(false);
+        assert_eq!(state.level(small), Level::Ravu);
         state.mode = Mode::Off;
         assert_eq!(state.level(hd), Level::Nothing);
         // Down to nothing, step by step.
-        let steps = std::iter::successors(Some(Level::Large), |l| Some(l.less()));
-        let modes: Vec<_> = steps.take(5).map(|l| l.mode().name()).collect();
-        assert_eq!(modes, ["best", "best", "fast", "off", "off"]);
+        let steps = std::iter::successors(Some(Level::Art), |l| Some(l.less()));
+        let modes: Vec<_> = steps.take(4).map(|l| l.mode().name()).collect();
+        assert_eq!(modes, ["best", "fast", "off", "off"]);
     }
 
     #[test]
     fn it_is_for_pictures_that_get_larger() {
         for (level, scale, runs) in [
-            (Level::Large, 1.0, false),
-            (Level::Large, 1.33, true),
+            (Level::Art, 1.0, false),
+            (Level::Art, 1.33, true),
             (Level::Ravu, 1.33, false),
             (Level::Ravu, 1.5, true),
             (Level::Nothing, 3.0, false),
@@ -467,12 +526,10 @@ mod tests {
         // The shaders have the same condition.
         let (_, text) = Level::Ravu.shader(false).unwrap();
         assert_eq!(text.matches("OUTPUT.h / 0.707106 <").count(), 2);
-        assert!((1.0 / 0.707106 - ENOUGH_LITE).abs() < 1e-5);
-        for level in [Level::Small, Level::Large] {
-            for streamed in [false, true] {
-                let (_, text) = level.shader(streamed).unwrap();
-                assert!(text.contains(&format!("//!WHEN OUTPUT.w LUMA.w / {ENOUGH} >")));
-            }
+        assert!(format!("{}", 1.0 / ENOUGH_LITE).starts_with("0.707106"));
+        for streamed in [false, true] {
+            let (_, text) = Level::Art.shader(streamed).unwrap();
+            assert!(text.contains(&format!("//!WHEN OUTPUT.w LUMA.w / {ENOUGH} >")));
         }
     }
 
