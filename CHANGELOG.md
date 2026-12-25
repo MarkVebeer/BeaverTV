@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.3.1
+
+### Fixed
+
+- **Phone remote on the Home Screen of an iPhone**: there was a dark bar at the bottom, and the top row was a little blurred. The arrows had thin lines around them in Safari.
+
 ## 1.3.0
 
 ### New
