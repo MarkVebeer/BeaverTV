@@ -14,6 +14,10 @@ Every release has a section here, with **New**, **Changed** and **Fixed** as nee
 
 - **Pictures from Jellyfin load faster.** The app asks the server for them as large as they show, as JPEG instead of PNG.
 
+### Fixed
+
+- An update of yt-dlp could fail while a virus scanner still looked at the new file. The app now waits for it.
+
 ## 1.2.0
 
 ### New
