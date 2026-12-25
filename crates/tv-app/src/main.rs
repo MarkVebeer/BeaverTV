@@ -215,6 +215,11 @@ impl eframe::App for Window {
         [0.0, 0.0, 0.0, 1.0]
     }
 
+    /// This also runs while the window is minimized, `ui` does not.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.shell.hear_phones(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -223,7 +228,7 @@ impl eframe::App for Window {
             restart::if_needed();
         }
         self.input(&ctx, now);
-        self.shell.tell_phones(ctx.input(|i| i.focused));
+        self.shell.tell_phones();
         // `pointer::hide` does the work. Without this, the window library
         // would still set an arrow when the pointer comes in.
         ctx.set_cursor_icon(egui::CursorIcon::None);

@@ -72,6 +72,8 @@ pub struct Shared {
     pub input: Sender<InputEvent>,
     pub asks: Sender<Ask>,
     pub ctx: egui::Context,
+    /// Whether no other program covers the app.
+    pub in_front: Box<dyn Fn() -> bool + Send + Sync>,
     /// The name of this PC in the network ([`tv_platform::network::local_name`]).
     pub name: Option<String>,
 }
@@ -449,7 +451,7 @@ impl Desk {
 
     fn keys(&self, phone: usize, all: &Json) {
         let events = all.get("e").and_then(Json::as_arr).unwrap_or_default();
-        let in_front = self.shared.tv.screen().in_front;
+        let in_front = (self.shared.in_front)();
         let mut guests = self.guests();
         let Some(guest) = guests.iter_mut().find(|g| g.phone == phone) else {
             return;
@@ -527,6 +529,7 @@ impl Desk {
                 continue;
             }
             drop(guests);
+            self.shared.tv.set_in_front((self.shared.in_front)());
             self.shared.tv.set_volume(volume::get());
             self.shared.tv.set_playing(playback::now());
             std::thread::sleep(Duration::from_millis(400));
@@ -590,18 +593,22 @@ mod tests {
         server: Server,
         input: Receiver<InputEvent>,
         asks: Receiver<Ask>,
+        in_front: Arc<AtomicBool>,
     }
 
     impl Test {
         fn new() -> Self {
             let (input, from_phone) = channel();
             let (asks, asked) = channel();
+            let in_front = Arc::new(AtomicBool::new(true));
+            let is = in_front.clone();
             let shared = Arc::new(Shared {
                 phones: Mutex::default(),
                 tv: Tv::new(),
                 input,
                 asks,
                 ctx: egui::Context::default(),
+                in_front: Box::new(move || is.load(Ordering::SeqCst)),
                 name: Some("den-pc.local".into()),
             });
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -609,6 +616,7 @@ mod tests {
                 server: Server::serve(shared, listener).unwrap(),
                 input: from_phone,
                 asks: asked,
+                in_front,
             }
         }
 
@@ -616,10 +624,9 @@ mod tests {
             &self.server.desk.shared
         }
 
-        fn show(&self, place: &str, in_front: bool, busy: bool) {
+        fn show(&self, place: &str, busy: bool) {
             self.shared().tv.set_screen(Screen {
                 place: place.into(),
-                in_front,
                 busy,
                 typing: Typing::No,
             });
@@ -681,7 +688,7 @@ mod tests {
     fn a_phone_presses_buttons_and_lets_go_when_it_is_gone() {
         let test = Test::new();
         let key = test.pair();
-        test.show("Home", true, false);
+        test.show("Home", false);
         let keys = |e: &str| {
             test.post("/keys", &format!(r#"{{"key":"{key}","e":{e}}}"#))
                 .0
@@ -713,7 +720,8 @@ mod tests {
     fn behind_another_program_only_home_counts() {
         let test = Test::new();
         let key = test.pair();
-        test.show("Moonlight", false, true);
+        test.show("Moonlight", true);
+        test.in_front.store(false, Ordering::SeqCst);
         let e = r#"[["ok",1],["ok",0],["home",1],["home",0]]"#;
         test.post("/keys", &format!(r#"{{"key":"{key}","e":{e}}}"#));
         assert_eq!(test.input.try_recv().ok(), None);
@@ -760,7 +768,7 @@ mod tests {
     fn text_and_links_go_to_the_window() {
         let test = Test::new();
         let key = test.pair();
-        test.show("YouTube", true, true);
+        test.show("YouTube", true);
         let text = format!(r#"{{"key":"{key}","text":"főzés","done":true}}"#);
         assert_eq!(test.post("/text", &text).0, 200);
         let open =
@@ -777,7 +785,7 @@ mod tests {
         };
         assert_eq!(test.asked(), [typed, video]);
         // Nobody takes a film away from the others.
-        test.show("Jellyfin", true, true);
+        test.show("Jellyfin", true);
         let (status, why) = open("https://youtu.be/aqz-KE-bpKQ");
         assert_eq!(status, 409);
         assert!(super::text(&why, "error").starts_with("Jellyfin is playing"));
@@ -799,7 +807,7 @@ mod tests {
         std::thread::scope(|scope| {
             let phone = scope.spawn(|| post(port, "/state", &body));
             std::thread::sleep(Duration::from_millis(300));
-            test.show("Jellyfin", true, false);
+            test.show("Jellyfin", false);
             let (status, news) = phone.join().unwrap();
             assert_eq!((status, text(&news, "place")), (200, "Jellyfin"));
         });

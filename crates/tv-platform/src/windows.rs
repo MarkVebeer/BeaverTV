@@ -101,7 +101,7 @@ pub fn bring_to_front(window: isize) -> bool {
         if IsIconic(window) != 0 {
             ShowWindowAsync(window, SW_RESTORE);
         }
-        let is_front = || GetForegroundWindow() == window;
+        let is_front = || is_front(window as isize);
         if is_front() || (SetForegroundWindow(window) != 0 && is_front()) {
             return true;
         }
@@ -116,6 +116,12 @@ pub fn bring_to_front(window: isize) -> bool {
         }
         is_front()
     }
+}
+
+/// Whether `window` is the one that gets the keys.
+pub fn is_front(window: isize) -> bool {
+    // SAFETY: no pointers involved.
+    unsafe { GetForegroundWindow() == window as HWND }
 }
 
 /// The process of the window in front.

@@ -23,8 +23,6 @@ pub enum Typing {
 pub struct Screen {
     /// The name of the open section, or "Home".
     pub place: String,
-    /// No other program covers the app.
-    pub in_front: bool,
     /// A video or a game has the screen.
     pub busy: bool,
     pub typing: Typing,
@@ -35,6 +33,8 @@ struct State {
     /// Another number for every change.
     version: u64,
     screen: Screen,
+    /// Another program is over the app.
+    covered: bool,
     /// With the time when that was so.
     playing: Option<(Playing, Instant)>,
     volume: Option<Volume>,
@@ -93,6 +93,10 @@ impl Tv {
             state.screen = screen;
             new
         });
+    }
+
+    pub fn set_in_front(&self, in_front: bool) {
+        self.change(|state| std::mem::replace(&mut state.covered, !in_front) == in_front);
     }
 
     pub fn set_volume(&self, volume: Option<Volume>) {
@@ -157,7 +161,7 @@ impl State {
             r#"{{"v":"{}","place":{},"front":{},"busy":{},"typing":{typing},"playing":{playing},"volume":{volume}}}"#,
             self.version,
             json_string(&screen.place),
-            screen.in_front,
+            !self.covered,
             screen.busy,
         )
     }
@@ -184,7 +188,6 @@ mod tests {
         let phone = std::thread::spawn(move || for_phone.wait(&wait, Duration::from_secs(20)));
         let screen = Screen {
             place: "YouTube".into(),
-            in_front: true,
             busy: false,
             typing: Typing::Text("fő\"z".into()),
         };
@@ -198,7 +201,10 @@ mod tests {
         tv.set_screen(screen);
         tv.set_volume(None);
         tv.set_playing(None);
+        tv.set_in_front(true);
         assert_eq!(version(&tv), seen);
+        tv.set_in_front(false);
+        assert_ne!(version(&tv), seen);
     }
 
     #[test]

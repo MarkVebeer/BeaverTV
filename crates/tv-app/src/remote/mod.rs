@@ -108,6 +108,7 @@ impl Remote {
                 input,
                 asks: tx,
                 ctx: ctx.clone(),
+                in_front: Box::new(move || tv_platform::windows::is_front(window)),
                 name: network::local_name(),
             }),
             asks,

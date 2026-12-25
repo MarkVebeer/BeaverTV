@@ -164,10 +164,14 @@ impl Shell {
             }
         }
         self.remote.update(ctx);
+        self.menu.set_remote(self.remote.label());
+    }
+
+    /// Do what the phones want, also while the window is minimized.
+    pub fn hear_phones(&mut self, ctx: &egui::Context) {
         for ask in self.remote.asks() {
             self.phone(ctx, ask);
         }
-        self.menu.set_remote(self.remote.label());
     }
 
     /// Do what a phone asks for, besides buttons.
@@ -202,7 +206,7 @@ impl Shell {
     }
 
     /// Tell the phones what is on the screen now.
-    pub fn tell_phones(&mut self, in_front: bool) {
+    pub fn tell_phones(&mut self) {
         let place = if self.open {
             self.current().name
         } else {
@@ -216,7 +220,6 @@ impl Shell {
         };
         self.remote.tell(Screen {
             place: place.into(),
-            in_front,
             busy,
             typing,
         });
