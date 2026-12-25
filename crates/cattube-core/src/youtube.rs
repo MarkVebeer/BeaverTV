@@ -220,6 +220,56 @@ pub fn is_video_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The video that a link leads to, and the second where it starts. `text` can
+/// have words around the link, as phones add them.
+pub fn parse_link(text: &str) -> Option<(String, f64)> {
+    text.split_whitespace().find_map(|word| {
+        let (_, link) = word.split_once("://").unwrap_or(("", word));
+        let (place, query) = link.split_once(['?', '#']).unwrap_or((link, ""));
+        let (host, path) = place.split_once('/')?;
+        let host = host.to_ascii_lowercase();
+        let value = |name: &str| {
+            let mut parts = query.split(['&', '#']).filter_map(|p| p.split_once('='));
+            parts.find(|(key, _)| *key == name).map(|(_, value)| value)
+        };
+        let mut folders = path.split('/');
+        let first = folders.next()?;
+        let id = if host == "youtu.be" {
+            first
+        } else if host == "youtube.com" || host.ends_with(".youtube.com") {
+            match first {
+                "watch" => value("v")?,
+                "shorts" | "live" | "embed" | "v" => folders.next()?,
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        let start = value("t").or_else(|| value("start")).and_then(seconds);
+        is_video_id(id).then(|| (id.to_string(), start.unwrap_or(0.0)))
+    })
+}
+
+/// `90`, `90s` or `1h2m3s`.
+fn seconds(text: &str) -> Option<f64> {
+    let (mut all, mut number) = (0u32, None::<u32>);
+    for c in text.chars() {
+        if let Some(digit) = c.to_digit(10) {
+            let more = number.unwrap_or(0).checked_mul(10)?;
+            number = Some(more.checked_add(digit)?);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        all = all.checked_add(number.take()?.checked_mul(unit)?)?;
+    }
+    Some(all.checked_add(number.unwrap_or(0))?.into())
+}
+
 /// Channel, playlist and continuation ids: letters, digits, `-`, `_`,
 /// `=`, `%`, bounded.
 fn is_safe_id(s: &str) -> bool {
@@ -1389,5 +1439,46 @@ mod tests {
         tidy_home(&mut p);
         let left: Vec<&str> = p.shelves.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(left, ["Recommended", "Top channels you watch"]);
+    }
+
+    #[test]
+    fn links_of_videos() {
+        let found = |text| parse_link(text).map(|(id, start)| format!("{id} {start}"));
+        for (text, wanted) in [
+            ("https://youtu.be/aqz-KE-bpKQ?si=abc&t=90", "aqz-KE-bpKQ 90"),
+            (
+                "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                "aqz-KE-bpKQ 0",
+            ),
+            (
+                "m.youtube.com/watch?list=x&v=aqz-KE-bpKQ&t=1h2m3s",
+                "aqz-KE-bpKQ 3723",
+            ),
+            (
+                "Nézd: https://YouTube.com/shorts/aqz-KE-bpKQ jó!",
+                "aqz-KE-bpKQ 0",
+            ),
+            (
+                "https://music.youtube.com/watch?v=aqz-KE-bpKQ#t=5s",
+                "aqz-KE-bpKQ 5",
+            ),
+            (
+                "https://www.youtube.com/live/aqz-KE-bpKQ?t=99999999999",
+                "aqz-KE-bpKQ 0",
+            ),
+        ] {
+            assert_eq!(found(text).as_deref(), Some(wanted), "{text}");
+        }
+        for other in [
+            "",
+            "főzés egyszerűen",
+            "aqz-KE-bpKQ",
+            "https://youtu.be/short",
+            "https://www.youtube.com/@channel",
+            "https://notyoutube.com/watch?v=aqz-KE-bpKQ",
+            "https://youtube.com.evil.example/watch?v=aqz-KE-bpKQ",
+        ] {
+            assert_eq!(found(other), None, "{other}");
+        }
     }
 }
