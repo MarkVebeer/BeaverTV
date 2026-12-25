@@ -108,11 +108,11 @@ fn rules() -> Vec<String> {
     rules
 }
 
-/// Let devices of the home network reach `program` at the TCP port `port`.
+/// Let devices of the home network reach `program`, at any TCP port.
 /// Windows asks the user once, over `window`. Waits for the answer: false when
 /// it was no.
-pub fn open(window: isize, name: &str, program: &Path, port: u16) -> io::Result<bool> {
-    let command = command(name, &program.display().to_string(), port)?;
+pub fn open(window: isize, name: &str, program: &Path) -> io::Result<bool> {
+    let command = command(name, &program.display().to_string())?;
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
     let shell = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
     let (verb, shell, command) = (wide("runas"), wide(&shell), wide(&command));
@@ -149,7 +149,7 @@ pub fn open(window: isize, name: &str, program: &Path, port: u16) -> io::Result<
 
 /// Take away what was said about the program before, also the rules against it,
 /// and add the one it needs.
-fn command(name: &str, program: &str, port: u16) -> io::Result<String> {
+fn command(name: &str, program: &str) -> io::Result<String> {
     // `cmd` would read these as something else, even between quotes.
     if [name, program].iter().any(|t| t.contains(['"', '%', '\n'])) {
         return Err(io::Error::other("the program's folder has a strange name"));
@@ -158,7 +158,7 @@ fn command(name: &str, program: &str, port: u16) -> io::Result<String> {
     Ok(format!(
         "/d /s /c \"{netsh} delete rule name=all dir=in program=\"{program}\" & \
          {netsh} add rule name=\"{name}\" dir=in action=allow program=\"{program}\" \
-         protocol=TCP localport={port} remoteip=localsubnet\""
+         protocol=TCP remoteip=localsubnet\""
     ))
 }
 
@@ -194,12 +194,12 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_is_for_this_program_port_and_network_only() {
-        let text = command("BeaverTV", TV, 8765).unwrap();
+    fn the_rule_is_for_this_program_and_network_only() {
+        let text = command("BeaverTV", TV).unwrap();
         assert!(text.contains(&format!(
-            "program=\"{TV}\" protocol=TCP localport=8765 remoteip=localsubnet"
+            "program=\"{TV}\" protocol=TCP remoteip=localsubnet"
         )));
-        assert!(command("BeaverTV", r"C:\100% TV\a.exe", 1).is_err());
+        assert!(command("BeaverTV", r"C:\100% TV\a.exe").is_err());
         // Reads the real rules. Every Windows has some.
         assert_eq!(look(Path::new(r"C:\no\such.exe"), 1), Door::Unknown);
     }
