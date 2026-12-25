@@ -66,6 +66,7 @@ Some tests need more than the source code, so they only run when asked for:
 |---|---|
 | `cargo test -p tv-player -- --ignored` | mpv and a desktop |
 | `cargo test -p tv-app stress -- --ignored` | mpv. Quality changes, broken streams and a crash with a stand-in for YouTube, and a Jellyfin server that points elsewhere |
+| `cargo test -p tv-app upscaling -- --ignored` | mpv, and a graphics card with Vulkan. Nothing shows on the screen |
 | `cargo test -p tv-app live -- --ignored` | Internet and mpv. Uses the real YouTube without signing in, and opens a small video window |
 | `cargo test -p tv-app jellyfin_demo -- --ignored` | Internet and mpv. Changes the quality on Jellyfin's public demo server |
 | `cargo test -p tv-app with_account -- --ignored --nocapture` | A YouTube account signed in to the app. Puts one video into its watch history |

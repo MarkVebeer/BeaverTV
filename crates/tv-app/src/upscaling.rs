@@ -561,4 +561,121 @@ mod tests {
         }
         assert_eq!(Mode::parse("max"), None);
     }
+
+    /// A window that nobody sees, as large as a TV.
+    fn hidden_window() -> isize {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, MSG, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
+            WS_POPUP,
+        };
+        let (send, window) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let class = windows_sys::w!("STATIC");
+            let (style, none) = (WS_POPUP | WS_CLIPCHILDREN, null_mut());
+            // SAFETY: a plain window of a class Windows has. This thread made
+            // it and handles its messages until the test ends.
+            unsafe {
+                let window = CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    class,
+                    null(),
+                    style,
+                    0,
+                    0,
+                    1920,
+                    1080,
+                    none,
+                    none,
+                    none,
+                    null(),
+                );
+                send.send(window as isize).unwrap();
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&message);
+                }
+            }
+        });
+        window.recv().unwrap()
+    }
+
+    /// Nothing shows on the screen:
+    /// `cargo test -p tv-app upscaling -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs mpv and a graphics card with Vulkan"]
+    fn mpv_takes_vulkan_for_art_and_goes_back() {
+        let cache = tv_platform::dirs::cache_dir(tv_platform::dirs::APP).join("gpu-test");
+        let mut player = tv_player::Player::new(tv_player::Config {
+            mpv: std::env::var_os("TV_PLAYER_MPV").map(Into::into),
+            window: Some(hidden_window()),
+            extra_args: vec![
+                "--ao=null".into(),
+                format!("--gpu-shader-cache-dir={}", cache.display()),
+            ],
+            ..tv_player::Config::default()
+        });
+        player.start().unwrap();
+        let client = player.client().unwrap().clone();
+        let context = || {
+            let context = client.get_property("current-gpu-context").ok()?;
+            Some(context.as_str()?.to_string())
+        };
+        let shader = || {
+            let passes = client.get_property("vo-passes").ok()?;
+            let names = passes.get("fresh")?.as_arr()?.iter();
+            let names = names.filter_map(|p| Some(p.get("desc")?.as_str()?.to_string()));
+            let names: Vec<_> = names.collect();
+            let has = |what: &str| names.iter().any(|n| n.contains(what));
+            Some((has("ArtCNN"), has("RAVU")))
+        };
+        let play = |size: &str| {
+            let video = format!("av://lavfi:testsrc2=size={size}:rate=24");
+            apply(&client);
+            let _ = client.command(&["loadfile".into(), video.as_str().into()]);
+            let width = size.split('x').next().unwrap().parse().ok();
+            let start = std::time::Instant::now();
+            while number(&client, "video-params/w") != width {
+                assert!(start.elapsed() < Duration::from_secs(10), "{size}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            opened(&client);
+        };
+        let wait = |what: &str, vulkan: bool, runs: (bool, bool)| {
+            let start = std::time::Instant::now();
+            let fits = || context().is_some_and(|c| (c == "winvk") == vulkan);
+            while !(fits() && shader() == Some(runs)) {
+                let (is, now) = (context(), shader());
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{what}: {is:?} {now:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!("{what}: {:.2} s", start.elapsed().as_secs_f64());
+        };
+        let (art, ravu, plain) = ((true, false), (false, true), (false, false));
+        want(Mode::Best);
+        play("1280x720");
+        wait("Best, the first video", true, art);
+        play("960x540");
+        wait("Best, the next video", true, art);
+        play("1920x1080");
+        wait("Best, as large as the screen", false, plain);
+        play("1280x720");
+        wait("Best, small again", true, art);
+        pick(&client, "fast");
+        wait("Fast while it plays", true, ravu);
+        pick(&client, "off");
+        wait("Off while it plays", true, plain);
+        play("1280x720");
+        wait("Off", false, plain);
+        pick(&client, "fast");
+        wait("Fast", false, ravu);
+        pick(&client, "best");
+        wait("Best while it plays", true, art);
+        closed();
+        drop(player);
+        let _ = std::fs::remove_dir_all(cache);
+    }
 }
