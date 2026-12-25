@@ -28,6 +28,7 @@
   <symbol id="i-add" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M12 8v7M8.7 11.9 12 15.2l3.3-3.3"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path class="solid" d="M7.5 4.8v14.4c0 .9 1 1.4 1.7.9l10.5-7.2c.7-.5.7-1.4 0-1.9L9.2 3.9c-.7-.5-1.7 0-1.7.9z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><rect class="solid" x="6" y="4.5" width="4.3" height="15" rx="1.5"/><rect class="solid" x="13.7" y="4.5" width="4.3" height="15" rx="1.5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect class="solid" x="6" y="6" width="12" height="12" rx="2.6"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M9.5 5.5 4 11l5.5 5.5M4.5 11H15a5 5 0 0 1 0 10h-2"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path d="m3.5 11 8.5-7.5 8.5 7.5M6 9.5V20h12V9.5"/></symbol>
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/></symbol>
@@ -48,7 +49,10 @@
   </header>
 
   <section class="card" id="playing" hidden>
-    <p id="title"></p>
+    <div class="title">
+      <p id="title"></p>
+      <button class="round" data-do="stop" aria-label="Stop"><svg><use href="#i-stop"/></svg></button>
+    </div>
     <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position">
     <div class="times"><span id="at">0:00</span><span id="length">0:00</span></div>
     <div class="player">

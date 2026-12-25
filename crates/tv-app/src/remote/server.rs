@@ -10,7 +10,7 @@
 //! | `POST /keys`    | `e`: `[["up", 1], ["up", 0]]`        | buttons go down and up   |
 //! | `POST /text`    | `text`, `done`                       | types                    |
 //! | `POST /volume`  | `level` or `muted`                   | the volume of Windows    |
-//! | `POST /player`  | `do` or `to`                         | pauses, or jumps         |
+//! | `POST /player`  | `do` or `to`                         | pauses, stops, or jumps  |
 //! | `POST /open`    | `link`                               | plays a YouTube video    |
 //! | `POST /forget`  |                                      | the phone signs off      |
 //!
@@ -373,6 +373,7 @@ impl Desk {
                     playback::media_key(match text(all, "do") {
                         "back" => RemoteKey::Rewind,
                         "forward" => RemoteKey::FastForward,
+                        "stop" => RemoteKey::Stop,
                         _ => RemoteKey::PlayPause,
                     });
                 }

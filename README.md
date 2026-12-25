@@ -222,7 +222,7 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
 - The on-screen keyboard has the accents of Hungarian only. A real keyboard can type others.
 - The phone remote cannot type passwords, because its connection is not encrypted. It cannot wake the PC from sleep either.
-- During a stream of Moonlight the phone has only Home, which ends the stream.
+- During a stream of Moonlight the phone has only the volume and Home, which ends the stream.
 - **Upscaling** is not for HDR videos and not for games in Moonlight.
 - The size of subtitles that are pictures (PGS, from Blu-rays) does not change.
 - **Match frame rate** needs a screen that lists other refresh rates in Windows, in the same resolution. It does not work for games in Moonlight.
