@@ -2,9 +2,9 @@
 -- the name of the focused one below it. The app puts this file in the place of
 -- the line `--@include player-buttons.lua` (`playback::script`).
 --
--- One pill in the accent colour marks the focus. It slides to the button right
--- beside it, like the one on the tab bars of the app (tv-ui,
--- `widgets::tab_bar`). Over the gaps between the groups it jumps.
+-- One pill in the accent colour marks the focus. It slides from button to
+-- button, like the one on the tab bars of the app (tv-ui, `widgets::tab_bar`).
+-- Only over the wide gap in the middle of the bar it jumps.
 --
 -- It uses from the script around it: W, ACCENT, rect, text_width,
 -- visible_buttons, render, focus and on_bar, and from player-extras.lua:
@@ -111,6 +111,9 @@ end
 -- The pill: where its middle is (`x`), and how much of it shows (`light`). It
 -- fades while the seek bar has the focus.
 local marker = { x = nil, light = nil, button = nil, timer = nil, at = 0 }
+-- It slides as far as this, and jumps to a button that is farther away. The
+-- episodes and playback are 120 apart, playback and the tracks 600 or more.
+local FAR = 300
 
 function marker.rest()
     if marker.timer then marker.timer:kill(); marker.timer = nil end
@@ -122,9 +125,8 @@ function marker.forget()
     marker.x, marker.light = nil, nil
 end
 
--- Send the pill to `button`, which has its middle at `x`. Two buttons right
--- beside each other are `step` apart.
-function marker.go(button, x, light, step)
+-- Send the pill to `button`, which has its middle at `x`.
+function marker.go(button, x, light)
     if not marker.x then
         marker.x = { value = x, speed = 0, target = x }
         marker.light = { value = light, speed = 0, target = light }
@@ -132,7 +134,7 @@ function marker.go(button, x, light, step)
         -- Other buttons came or went: it stays on this one.
         marker.x.value = marker.x.value + x - marker.x.target
         marker.x.target = x
-    elseif math.abs(x - marker.x.target) > step then
+    elseif math.abs(x - marker.x.target) > FAR then
         marker.x.value, marker.x.speed, marker.x.target = x, 0, x
     end
     marker.button = button
@@ -178,7 +180,7 @@ local function draw_buttons(a)
         -- Solid dark, with a hairline: never tinted by the picture.
         circle(middles[i], "\\bord1.5\\3c&HFFFFFF&\\3a&HC8&\\1c&H14100E&\\1a&H48&")
     end
-    marker.go(shown_buttons[focus], middles[focus], on_bar and 0 or 1, size + gap)
+    marker.go(shown_buttons[focus], middles[focus], on_bar and 0 or 1)
     local at, light = marker.x.value, marker.light.value
     if light > 0.01 then
         circle(at, "\\bord4\\3c&HFFFFFF&\\3a" .. alpha(light) .. "\\1c" .. ACCENT .. "\\1a" .. alpha(light))
