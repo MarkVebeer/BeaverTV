@@ -2,8 +2,9 @@
 -- the name of the focused one below it. The app puts this file in the place of
 -- the line `--@include player-buttons.lua` (`playback::script`).
 --
--- One pill in the accent colour marks the focus. It slides from button to
--- button, like the one on the tab bars of the app (tv-ui, `widgets::tab_bar`).
+-- One pill in the accent colour marks the focus. It slides to the button right
+-- beside it, like the one on the tab bars of the app (tv-ui,
+-- `widgets::tab_bar`). Over the gaps between the groups it jumps.
 --
 -- It uses from the script around it: W, ACCENT, rect, text_width,
 -- visible_buttons, render, focus and on_bar, and from player-extras.lua:
@@ -121,8 +122,9 @@ function marker.forget()
     marker.x, marker.light = nil, nil
 end
 
--- Send the pill to `button`, which has its middle at `x`.
-function marker.go(button, x, light)
+-- Send the pill to `button`, which has its middle at `x`. Two buttons right
+-- beside each other are `step` apart.
+function marker.go(button, x, light, step)
     if not marker.x then
         marker.x = { value = x, speed = 0, target = x }
         marker.light = { value = light, speed = 0, target = light }
@@ -130,6 +132,8 @@ function marker.go(button, x, light)
         -- Other buttons came or went: it stays on this one.
         marker.x.value = marker.x.value + x - marker.x.target
         marker.x.target = x
+    elseif math.abs(x - marker.x.target) > step then
+        marker.x.value, marker.x.speed, marker.x.target = x, 0, x
     end
     marker.button = button
     if marker.x.target == x and marker.light.target == light then return end
@@ -174,7 +178,7 @@ local function draw_buttons(a)
         -- Solid dark, with a hairline: never tinted by the picture.
         circle(middles[i], "\\bord1.5\\3c&HFFFFFF&\\3a&HC8&\\1c&H14100E&\\1a&H48&")
     end
-    marker.go(shown_buttons[focus], middles[focus], on_bar and 0 or 1)
+    marker.go(shown_buttons[focus], middles[focus], on_bar and 0 or 1, size + gap)
     local at, light = marker.x.value, marker.light.value
     if light > 0.01 then
         circle(at, "\\bord4\\3c&HFFFFFF&\\3a" .. alpha(light) .. "\\1c" .. ACCENT .. "\\1a" .. alpha(light))
