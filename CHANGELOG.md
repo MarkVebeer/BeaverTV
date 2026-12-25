@@ -2,6 +2,18 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.3.0
+
+### New
+
+- **Your phone is a remote.** Turn on **Phone remote** in the menu, scan the picture on the TV, and the remote opens in the browser of the phone: buttons, typing with the phone's keyboard, the volume of the PC, what plays with its progress, and YouTube links that play on the TV. It can go on the Home Screen like an app. It works only in your local network, finds the PC by its name, and is off until you turn it on.
+- **Upscaling** for videos that are smaller than the screen: **Off**, **Fast** or **Best**, in the menu and under **Quality** in the player. Fast uses the filters of RAVU-lite, Best the small neural network ArtCNN. When the graphics card does not keep up, the video goes on with less of it. It is off at first.
+- **YouTube and Jellyfin open with their last Home at once**, and the new one replaces it as soon as it is there.
+
+### Changed
+
+- **Pictures from Jellyfin load faster.** The app asks the server for them as large as they show, as JPEG instead of PNG.
+
 ## 1.2.0
 
 ### New

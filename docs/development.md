@@ -38,12 +38,18 @@ flowchart TD
 | [`crates/cattube-core`](../crates/cattube-core) | YouTube engine, from CatTube |
 | [`crates/catfyn-core`](../crates/catfyn-core) | Jellyfin engine, from Catfyn |
 | [`crates/tv-core`](../crates/tv-core) | What the two engines share |
-| [`assets`](../assets) | Control bars for mpv |
+| [`assets`](../assets) | Control bars and shaders for mpv |
+| [`docs/remote`](remote) | The page of the phone remote. The app has it inside and gives it to phones; GitHub Pages serves the same files for Android |
 | [`installer`](../installer) | The installer and what goes into it |
 
 - YouTube and Jellyfin each have their own mpv process. It waits between videos, so the next one doesn't have to start a program.
 - mpv and Moonlight are separate programs. Their code is not in this repository.
 - The engines can be tested without a window or a network.
+- The phone remote is a small web server inside the app, `crates/tv-app/src/remote`. The table at the top of `server.rs` lists what a phone can ask for.
+
+### GitHub Pages
+
+Android installs the phone remote from `https://markvebeer.github.io/BeaverTV/remote/`. For that, **Settings › Pages** of the repository has to be on: branch `main`, folder `/docs`. While it is off, the page on the phone offers only a shortcut.
 
 ## Tests
 

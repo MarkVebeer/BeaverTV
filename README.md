@@ -27,7 +27,7 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 
 The video player [mpv](https://mpv.io) comes with the installer. What YouTube needs is downloaded the first time you open a video, and the screen shows how far it is.
 
-The app tells you when there is a new version. **Check for updates** in the menu gets it. Sign-ins and settings stay, also when you uninstall. Uninstalling removes the pictures and tools that the app has downloaded.
+The app tells you when there is a new version. **Check for updates** in the menu gets it. Sign-ins and settings stay, also when you uninstall. Uninstalling removes the pictures and tools that the app has downloaded. The rule for phones in Windows Firewall stays, and it is only for this app.
 
 To quit the app, press the menu button on the home screen and choose **Exit BeaverTV**.
 
@@ -37,8 +37,10 @@ To quit the app, press the menu button on the home screen and choose **Exit Beav
 
 - One press is one step, and the selected item always stands out. Back returns to the exact tile you came from, and Home always leads to the home screen.
 - Works with keyboard-style remotes, air mice and game controllers.
+- **Your phone is a remote too**, without an app to install: buttons, typing, the volume of the PC, and YouTube links that play on the TV. It works in your local network.
 - The picture is always 16:9, centered on wider screens.
 - Videos play inside the app, on the graphics card, with a control bar made for a remote: clear icons, and the name of the selected button below it.
+- **Upscaling** makes videos that are smaller than the screen sharper, on the graphics card. Off, Fast or Best.
 - Subtitles in four sizes, and a delay for the ones that come too early or too late.
 - When the network or a server goes away, the app says so and offers to try again. A video goes on at the same place once the connection is back.
 
@@ -84,6 +86,22 @@ The pictures here use made-up films and games.
 | Menu, on the home screen | Menu key, <kbd>F2</kbd>, or Up to **Menu** and OK | Menu |
 | Menu for the selected item | Hold OK, Menu key, <kbd>F2</kbd> | Hold A, Menu |
 
+### Your phone as the remote
+
+<img src="docs/phone.jpg" alt="The page Phone remote on the TV with a picture to scan, and the remote on a phone while a film plays" width="860">
+
+1. On the TV, open the menu, choose **Phone remote**, then **Turn on**. Windows asks once whether phones may connect: choose **Yes**.
+2. Scan the picture with the camera of the phone and tap the link. Without a camera, open the address below the picture and type the code.
+
+**It works only in your local network.** The phone has to be on the same network as the PC. Mobile data, a guest Wi-Fi or a VPN does not reach it.
+
+- The phone finds the PC by its name, for example `tv-pc.local:8765`, so it still works when the router gives the PC another number. Phones that don't know such names use the number.
+- When the TV shows its on-screen keyboard, type on the phone. Paste a link to a YouTube video there or with the link button, and it plays on the TV.
+- The volume is that of Windows.
+- Up to 16 phones can be connected. **Forget all phones** removes them, **Turn off** closes the door for all.
+
+**On the Home Screen.** The remote then opens like an app, in full screen. The button with the phone at the top right shows how. On an iPhone it is **Share › Add to Home Screen**. Android installs only pages with a certificate, which a PC at home does not have. So Chrome installs [the same page from GitHub](https://markvebeer.github.io/BeaverTV/remote/) and asks once whether it may reach your local network. That needs Chrome 142 or newer. What you press still goes straight from the phone to the PC.
+
 ### During a video
 
 While a video plays, OK shows the controls and a second OK pauses. Left and Right jump 10 seconds.
@@ -91,6 +109,8 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 **Subtitles** on the control bar has **Size** and **Delay** above the tracks. Left and Right change them. OK sets the delay back to zero. The size is kept for all videos, the delay is only for this one.
 
 **Speed** changes how fast a video plays. The button shows the speed instead of its icon when it is not the normal one.
+
+**Quality** has **Upscaling** as its first line. Left and Right change it, also for the next videos.
 
 **Quality** in Jellyfin starts with the original file. For a smaller one the server converts the video while it plays, so a change or a long jump takes a moment, and the server has work to do. How long depends on the server. **Bandwidth**, the first line, is a limit in Mbps: Left and Right change it, OK or Back takes it. On *Auto*, 1080p gets up to 15 Mbps, 720p up to 6 and 480p up to 3. A file that is already small enough plays as it is. The Jellyfin user has to be allowed to convert videos.
 
@@ -101,6 +121,16 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at start** make the PC start straight into a section. A yellow dot beside **Menu** says that there is a new version.
 
 **Dim when idle** turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
+
+**Upscaling** is off at first. It draws a video that is smaller than the screen with more detail than plain enlarging. The menu and the player have the same three choices:
+
+| | What it does | From |
+|---|---|---|
+| **Off** | mpv's own scaling | |
+| **Fast** | [RAVU-lite](https://github.com/bjin/mpv-prescalers), filters that were learned from pictures. For every graphics card | 1.4 times larger |
+| **Best** | [ArtCNN](https://github.com/Artoriuz/ArtCNN), a small neural network. Needs Vulkan and a better graphics card | 1.3 times larger |
+
+It helps most with clean 480p and 720p videos. With strongly compressed ones the difference is small. HDR videos stay as they are. When the graphics card does not keep up, the app takes the next smaller choice for this video and says so. The very first video with **Best** needs two or three seconds until it is sharp.
 
 **Match frame rate** is off at first. Turned on, a film with 24 pictures a second plays on 24 Hz, if the screen has that in the same resolution. The screen can be black for a moment when a video starts and when you leave it. It stays as it is between episodes that need the same rate. When the usual rate already fits, nothing changes.
 
@@ -160,8 +190,9 @@ With a controller, press Start, Select, L1 and R1 together to leave a stream. Th
 | `%APPDATA%\cattube` | YouTube accounts and settings |
 | `%LOCALAPPDATA%\cattube\data` | yt-dlp, Deno, and which videos you watched and where you stopped |
 | `%APPDATA%\catfyn` | Jellyfin accounts and settings |
-| `%APPDATA%\BeaverTV` | The settings of the menu, the size of the subtitles, and Moonlight picture settings |
+| `%APPDATA%\BeaverTV` | The settings of the menu, the size of the subtitles, the names of connected phones, and Moonlight picture settings |
 | `%LOCALAPPDATA%\cattube\cache`, `%LOCALAPPDATA%\catfyn\cache` | Pictures from YouTube and Jellyfin, at most about 500 MB after a start |
+| `%LOCALAPPDATA%\BeaverTV\cache` | What the graphics card needs for upscaling |
 | `%LOCALAPPDATA%\BeaverTV\logs` | The log |
 
 Sign-ins are encrypted by Windows ([more about security](#security)). Only your Windows user on this PC can read them, so on another PC you sign in again. Older, unencrypted files are converted at the first start.
@@ -179,6 +210,8 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 | The amplifier shows PCM or Stereo with **Audio passthrough** on | Check the two Windows settings under [The menu](#the-menu). The log says for every Jellyfin video whether the amplifier got the sound as it is. |
 | No sound, or noise, with **Audio passthrough** on | The amplifier does not know this kind of sound, although Windows says it does. Turn it off. |
 | A 4K video stutters | The log says for every video whether the graphics card or the processor decodes it. A newer graphics driver may help. In Jellyfin, a smaller **Quality** does too. |
+| The phone says "The TV does not answer" | Phone and PC have to be on the same network, and **Phone remote** has to be on. Turn off a VPN on the phone. Some routers keep Wi-Fi devices apart ("client isolation", often in guest networks). |
+| The phone page never opens | **Menu › Phone remote** shows **Allow phones** while Windows Firewall may block it: press OK and choose **Yes**. A firewall of another maker needs its own rule for `BeaverTV.exe`. |
 | Moonlight is installed but not found | Set `BEAVERTV_MOONLIGHT` to the full path of `Moonlight.exe`. |
 
 ## Known limitations
@@ -188,6 +221,9 @@ The app keeps a log in `%LOCALAPPDATA%\BeaverTV\logs\beavertv.log`. Sign-in toke
 - During a stream, the controller's Home button goes to Moonlight and not to the app.
 - Windows may keep the Xbox button for itself. The View button always works as Home outside a stream.
 - The on-screen keyboard has the accents of Hungarian only. A real keyboard can type others.
+- The phone remote cannot type passwords, because its connection is not encrypted. It cannot wake the PC from sleep either.
+- During a stream of Moonlight the phone has only Home, which ends the stream.
+- **Upscaling** is not for HDR videos and not for games in Moonlight.
 - The size of subtitles that are pictures (PGS, from Blu-rays) does not change.
 - **Match frame rate** needs a screen that lists other refresh rates in Windows, in the same resolution. It does not work for games in Moonlight.
 - In a smaller **Quality**, picture subtitles from DVDs are not offered, and DTS and TrueHD reach an amplifier as Dolby Digital.
@@ -204,7 +240,8 @@ The app holds the sign-ins of your accounts and downloads programs, so these par
 - **Sign-ins are encrypted** by Windows (DPAPI). They are left out of the log, and are never on a command line, where other programs could read them.
 - **A sign-in only goes where it belongs.** The Jellyfin token is sent to the address of your own server and nowhere else, also when that server points to another one. Signing out ends the token on the server too.
 - **Downloads are checked.** yt-dlp, Deno and updates of the app are only used when their SHA-256 checksum matches the published one. An update is checked again right before it opens.
-- **No administrator rights, no ads, no tracking.** The app has no server of its own. It talks to YouTube and Google, your Jellyfin server, SponsorBlock, Return YouTube Dislike, and GitHub for updates.
+- **The phone remote is off until you turn it on**, and it only answers phones in your home network that have a key. A phone gets its key for the code on the TV, which works once and only while that page is open. Other web pages on the phone cannot use it. The connection is plain `http`, so somebody inside your network could read along. That is why passwords cannot be typed on the phone, and why the remote can do no more than a remote on the couch.
+- **No administrator rights, no ads, no tracking.** Only the rule for phones in Windows Firewall needs a **Yes** from an administrator, once. The app has no server of its own in the internet. It talks to YouTube and Google, your Jellyfin server, SponsorBlock, Return YouTube Dislike, and GitHub for updates.
 - **Known holes are looked for.** Every change is checked against the list of known security problems in Rust libraries.
 
 What this does not mean: no outside expert has audited the app, and the installer is not signed. The code is open, so you can check all of it. If you find a security problem, please [open an issue](https://github.com/MarkVebeer/beavertv/issues) without the details that would let others use it, and I will get in touch.
@@ -235,6 +272,8 @@ BeaverTV stands on the work of others:
 | [Catfyn](https://github.com/coderastic/Catfyn) by coderastic | Jellyfin engine and parts of the interface | 1.0.5 (`d64354e`) | MIT |
 | [CatOS TV](https://github.com/CatosTV/CatOSTV) | Look and animations | 1.0.3.21 | MIT |
 | [Inter](https://github.com/rsms/inter) | Font | | SIL OFL 1.1 |
+| [ArtCNN](https://github.com/Artoriuz/ArtCNN) by Artoriuz | Upscaling, Best | | MIT |
+| [RAVU-lite](https://github.com/bjin/mpv-prescalers) by Bin Jin | Upscaling, Fast | | LGPL 3.0 or later |
 
 Thanks also to [mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Deno](https://deno.com), [SponsorBlock](https://sponsor.ajay.app), [Moonlight](https://moonlight-stream.org) and [egui](https://github.com/emilk/egui).
 
@@ -243,6 +282,8 @@ Thanks also to [mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 BeaverTV is under the [MIT license](LICENSE).
 
 The code taken from CatTube, Catfyn and CatOS TV is also under the MIT license, and stays under its authors' copyright. Their license texts are next to the code, in the crate folders and in [`assets`](assets/LICENSE). The Inter font has [its own license](crates/tv-ui/assets/fonts/LICENSE-Inter.txt), the SIL OFL 1.1.
+
+The shaders for upscaling are unchanged and lie as files in [`assets/shaders`](assets/shaders), with [the MIT license of ArtCNN](assets/shaders/LICENSE.txt) and [the LGPL of RAVU-lite](assets/shaders/LICENSE-RAVU.txt).
 
 The installer brings the unchanged [mpv](https://mpv.io) as a separate program. It is under the GPL, and its source is next to every release. See [the tv-player README](crates/tv-player/README.md#bundling-mpv). The license texts of everything in the installer are in its `licenses` folder.
 
