@@ -2,6 +2,16 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.2.0
+
+### New
+
+- **The selection slides between the buttons of the player**, like the one on the tabs of the app. It keeps its speed when you press an arrow quickly, and fades while the progress bar is selected.
+
+### Fixed
+
+- When the **Chat** button of a live stream came while the control bar was open, the selection could go over to another button.
+
 ## 1.1.0
 
 ### New
