@@ -731,7 +731,7 @@ end
 local chat_messages = {}
 
 mp.register_script_message("cattube-chat-available", function(yes)
-    chat_button.hidden = yes ~= "yes"
+    show_button(chat_button, yes == "yes")
     if yes ~= "yes" then
         chat_on = false
         chat_button.label = "Chat"
