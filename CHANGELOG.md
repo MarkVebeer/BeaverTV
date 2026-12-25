@@ -2,11 +2,16 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
-## 1.0.3
+## 1.1.0
+
+### New
+
+- **The player has icons.** Previous, back 10 s, play, forward 10 s, next, skip, speed, subtitles, quality, audio, comments, chat and stop are round buttons with a white icon, the same over YouTube and Jellyfin. The name of the selected button is below it.
 
 ### Changed
 
-- **The player has icons.** Previous, back 10 s, play, forward 10 s, next, speed, subtitles, quality, audio, comments, chat and stop are round buttons with a white icon, the same over YouTube and Jellyfin. The name of the selected button is below it.
+- The control bar is a little higher, so the names fit below the buttons. Subtitles move up with it.
+- The speed button shows the speed in place of its icon when it is not the normal one, for example 1.5×.
 
 ## 1.0.2
 
