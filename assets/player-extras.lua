@@ -1,6 +1,6 @@
--- What both control bars share: a line about what just happened, the offer to
--- skip a part of the video, the size and delay of the subtitles, and the
--- speed. The app puts this file in the place of the line
+-- What both control bars share: how things move and fade, a line about what
+-- just happened, the offer to skip a part of the video, the size and delay of
+-- the subtitles, and the speed. The app puts this file in the place of the line
 -- `--@include player-extras.lua` (`playback::script`).
 --
 -- It uses from the script around it: open_menu, W, H, ACCENT, NAME ("cattube"
@@ -12,6 +12,28 @@
 --   NAME-skip hide         it is over
 --   NAME-skip-now          to the app: the viewer wants to skip it
 --   NAME-subtitle-size N   to the app: keep this size (mpv's sub-scale)
+
+-- One step of a spring that lands without overshoot, as fast as the ones of the
+-- app (tv-ui, `motion::FOCUS`). A new target in the middle of a movement keeps
+-- the speed. False once it rests.
+local function advance(s, dt, tolerance)
+    local omega = 26
+    local d = s.value - s.target
+    local c = s.speed + omega * d
+    local decay = math.exp(-omega * dt)
+    s.value = s.target + (d + c * dt) * decay
+    s.speed = (s.speed - omega * c * dt) * decay
+    if math.abs(s.value - s.target) < tolerance and math.abs(s.speed) < tolerance * 10 then
+        s.value, s.speed = s.target, 0
+        return false
+    end
+    return true
+end
+
+-- An ASS alpha for an opacity of 0 to 1.
+local function alpha(opacity)
+    return string.format("&H%02X&", math.floor(255 * (1 - math.max(0, math.min(1, opacity))) + 0.5))
+end
 
 local toast = nil -- { text, timer }
 

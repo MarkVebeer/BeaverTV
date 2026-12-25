@@ -1077,20 +1077,6 @@ local function no_pictures()
     for id in pairs(placed) do place_overlay(id, nil) end
 end
 
-local function advance(s, dt, tolerance)
-    local omega = 26
-    local d = s.value - s.target
-    local c = s.speed + omega * d
-    local decay = math.exp(-omega * dt)
-    s.value = s.target + (d + c * dt) * decay
-    s.speed = (s.speed - omega * c * dt) * decay
-    if math.abs(s.value - s.target) < tolerance and math.abs(s.speed) < tolerance * 10 then
-        s.value, s.speed = s.target, 0
-        return false
-    end
-    return true
-end
-
 -- Run the springs until everything rests.
 local function related_animate()
     if related_timer then return end
@@ -1120,11 +1106,6 @@ local function related_select()
     s.target = 1
     lifts[related.index] = s
     related_animate()
-end
-
--- An ASS alpha for an opacity of 0 to 1.
-local function alpha(opacity)
-    return string.format("&H%02X&", math.floor(255 * (1 - math.max(0, math.min(1, opacity))) + 0.5))
 end
 
 render_related = function(a)
