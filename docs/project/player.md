@@ -27,7 +27,7 @@ How `tv-player` is used, and what the license of mpv asks for, is in [its README
 
 ### Upscaling
 
-**Fast** is RAVU-lite, **Best** is ArtCNN, **Sharp** is ArtCNN and then AMD RCAS on the finished picture. AMD FSR 1 was in it first and was replaced, because RAVU-lite was better in every measurement.
+**Fast** is RAVU-lite, **Best** is ArtCNN. AMD FSR 1 was in it first and was replaced, because RAVU-lite was better in every measurement.
 
 | Enlarging 7 photos 2 times, PSNR in dB | Clean | Compressed |
 |---|---|---|
@@ -40,18 +40,10 @@ How `tv-player` is used, and what the license of mpv asks for, is in [its README
 
 - For 1.33 times, RAVU-lite and FSR are worse than mpv itself. Only ArtCNN helps there. That is where the limits in `upscaling.rs` come from (2026-12-25).
 - On a real stream from 480p to 1440p, Best is hard to see. In 6 pictures of one film it was 0.6 dB better, the brightness differed by 0.3 of 255 on average. Of two other films one got a little better and one worse. It shows at edges and in lettering (2026-12-25).
-- Sharpening after Best (AMD RCAS) is easy to see. It lifts noise too, and at its strongest it is 1.2 dB further from the original (2026-12-25).
-- The strength of **Sharp** is `STOPS 0.5` in `RCAS.glsl`: 0 is the strongest, every 1 more halves it. Chosen by measuring 8 pictures of *Tears of Steel*, made 2 times larger by mpv 0.42 (2026-12-26). Detail is the average step between neighbouring pixels, 1 is the original:
-
-  | | Clean, PSNR in dB | Clean, detail | Compressed, PSNR in dB | Compressed, detail |
-  |---|---|---|---|---|
-  | Off | 39.72 | 0.73 | 31.07 | 0.55 |
-  | Best | 40.73 | 0.79 | 30.99 | 0.55 |
-  | Sharp, 1.0 | 40.26 | 0.87 | 30.87 | 0.58 |
-  | **Sharp, 0.5** | 39.68 | 0.93 | 30.78 | 0.60 |
-  | Sharp, 0.0 | 37.73 | 1.10 | 30.48 | 0.68 |
-
-- A shader after ArtCNN cannot ask how large the video is. With `vo=gpu-next`, `NATIVE_CROPPED` is then the picture that ArtCNN made, so a `WHEN` with it is false at 2 times and the shader does nothing. `vo-passes` lists it all the same. Only comparing pictures showed it. So `RCAS.glsl` has no `WHEN`, and the app loads it when it knows the size (2026-12-26).
+- **From 720p to 1080p there is little to win** (6 pictures of *Big Buck Bunny* and *Tears of Steel*, mpv 0.42, 2026-12-26). PSNR in dB for a good, a usual and a strong compression: Off 45.78, 43.48, 41.28, Best 45.98, 43.63, 41.34, Fast 44.81, 42.96, 40.98. So Best is a little better than Off, and Fast a little worse.
+- **Sharp was in 1.4.0 and is gone** (2026-12-26). It was Best with AMD's RCAS on the finished picture. As released nobody saw it, and strong enough to be seen the owner found it ugly with real films. Don't suggest sharpening again. The setting `sharp` of that version is read as Best.
+- **Upscaling cannot look like FSR 4 in a game** (2026-12-26). That needs depth, motion vectors and a camera that the game moves by parts of a pixel. A video has none of it. Larger networks that invent texture are, by their size, too slow for laptops, and upscaling has to work on every PC. They were not tried.
+- A shader after ArtCNN cannot ask how large the video is. With `vo=gpu-next`, `NATIVE_CROPPED` is then the picture that ArtCNN made, so a `WHEN` with it is false at 2 times and the shader does nothing. `vo-passes` lists it all the same. Only comparing pictures showed it (2026-12-26).
 - With Direct3D 11, ArtCNN stands for 19 to 21 s until the first picture, with Vulkan 2.5 s (Radeon RX 6700). `gpu-api` can be changed while mpv runs, and the picture is gone for about a second. The app does it before the first video, so there is no flash between Off and Best later. A missing flash is not an error (2026-12-25).
 - With `--no-config`, mpv keeps its shaders only when `--gpu-shader-cache-dir` is set (2026-12-25).
 - To see whether a shader really runs, ask mpv for `vo-passes`. The line on the picture and the log do that (2026-12-25).

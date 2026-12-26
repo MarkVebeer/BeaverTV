@@ -28,11 +28,7 @@ They hold on every screen, also on new ones.
 
 ## Where it stands
 
-Version 1.4.0 is out (2026-12-26), and `main` has nothing for users that is not in it. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
-
-## Open after 1.4.0
-
-**Sharp** went out with the owner's yes before it ran on a real graphics card. On the owner's PC, `cargo test -p tv-app upscaling -- --ignored` goes through it. Its strength was chosen by measuring ([player.md](player.md#upscaling)), not on the TV. If it is too strong or too weak there, change `STOPS` in `RCAS.glsl`.
+Version 1.4.0 is out (2026-12-26). Version 1.4.1 takes **Sharp** out of Upscaling again. It is ready and waits for the owner's yes. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
 
 ## Only the owner can do
 
@@ -47,6 +43,7 @@ Version 1.4.0 is out (2026-12-26), and `main` has nothing for users that is not 
 
 Don't suggest these again without a new reason.
 
+- **Sharpening in Upscaling** (2026-12-26). It was in 1.4.0 as Sharp. Why it went is in [player.md](player.md#upscaling).
 - **A web version** (2026-12-25). It would be possible, but nearly a second app. What was found out:
   - The drawing (egui) runs in a browser, and about 16,000 of 43,600 lines of Rust call neither Windows nor files nor the network.
   - The player would be new: mpv does not run in a browser, and both control bars are written for it.
