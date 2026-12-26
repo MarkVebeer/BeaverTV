@@ -12,7 +12,7 @@
 --   NAME-skip hide         it is over
 --   NAME-skip-now          to the app: the viewer wants to skip it
 --   NAME-subtitle-size N   to the app: keep this size (mpv's sub-scale)
---   NAME-upscaling MODE    to the app: off, fast or best
+--   NAME-upscaling MODE    to the app: off, fast, best or sharp
 --   tv-upscaling MODE      what is on, also when the app changed it
 --   tv-toast TEXT          the same as NAME-toast, from either section
 
@@ -217,7 +217,7 @@ end
 -- The first row of the quality menu: a sharper way to make a small picture
 -- large. The video behind the menu shows the difference at once. The app keeps
 -- the choice, and takes a lighter way when the graphics card is too slow.
-local upscaling = { modes = { { "off", "Off" }, { "fast", "Fast" }, { "best", "Best" } }, at = 1, last = 3 }
+local upscaling = { modes = { { "off", "Off" }, { "fast", "Fast" }, { "best", "Best" }, { "sharp", "Sharp" } }, at = 1, last = 3 }
 
 function upscaling.text()
     return "Upscaling:  ‹ " .. upscaling.modes[upscaling.at][2] .. " ›"

@@ -533,6 +533,7 @@ impl Menu {
                     Mode::Off => "Off",
                     Mode::Fast => "Fast",
                     Mode::Best => "Best",
+                    Mode::Sharp => "Sharp",
                 };
                 ("Upscaling", "", value, Some(RowKind::Choice), "spark")
             }
@@ -744,15 +745,18 @@ mod tests {
     }
 
     #[test]
-    fn upscaling_goes_from_off_to_best_and_around() {
+    fn upscaling_goes_from_off_to_sharp_and_around() {
         let mut m = menu();
         m.index = place(Row::Upscaling);
         let mut seen = Vec::new();
-        for action in [Right, Ok, Right, Left] {
+        for action in [Right, Ok, Right, Right, Left] {
             assert_eq!(m.press(action), Some(Task::Save));
             seen.push(m.upscaling);
         }
-        assert_eq!(seen, [Mode::Fast, Mode::Best, Mode::Off, Mode::Best]);
+        assert_eq!(
+            seen,
+            [Mode::Fast, Mode::Best, Mode::Sharp, Mode::Off, Mode::Sharp]
+        );
     }
 
     #[test]

@@ -4,7 +4,11 @@
 //!
 //! The work is done by shaders for mpv on the graphics card. They look at the
 //! size of the picture themselves, so nothing runs for a video that is as
-//! large as the screen. A card that is too slow gets less to do.
+//! large as the screen. A card that is too slow gets less to do. Only the
+//! sharpening does not know the size, so mpv gets it when the video is there.
+//!
+//! "Sharp" is "Best" with a sharpening of the finished picture. That does not
+//! come closer to the original, but one sees it from the sofa.
 //!
 //! mpv draws with Direct3D 11 as long as it can. That needs 20 seconds to get
 //! ArtCNN ready, and Vulkan 2 (Radeon RX 6700), so mpv changes to Vulkan for it.
@@ -37,10 +41,11 @@ pub enum Mode {
     Off,
     Fast,
     Best,
+    Sharp,
 }
 
 impl Mode {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Fast, Self::Best];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Fast, Self::Best, Self::Sharp];
 
     /// Its name in the settings and in the player.
     pub fn name(self) -> &'static str {
@@ -48,6 +53,7 @@ impl Mode {
             Self::Off => "off",
             Self::Fast => "fast",
             Self::Best => "best",
+            Self::Sharp => "sharp",
         }
     }
 
@@ -60,6 +66,7 @@ impl Mode {
             Self::Off => Level::Nothing,
             Self::Fast => Level::Ravu,
             Self::Best => Level::Art,
+            Self::Sharp => Level::Sharp,
         }
     }
 }
@@ -75,26 +82,41 @@ enum Level {
     /// ArtCNN, a small neural network. There is one of twice the size, which
     /// needs five times the work for a difference that nobody sees.
     Art,
+    /// ArtCNN, and then AMD's RCAS on the picture as large as the screen.
+    Sharp,
 }
 
+/// The name of a file for mpv, and what is in it.
+type Shader = (&'static str, &'static str);
+
 impl Level {
-    /// The file for mpv, and what is in it. ArtCNN also comes trained to take
-    /// away the marks of strong compression, for `streamed` video.
-    fn shader(self, streamed: bool) -> Option<(&'static str, &'static str)> {
+    /// What mpv runs, in this order. ArtCNN also comes trained to take away the
+    /// marks of strong compression, for `streamed` video.
+    fn shaders(self, streamed: bool) -> Vec<Shader> {
         macro_rules! shader {
             ($name:literal) => {
-                Some((
+                (
                     $name,
                     include_str!(concat!("../../../assets/shaders/", $name)),
-                ))
+                )
             };
         }
-        match (self, streamed) {
-            (Self::Nothing, _) => None,
-            (Self::Ravu, _) => shader!("RAVU_Lite_AR_r3.glsl"),
-            (Self::Art, false) => shader!("ArtCNN_C4F16.glsl"),
-            (Self::Art, true) => shader!("ArtCNN_C4F16_DS.glsl"),
+        let art = if streamed {
+            shader!("ArtCNN_C4F16_DS.glsl")
+        } else {
+            shader!("ArtCNN_C4F16.glsl")
+        };
+        match self {
+            Self::Nothing => vec![],
+            Self::Ravu => vec![shader!("RAVU_Lite_AR_r3.glsl")],
+            Self::Art => vec![art],
+            Self::Sharp => vec![art, shader!("RCAS.glsl")],
         }
+    }
+
+    /// ArtCNN is ready in time only with Vulkan.
+    fn needs_vulkan(self) -> bool {
+        self >= Self::Art
     }
 
     fn mode(self) -> Mode {
@@ -102,21 +124,25 @@ impl Level {
             Self::Nothing => Mode::Off,
             Self::Ravu => Mode::Fast,
             Self::Art => Mode::Best,
+            Self::Sharp => Mode::Sharp,
         }
     }
 
     /// What mpv calls it in its list of what it draws with.
-    fn trace(self) -> Option<&'static str> {
+    fn traces(self) -> &'static [&'static str] {
         match self {
-            Self::Nothing => None,
-            Self::Ravu => Some("RAVU"),
-            Self::Art => Some("ArtCNN"),
+            Self::Nothing => &[],
+            Self::Ravu => &["RAVU"],
+            Self::Art => &["ArtCNN"],
+            Self::Sharp => &["ArtCNN", "RCAS"],
         }
     }
 
+    /// Nearly all the work of `Sharp` is ArtCNN, so without the sharpening
+    /// alone it would still be too much.
     fn less(self) -> Self {
         match self {
-            Self::Art => Self::Ravu,
+            Self::Art | Self::Sharp => Self::Ravu,
             Self::Ravu | Self::Nothing => Self::Nothing,
         }
     }
@@ -126,7 +152,7 @@ impl Level {
         match self {
             Self::Nothing => false,
             Self::Ravu => scale > ENOUGH_LITE,
-            Self::Art => scale > ENOUGH,
+            Self::Art | Self::Sharp => scale > ENOUGH,
         }
     }
 }
@@ -161,7 +187,7 @@ impl State {
     /// What to run for a video with so many pixels a second.
     fn level(&self, pixels: f64) -> Level {
         let level = match self.mode.level() {
-            Level::Art if self.works == Some(false) => Level::Ravu,
+            level if level.needs_vulkan() && self.works == Some(false) => Level::Ravu,
             level => level,
         };
         match self.too_much {
@@ -194,15 +220,17 @@ pub fn apply(client: &Client) {
         let state = state();
         (state.mode, state.level(0.0), state.vulkan, state.works)
     };
-    let vulkan = vulkan && level == Level::Art;
+    let vulkan = vulkan && level.needs_vulkan();
     // Nothing is on the screen yet, so nobody sees the change.
     let _ = client.set_property("gpu-api", api(vulkan));
-    if level == Level::Art && !(vulkan && works == Some(true)) {
+    if level.needs_vulkan() && !(vulkan && works == Some(true)) {
         // With Direct3D the picture would stand still for a long time. `watch`
         // looks what it is.
         level = Level::Nothing;
     }
-    run(client, level);
+    // The sharpening would also run for a video as large as the screen. It
+    // waits for `watch`, which knows the size.
+    run(client, level.min(Level::Art));
     tell(client, mode);
 }
 
@@ -266,7 +294,7 @@ fn watch(client: &Client, visit: u64, asked: bool) {
     let mut level = state().level(video.pixels());
     // The curve of an HDR picture is not what the shaders expect.
     let runs = |level: Level| !video.hdr && level.runs(video.scale);
-    let vulkan = level == Level::Art && runs(level);
+    let vulkan = level.needs_vulkan() && runs(level);
     state().vulkan = vulkan;
     if vulkan {
         let works = draw_with(client, true);
@@ -428,6 +456,7 @@ impl Video {
             Mode::Off => "Off",
             Mode::Fast => "Fast",
             Mode::Best => "Best",
+            Mode::Sharp => "Sharp",
         };
         // 854 × 480 is not quite 16:9, and mpv fills the screen with it.
         let large = |side: f64, screen: f64| {
@@ -478,22 +507,24 @@ impl Load {
     }
 }
 
-/// Whether mpv drew the last picture with the shader of `level`.
+/// Whether mpv drew the last picture with all shaders of `level`.
 fn draws(client: &Client, level: Level) -> bool {
     let passes = client.get_property("vo-passes").ok();
     passes.is_some_and(|passes| names(&passes, level))
 }
 
 fn names(passes: &Json, level: Level) -> bool {
-    let Some(name) = level.trace() else {
-        return false;
-    };
     // While the video is paused, mpv only draws the same picture again.
     let lists = ["fresh", "redraw"]
         .into_iter()
         .filter_map(|k| passes.get(k)?.as_arr());
-    let mut texts = lists.flatten().filter_map(|p| p.get("desc")?.as_str());
-    texts.any(|text| text.contains(name))
+    let texts: Vec<_> = lists
+        .flatten()
+        .filter_map(|p| p.get("desc")?.as_str())
+        .collect();
+    let has = |name: &&str| texts.iter().any(|text| text.contains(*name));
+    let traces = level.traces();
+    !traces.is_empty() && traces.iter().all(has)
 }
 
 /// How long the graphics card needs for a new picture, from mpv's list of what
@@ -504,17 +535,22 @@ fn seconds(passes: &Json) -> f64 {
     fresh.iter().filter_map(one).sum::<f64>() / 1e9
 }
 
-/// Give mpv the shader of `level`, unless it has it.
+/// Give mpv the shaders of `level`, unless it has them.
 fn run(client: &Client, level: Level) {
     // Only the mpv of YouTube has yt-dlp.
-    let shader = level.shader(is_on(client, "ytdl"));
-    let path = match shader.map(|(name, text)| file(name, text)).transpose() {
-        Ok(path) => path.map(|p| p.display().to_string()),
+    let shaders = level.shaders(is_on(client, "ytdl"));
+    let paths = shaders.into_iter().map(|(name, text)| file(name, text));
+    let paths: Vec<_> = match paths.collect::<std::io::Result<Vec<_>>>() {
+        Ok(paths) => paths.iter().map(|p| p.display().to_string()).collect(),
         Err(e) => return tv_platform::log!("no upscaling: {e}"),
     };
     let list = client.get_property("glsl-shaders").ok();
     let has = list.as_ref().and_then(Json::as_arr).unwrap_or(&[]);
-    if has.iter().filter_map(Json::as_str).eq(path.as_deref()) {
+    if has
+        .iter()
+        .filter_map(Json::as_str)
+        .eq(paths.iter().map(String::as_str))
+    {
         return;
     }
     let change = |what: &str, value: &str| {
@@ -522,8 +558,8 @@ fn run(client: &Client, level: Level) {
         let _ = client.send(&command.map(Into::into));
     };
     change("clr", "");
-    if let Some(path) = path {
-        change("append", &path);
+    for path in &paths {
+        change("append", path);
     }
 }
 
@@ -574,9 +610,32 @@ mod tests {
         state.mode = Mode::Off;
         assert_eq!(state.level(hd), Level::Nothing);
         // Down to nothing, step by step.
-        let steps = std::iter::successors(Some(Level::Art), |l| Some(l.less()));
-        let modes: Vec<_> = steps.take(4).map(|l| l.mode().name()).collect();
-        assert_eq!(modes, ["best", "fast", "off", "off"]);
+        for (mode, name) in [(Mode::Best, "best"), (Mode::Sharp, "sharp")] {
+            let steps = std::iter::successors(Some(mode.level()), |l| Some(l.less()));
+            let modes: Vec<_> = steps.take(4).map(|l| l.mode().name()).collect();
+            assert_eq!(modes, [name, "fast", "off", "off"]);
+        }
+    }
+
+    #[test]
+    fn sharp_needs_what_best_needs() {
+        let mut state = State {
+            mode: Mode::Sharp,
+            ..State::new()
+        };
+        let (hd, small) = (1920.0 * 1080.0 * 60.0, 1280.0 * 720.0 * 24.0);
+        assert_eq!(state.level(hd), Level::Sharp);
+        // What was too much for Best is too much for Sharp.
+        state.too_much = Some((Level::Art, hd));
+        assert_eq!(state.level(hd), Level::Ravu);
+        assert_eq!(state.level(small), Level::Sharp);
+        state.works = Some(false);
+        assert_eq!(state.level(small), Level::Ravu);
+        // The same ArtCNN runs first in both.
+        for streamed in [false, true] {
+            let (best, sharp) = (Level::Art, Level::Sharp);
+            assert_eq!(sharp.shaders(streamed)[..1], best.shaders(streamed)[..]);
+        }
     }
 
     #[test]
@@ -584,6 +643,8 @@ mod tests {
         for (level, scale, runs) in [
             (Level::Art, 1.0, false),
             (Level::Art, 1.33, true),
+            (Level::Sharp, 1.0, false),
+            (Level::Sharp, 1.33, true),
             (Level::Ravu, 1.33, false),
             (Level::Ravu, 1.5, true),
             (Level::Nothing, 3.0, false),
@@ -591,13 +652,16 @@ mod tests {
             assert_eq!(level.runs(scale), runs, "{level:?} {scale}");
         }
         // The shaders have the same condition.
-        let (_, text) = Level::Ravu.shader(false).unwrap();
+        let (_, text) = Level::Ravu.shaders(false)[0];
         assert_eq!(text.matches("OUTPUT.h / 0.707106 <").count(), 2);
         assert!(format!("{}", 1.0 / ENOUGH_LITE).starts_with("0.707106"));
         for streamed in [false, true] {
-            let (_, text) = Level::Art.shader(streamed).unwrap();
+            let (_, text) = Level::Art.shaders(streamed)[0];
             assert!(text.contains(&format!("//!WHEN OUTPUT.w LUMA.w / {ENOUGH} >")));
         }
+        // The sharpening cannot tell, so a condition there would be wrong.
+        let (_, text) = Level::Sharp.shaders(false)[1];
+        assert!(!text.contains("//!WHEN"));
     }
 
     #[test]
@@ -650,13 +714,20 @@ mod tests {
             let passes = parse_json(passes).unwrap();
             assert_eq!(names(&passes, Level::Art), art);
             assert_eq!(names(&passes, Level::Ravu), ravu);
+            // ArtCNN alone is not Sharp.
+            assert!(!names(&passes, Level::Sharp));
             assert!(!names(&passes, Level::Nothing));
         }
+        let sharp = r#"{"fresh":[{"desc":"ArtCNN C4F16 (Conv2D)"},{"desc":"RCAS (sharpen)"}]}"#;
+        assert!(names(&parse_json(sharp).unwrap(), Level::Sharp));
         // The shaders bear these names.
-        for level in [Level::Ravu, Level::Art] {
+        for level in [Level::Nothing, Level::Ravu, Level::Art, Level::Sharp] {
             for streamed in [false, true] {
-                let (_, text) = level.shader(streamed).unwrap();
-                assert!(text.contains(&format!("//!DESC {}", level.trace().unwrap())));
+                let shaders = level.shaders(streamed);
+                assert_eq!(shaders.len(), level.traces().len());
+                for ((_, text), trace) in shaders.iter().zip(level.traces()) {
+                    assert!(text.contains(&format!("//!DESC {trace}")));
+                }
             }
         }
     }
@@ -726,7 +797,7 @@ mod tests {
             let names = names.filter_map(|p| Some(p.get("desc")?.as_str()?.to_string()));
             let names: Vec<_> = names.collect();
             let has = |what: &str| names.iter().any(|n| n.contains(what));
-            Some((has("ArtCNN"), has("RAVU")))
+            Some((has("ArtCNN"), has("RAVU"), has("RCAS")))
         };
         let play = |size: &str| {
             let video = format!("av://lavfi:testsrc2=size={size}:rate=24");
@@ -740,7 +811,7 @@ mod tests {
             }
             opened(&client);
         };
-        let wait = |what: &str, vulkan: bool, runs: (bool, bool)| {
+        let wait = |what: &str, vulkan: bool, runs: (bool, bool, bool)| {
             let start = Instant::now();
             let fits = || context().is_some_and(|c| (c == "winvk") == vulkan);
             while !(fits() && shader() == Some(runs)) {
@@ -753,7 +824,8 @@ mod tests {
             }
             println!("{what}: {:.2} s", start.elapsed().as_secs_f64());
         };
-        let (art, ravu, plain) = ((true, false), (false, true), (false, false));
+        let (art, ravu) = ((true, false, false), (false, true, false));
+        let (sharp, plain) = ((true, false, true), (false, false, false));
         want(Mode::Best);
         play("1280x720");
         wait("Best, the first video", true, art);
@@ -773,6 +845,16 @@ mod tests {
         wait("Fast", false, ravu);
         pick(&client, "best");
         wait("Best while it plays", true, art);
+        pick(&client, "sharp");
+        wait("Sharp while it plays", true, sharp);
+        play("960x540");
+        wait("Sharp, the next video", true, sharp);
+        play("1920x1080");
+        wait("Sharp, as large as the screen", false, plain);
+        play("1280x720");
+        wait("Sharp, small again", true, sharp);
+        pick(&client, "best");
+        wait("Best after Sharp", true, art);
         closed();
         drop(player);
         let _ = std::fs::remove_dir_all(cache);
