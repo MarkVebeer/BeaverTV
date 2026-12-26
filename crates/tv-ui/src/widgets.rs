@@ -217,6 +217,48 @@ pub fn filter_chip_width(c: &Canvas, label: &str) -> f32 {
     c.text_width(label, 15.0, Weight::Semibold) + 44.0
 }
 
+/// The pane of a tile in the quick menu. One that is `on` has a little of the
+/// accent, only the selected one is filled with it.
+pub fn quick_pane(c: &Canvas, rect: Rect, on: bool, t: f32) {
+    c.fill(rect, TILE_RADIUS, theme::rgba(theme::WHITE, 12));
+    if on {
+        c.fill(rect, TILE_RADIUS, theme::accent_a(56));
+    }
+    c.outline(rect, TILE_RADIUS, 1.0, theme::rgba(theme::WHITE, 18));
+    focus_pill(c, rect, TILE_RADIUS, t);
+}
+
+/// Corner radius of the tiles in the quick menu.
+const TILE_RADIUS: f32 = 22.0;
+
+/// A tile of the quick menu: its icon, its name, and its `value` below.
+pub fn quick_tile(c: &Canvas, rect: Rect, icon: &str, title: &str, value: &str, on: bool, t: f32) {
+    quick_pane(c, rect, on, t);
+    let (x, y) = c.to_design(rect.min);
+    let (w, h) = c.dsize(rect);
+    icon_badge(c, x + 36.0, y + 36.0, 19.0, icon, false, t);
+    let line = |y: f32, text: &str, size: f32, color: Color32| {
+        c.text(
+            x + 18.0,
+            y,
+            Align2::LEFT_CENTER,
+            &c.fit(text, w - 30.0, size, Weight::Medium),
+            size,
+            color,
+            Weight::Medium,
+        );
+    };
+    let bright = |k: f32| mix(theme::text2(), theme::text(), k);
+    let title_y = if value.is_empty() { 26.0 } else { 45.0 };
+    line(
+        y + h - title_y,
+        title,
+        16.0,
+        bright(if on { 1.0 } else { t }),
+    );
+    line(y + h - 22.0, value, 14.0, bright(t));
+}
+
 /// Round icon badge (settings rows, quick settings, store cards).
 pub fn icon_badge(c: &Canvas, cx: f32, cy: f32, r: f32, icon: &str, active: bool, t: f32) {
     if icons::is_logo(icon) {
