@@ -714,7 +714,9 @@ impl Canvas {
                 mesh.add_triangle(a, a + 5, a + 4);
             }
         }
-        let painter = self.painter.with_clip_rect(self.glow);
+        // `with_clip_rect` can only make it smaller.
+        let mut painter = self.painter.clone();
+        painter.set_clip_rect(self.glow);
         painter.add(Shape::mesh(mesh));
     }
 
@@ -899,24 +901,32 @@ mod tests {
     #[test]
     fn a_clipped_list_does_not_cut_the_light_of_its_first_row() {
         let ctx = egui::Context::default();
-        let mut limits = None;
+        let mut origin = (0.0, 1.0);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let c = Canvas::new(ui, 0);
+            origin = (c.origin.y, c.s);
             let list = c.clipped(0.0, 180.0, 1280.0, 540.0);
-            let inner = list.clipped(100.0, 300.0, 200.0, 100.0);
-            limits = Some((
-                c.to_design(list.painter.clip_rect().min).1,
-                c.to_design(list.glow.min).1,
-                c.to_design(inner.glow.min).1,
-                c.screen.contains_rect(list.glow),
-            ));
+            let card = list.r(64.0, 200.0, 150.0, 225.0);
+            list.soft_shadow(card, 24.0, 18.0, 0.0, Color32::WHITE);
+            list.fill(card, 0.0, Color32::WHITE);
         });
         // Nobody draws them, and egui insists on that.
         out.textures_delta.clear();
-        let (rows, light, inner, inside) = limits.unwrap();
-        assert!((rows - 180.0).abs() < 0.1);
-        assert!((light - (180.0 - GLOW)).abs() < 0.1);
-        assert!((inner - (300.0 - GLOW)).abs() < 0.1);
-        assert!(inside, "the light stays in the 16:9 picture");
+        // Where what is really drawn ends at the top.
+        let top = |light: bool| {
+            let mut shapes = out.shapes.iter();
+            let shape = shapes.find(|s| match s.shape {
+                Shape::Mesh(_) => light,
+                Shape::Rect(_) => !light,
+                _ => false,
+            });
+            (shape.unwrap().clip_rect.min.y - origin.0) / origin.1
+        };
+        assert!((top(false) - 180.0).abs() < 0.1, "rows: {}", top(false));
+        assert!(
+            (top(true) - (180.0 - GLOW)).abs() < 0.1,
+            "light: {}",
+            top(true)
+        );
     }
 }
