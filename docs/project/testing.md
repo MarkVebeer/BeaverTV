@@ -28,6 +28,8 @@ The tests and their commands are in [development.md](../development.md#tests). T
 
 ### Wine and mpv on Linux
 
+- The Wine 8 of Debian 12 runs the tests that need no mpv, but neither the app nor the mpv of the installer: `bcryptprimitives.dll` and `icu.dll` are missing. With Wine 11 of WineHQ both run. A first start of a new `WINEPREFIX` waits for a window, unless `WINEDLLOVERRIDES="mscoree,mshtml="` is set (2026-12-26).
+- That mpv draws with Vulkan there when it gets `--gpu-sw=yes`. The upscaling test then needs `rate=1` in its videos and minutes instead of seconds. **Fast** does not run there with Direct3D 11, also without the app (2026-12-26).
 - Programs stop with `free(): invalid pointer` when they get the whole environment of the container. `env -i` with only the needed variables helps (2026-12-26).
 - `cargo test | tail` never ends under Wine, because `wineserver` keeps the pipe open. Write to a file and read that (2026-12-24).
 - `kill -STOP` on the Linux mpv imitates a player that hangs (2026-12-24).
