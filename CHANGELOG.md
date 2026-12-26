@@ -2,6 +2,17 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.5.0
+
+### New
+
+- **A menu with tiles.** Upscaling, Match frame rate, Audio passthrough, Dim when idle and Phone remote are large tiles now. OK takes the next value, and the arrows only move. Sleep, Shut down and Exit are below them.
+- **A page for all settings**, behind the tile **All settings**: the settings in four groups, with a sentence that says what each one does. Start with Windows, Open at start and Check for updates are there now.
+
+### Changed
+
+- When there is a new version, the yellow dot is also on **All settings**, and OK there leads straight to the update.
+
 ## 1.4.1
 
 ### Changed
