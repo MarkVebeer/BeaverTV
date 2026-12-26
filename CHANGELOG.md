@@ -13,6 +13,10 @@ Every release has a section here, with **New**, **Changed** and **Fixed** as nee
 
 - When there is a new version, the yellow dot is also on **All settings**, and OK there leads straight to the update.
 
+### Fixed
+
+- The light around a selected poster or video no longer ends in a hard line above it. It was cut off at the top of the list, most clearly in the libraries of Jellyfin.
+
 ## 1.4.1
 
 ### Changed

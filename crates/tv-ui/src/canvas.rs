@@ -30,7 +30,13 @@ pub struct Canvas {
     pub s: f32,
     /// The part of the window that is drawn on, always 16:9.
     pub screen: Rect,
+    /// Where shadows and light may be drawn: a little more than the rest.
+    glow: Rect,
 }
+
+/// How far the light of a selected item reaches out of a clipped list, in
+/// design units: three times the widest blur of `widgets::focus_lift`.
+const GLOW: f32 = 54.0;
 
 impl Canvas {
     /// `safe_area_pct`: picture-fit margin on each side (0–10).
@@ -54,6 +60,7 @@ impl Canvas {
             origin,
             s,
             screen,
+            glow: screen,
         }
     }
 
@@ -89,11 +96,15 @@ impl Canvas {
     }
 
     /// The same canvas, drawing only inside the design rect (x, y, w, h):
-    /// for lists that scroll smoothly under a fixed window.
+    /// for lists that scroll smoothly under a fixed window. Only the soft
+    /// light around a selected item goes on outside, else it would end in a
+    /// hard line there.
     pub fn clipped(&self, x: f32, y: f32, w: f32, h: f32) -> Self {
         let mut c = self.clone();
         let clip = self.r(x, y, w, h).intersect(self.painter.clip_rect());
         c.painter = self.painter.with_clip_rect(clip);
+        let glow = self.r(x, y, w, h).expand(self.len(GLOW));
+        c.glow = glow.intersect(self.glow);
         c
     }
 
@@ -703,7 +714,8 @@ impl Canvas {
                 mesh.add_triangle(a, a + 5, a + 4);
             }
         }
-        self.painter.add(Shape::mesh(mesh));
+        let painter = self.painter.with_clip_rect(self.glow);
+        painter.add(Shape::mesh(mesh));
     }
 
     /// A hairline of light along the top edge of a rounded rect, fading out
@@ -877,5 +889,34 @@ fn box_blur(src: &[f32], dst: &mut [f32], n: usize, r: usize, horizontal: bool) 
                 acc -= src[at(line, k - r)];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clipped_list_does_not_cut_the_light_of_its_first_row() {
+        let ctx = egui::Context::default();
+        let mut limits = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let c = Canvas::new(ui, 0);
+            let list = c.clipped(0.0, 180.0, 1280.0, 540.0);
+            let inner = list.clipped(100.0, 300.0, 200.0, 100.0);
+            limits = Some((
+                c.to_design(list.painter.clip_rect().min).1,
+                c.to_design(list.glow.min).1,
+                c.to_design(inner.glow.min).1,
+                c.screen.contains_rect(list.glow),
+            ));
+        });
+        // Nobody draws them, and egui insists on that.
+        out.textures_delta.clear();
+        let (rows, light, inner, inside) = limits.unwrap();
+        assert!((rows - 180.0).abs() < 0.1);
+        assert!((light - (180.0 - GLOW)).abs() < 0.1);
+        assert!((inner - (300.0 - GLOW)).abs() < 0.1);
+        assert!(inside, "the light stays in the 16:9 picture");
     }
 }
