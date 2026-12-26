@@ -30,3 +30,4 @@ The steps and the workflow are in [development.md](../development.md#releases). 
 - Claude in the cloud can push to `main`, but not make a release, push a tag, delete a branch, or change the settings and description of the repository: GitHub answers 403. From the owner's PC, where `gh` is signed in, it works. There, only do it on request (2026-12-25).
 - `installer/test.ps1` is only for a PC without the app. It stops when it finds one (2026-12-23).
 - The installer also runs under Wine. That needs the package `wine32:i386` and a new `WINEPREFIX` (2026-12-23).
+- `licenses.py` downloads the license texts of mpv from raw.githubusercontent.com. When that answers 503, the release stops before anything is published. A new run was enough (2026-12-26).
