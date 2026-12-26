@@ -40,7 +40,7 @@ To quit the app, press the menu button on the home screen and choose **Exit Beav
 - **Your phone is a remote too**, without an app to install: buttons, typing, the volume of the PC, and YouTube links that play on the TV. It works in your local network.
 - The picture is always 16:9, centered on wider screens.
 - Videos play inside the app, on the graphics card, with a control bar made for a remote: clear icons, and the name of the selected button below it.
-- **Upscaling** makes videos that are smaller than the screen sharper, on the graphics card. Off, Fast, Best or Sharp.
+- **Upscaling** makes videos that are smaller than the screen sharper, on the graphics card. Off, Fast or Best.
 - Subtitles in four sizes, and a delay for the ones that come too early or too late.
 - When the network or a server goes away, the app says so and offers to try again. A video goes on at the same place once the connection is back.
 
@@ -122,16 +122,15 @@ Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at s
 
 **Dim when idle** turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
 
-**Upscaling** is off at first. It draws a video that is smaller than the screen with more detail than plain enlarging. The menu and the player have the same four choices:
+**Upscaling** is off at first. It draws a video that is smaller than the screen with more detail than plain enlarging. The menu and the player have the same three choices:
 
 | | What it does | From |
 |---|---|---|
 | **Off** | mpv's own scaling | |
 | **Fast** | [RAVU-lite](https://github.com/bjin/mpv-prescalers), filters that were learned from pictures. For every graphics card | 1.4 times larger |
 | **Best** | [ArtCNN](https://github.com/Artoriuz/ArtCNN), a small neural network. Needs Vulkan and a better graphics card | 1.3 times larger |
-| **Sharp** | The same as Best, and then [RCAS](https://github.com/GPUOpen-Effects/FidelityFX-FSR), the sharpening of AMD FSR 1. Needs what Best needs | 1.3 times larger |
 
-It helps most with clean 480p and 720p videos, at edges and lettering. It cannot bring back what the small video does not have, so with strongly compressed ones, and in soft scenes, the difference is hard to see. **Sharp** is easier to see from the sofa. It makes edges and fine lines clearer, but film grain and the marks of strong compression as well, so **Best** stays closer to the original. When you pick a mode in the player, a line on the picture says from which size to which the graphics card draws. HDR videos stay as they are. When the graphics card does not keep up, the app takes a smaller choice for this video and says so. The very first video with **Best** or **Sharp** needs two or three seconds until it is sharp.
+It helps most with clean 480p and 720p videos, at edges and lettering. It cannot bring back what the small video does not have, so with strongly compressed ones, and in soft scenes, the difference is hard to see. When you pick a mode in the player, a line on the picture says from which size to which the graphics card draws. HDR videos stay as they are. When the graphics card does not keep up, the app takes the next smaller choice for this video and says so. The very first video with **Best** needs two or three seconds until it is sharp.
 
 **Match frame rate** is off at first. Turned on, a film with 24 pictures a second plays on 24 Hz, if the screen has that in the same resolution. The screen can be black for a moment when a video starts and when you leave it. It stays as it is between episodes that need the same rate. When the usual rate already fits, nothing changes.
 
@@ -275,7 +274,6 @@ BeaverTV stands on the work of others:
 | [Inter](https://github.com/rsms/inter) | Font | | SIL OFL 1.1 |
 | [ArtCNN](https://github.com/Artoriuz/ArtCNN) by Artoriuz | Upscaling, Best | | MIT |
 | [RAVU-lite](https://github.com/bjin/mpv-prescalers) by Bin Jin | Upscaling, Fast | | LGPL 3.0 or later |
-| [FidelityFX FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR) by AMD | Upscaling, the sharpening of Sharp | 1 | MIT |
 
 Thanks also to [mpv](https://mpv.io), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Deno](https://deno.com), [SponsorBlock](https://sponsor.ajay.app), [Moonlight](https://moonlight-stream.org) and [egui](https://github.com/emilk/egui).
 
@@ -285,7 +283,7 @@ BeaverTV is under the [MIT license](LICENSE).
 
 The code taken from CatTube, Catfyn and CatOS TV is also under the MIT license, and stays under its authors' copyright. Their license texts are next to the code, in the crate folders and in [`assets`](assets/LICENSE). The Inter font has [its own license](crates/tv-ui/assets/fonts/LICENSE-Inter.txt), the SIL OFL 1.1.
 
-The shaders for upscaling lie as files in [`assets/shaders`](assets/shaders), with [the MIT licenses of ArtCNN and AMD](assets/shaders/LICENSE.txt) and [the LGPL of RAVU-lite](assets/shaders/LICENSE-RAVU.txt). Those of ArtCNN and RAVU-lite are unchanged. The one for the sharpening was written for mpv from the code of AMD.
+The shaders for upscaling are unchanged and lie as files in [`assets/shaders`](assets/shaders), with [the MIT license of ArtCNN](assets/shaders/LICENSE.txt) and [the LGPL of RAVU-lite](assets/shaders/LICENSE-RAVU.txt).
 
 The installer brings the unchanged [mpv](https://mpv.io) as a separate program. It is under the GPL, and its source is next to every release. See [the tv-player README](crates/tv-player/README.md#bundling-mpv). The license texts of everything in the installer are in its `licenses` folder.
 
