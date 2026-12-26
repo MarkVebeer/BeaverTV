@@ -27,9 +27,9 @@ BeaverTV is a native Windows app written in Rust. It runs on top of your normal 
 
 The video player [mpv](https://mpv.io) comes with the installer. What YouTube needs is downloaded the first time you open a video, and the screen shows how far it is.
 
-The app tells you when there is a new version. **Check for updates** in the menu gets it. Sign-ins and settings stay, also when you uninstall. Uninstalling removes the pictures and tools that the app has downloaded. The rule for phones in Windows Firewall stays, and it is only for this app.
+The app tells you when there is a new version. **Menu › All settings › Updates and about** gets it. Sign-ins and settings stay, also when you uninstall. Uninstalling removes the pictures and tools that the app has downloaded. The rule for phones in Windows Firewall stays, and it is only for this app.
 
-To quit the app, press the menu button on the home screen and choose **Exit BeaverTV**.
+To quit the app, press the menu button on the home screen and choose **Exit**.
 
 ## Features
 
@@ -116,9 +116,13 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 
 ### The menu
 
-<img src="docs/menu.jpg" alt="The menu on the right side of the home screen, with Start with Windows selected" width="520">
+<img src="docs/menu.jpg" alt="The menu on the right side of the home screen: tiles for the settings, and Sleep, Shut down and Exit below them" width="520">
 
-Sleep, Shut down and Exit are at the top. **Start with Windows** and **Open at start** make the PC start straight into a section. A yellow dot beside **Menu** says that there is a new version.
+The menu has tiles for what is changed often: OK takes the next value. Sleep, Shut down and Exit are below them. A yellow dot beside **Menu** and on **All settings** says that there is a new version.
+
+**All settings** opens a page with every setting in groups, and a sentence about each. Right or OK goes into a group, Back leads out again.
+
+**Start with Windows** and **Open at start** make the PC start straight into a section.
 
 **Dim when idle** turns the home screen dark after 5 or 15 minutes, or never. The next button only wakes it.
 

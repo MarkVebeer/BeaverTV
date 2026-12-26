@@ -8,7 +8,8 @@ The rules that every screen follows are in [plan.md](plan.md#rules-of-the-contro
 - **The selected item has a white frame and coloured light, and everything else is darker.** Before, one could not see from the sofa what was selected. Use `focus_ring`, `focus_pill`, `focus_lift` and `focus_sheen` from `tv-ui/src/widgets.rs`, never a frame of your own. Only a selected item is filled with full colour. The two control bars of mpv (`assets/*-osd.lua`) follow the same rule.
 - **The original logos** of YouTube, Jellyfin and Moonlight, everywhere (`tv-ui/src/logos.rs`, sources in `tv-ui/assets/logos`).
 - **The menu is hidden** on the home screen, behind the menu button or the word *Menu* beside the clock, so it is not in the way. It also has Exit.
-- **A new version shows as a yellow dot beside *Menu*.** Nothing pops up. The app looks at the start and every 10 minutes.
+- **The menu has tiles for what is changed often, and a page of its own has everything** (2026-12-26, chosen from three menus and two pages). On a tile OK takes the next value and the arrows only move. A new setting goes on the page, in a group and with one sentence (`menu/settings.rs`). It gets a tile only when it is changed often. YouTube, Jellyfin and Moonlight keep their own settings.
+- **A new version shows as a yellow dot beside *Menu* and on *All settings*.** Nothing pops up. The app looks at the start and every 10 minutes.
 - **The player's buttons** are solid white icons on round buttons, chosen from eight designs. The name of the selected one is below it. Both players have the same buttons in the same places, so a change to one goes into the other as well.
 - **The selection slides between buttons that belong together** and jumps only over the wide gap in the middle of the bar. The tabs of the app slide the same way.
 - At the end of a row the selection stops. It does not go around.
