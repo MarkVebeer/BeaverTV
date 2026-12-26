@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.4.1
+
+### Changed
+
+- **Upscaling has no Sharp any more.** It did not look good with real films. Whoever had it now has **Best**. Off, Fast and Best work as before.
+
 ## 1.4.0
 
 ### New
