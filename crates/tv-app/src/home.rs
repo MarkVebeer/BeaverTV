@@ -44,19 +44,26 @@ fn top_bar(c: &Canvas, on_menu: bool, notice: bool) {
         Weight::Semibold,
     );
 
+    let w = clock(c);
+    menu_button(c, 1228.0 - w - 12.0, y, h, on_menu, notice);
+}
+
+/// The time in the top right corner, also of the settings. Returns its width.
+pub fn clock(c: &Canvas) -> f32 {
+    let (y, h) = (24.0, 52.0);
     let time = chrono::Local::now().format("%H:%M").to_string();
     let w = c.text_width(&time, 17.0, Weight::Semibold) + 44.0;
     c.glass(c.r(1228.0 - w, y, w, h), h / 2.0);
     c.text(
         1228.0 - w / 2.0,
-        cy,
+        y + h / 2.0,
         Align2::CENTER_CENTER,
         &time,
         17.0,
         theme::text(),
         Weight::Semibold,
     );
-    menu_button(c, 1228.0 - w - 12.0, y, h, on_menu, notice);
+    w
 }
 
 /// A quiet word beside the clock: the remote's menu button does the same. It

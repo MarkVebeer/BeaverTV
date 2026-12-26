@@ -1,12 +1,18 @@
-//! The home screen's menu: closing the app, the power of the PC, and the
-//! settings that belong to no section. It slides in from the right when the
-//! remote's menu button is pressed.
+//! The home screen's menu and the settings that belong to no section. The
+//! remote's menu button opens a few tiles (`quick`), and one of them leads to
+//! the page with all settings (`settings`). Here is what both share: the
+//! values, saving them, the power of the PC, and updates.
+
+mod quick;
+mod settings;
 
 use crate::passthrough;
 use crate::refresh;
 use crate::update::{self, Failure, Update};
 use crate::upscaling::{self, Mode};
 use eframe::egui::{self, Align2};
+use settings::UPDATES;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 use tv_input::Action;
@@ -14,9 +20,8 @@ use tv_platform::{autostart, dirs, power};
 use tv_ui::canvas::Canvas;
 use tv_ui::jobs::Jobs;
 use tv_ui::theme::{self, Weight};
-use tv_ui::widgets::{self, ButtonStyle, ListRow, RowKind};
+use tv_ui::widgets::{self, ButtonStyle, RowKind};
 
-const WIDTH: f32 = 440.0;
 /// How often the app looks for a new version by itself.
 const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -34,25 +39,28 @@ enum Row {
     Passthrough,
     Remote,
     Update,
+    /// Leads to the page with all settings.
+    Settings,
 }
 
-/// Exit is last of the ones about power: an accidental OK must not end the app.
-const ROWS: [Row; 11] = [
-    Row::Sleep,
-    Row::ShutDown,
-    Row::Exit,
-    Row::Autostart,
-    Row::OpenAt,
-    Row::Dim,
-    Row::Upscaling,
-    Row::MatchRate,
-    Row::Passthrough,
-    Row::Remote,
-    Row::Update,
-];
-/// The row that is selected when the menu opens. A second press on it does no
-/// harm.
-const FIRST: usize = 3;
+/// What of the menu is on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Closed,
+    Quick,
+    Settings,
+}
+
+/// How a row looks, as a tile and on the settings page.
+struct Face<'a> {
+    icon: &'static str,
+    title: &'static str,
+    value: Cow<'a, str>,
+    kind: Option<RowKind>,
+    /// It does something now, so its tile has some colour.
+    on: bool,
+}
+
 /// Minutes until the home screen goes dark. Zero: never.
 const DIM: [u32; 3] = [0, 5, 15];
 
@@ -95,8 +103,15 @@ enum Message {
 }
 
 pub struct Menu {
-    open: bool,
-    index: usize,
+    place: Place,
+    /// Where the user was when a page of its own opened.
+    before: Place,
+    /// The selected one of the tiles.
+    spot: usize,
+    /// The selected group on the settings page.
+    group: usize,
+    /// The selected row in it, `None` while the group itself is selected.
+    row: Option<usize>,
     /// The question before shutting down, and whether "Shut down" is
     /// selected in it.
     asking: Option<bool>,
@@ -132,8 +147,11 @@ impl Menu {
         let passthrough = value(&text, "audio_passthrough") == Some("on");
         passthrough::want(passthrough);
         Self {
-            open: false,
-            index: 0,
+            place: Place::Closed,
+            before: Place::Quick,
+            spot: 0,
+            group: 0,
+            row: None,
             asking: None,
             autostart: false,
             open_at: parse_open_at(&text, &apps),
@@ -188,7 +206,12 @@ impl Menu {
     }
 
     pub fn is_open(&self) -> bool {
-        self.open
+        self.place != Place::Closed
+    }
+
+    /// The settings are there instead of the home screen.
+    pub fn on_settings(&self) -> bool {
+        self.place == Place::Settings
     }
 
     /// The section to open when the app starts.
@@ -202,17 +225,17 @@ impl Menu {
     }
 
     pub fn show(&mut self) {
-        self.open = true;
-        self.index = FIRST;
+        self.place = Place::Quick;
+        self.spot = 0;
         self.asking = None;
         self.error = None;
         // The installer and Windows can change it too.
         self.autostart = autostart::is_on();
     }
 
-    /// Back from a page that the menu has opened.
+    /// Back from a page that the menu has opened, to where it was opened.
     pub fn show_again(&mut self) {
-        self.open = true;
+        self.place = self.before;
     }
 
     /// The user has just picked the phone remote.
@@ -225,7 +248,10 @@ impl Menu {
     }
 
     pub fn close(&mut self) {
-        self.open = false;
+        if self.is_open() {
+            self.before = self.place;
+        }
+        self.place = Place::Closed;
         self.asking = None;
     }
 
@@ -251,21 +277,11 @@ impl Menu {
             }
             return None;
         }
-        let row = ROWS[self.index];
-        match action {
-            Action::Up => self.index = self.index.saturating_sub(1),
-            Action::Down => self.index = (self.index + 1).min(ROWS.len() - 1),
-            Action::Back | Action::Home | Action::Options => self.close(),
-            Action::Left if row == Row::OpenAt => return self.turn_open_at(false),
-            Action::Right if row == Row::OpenAt => return self.turn_open_at(true),
-            Action::Left if row == Row::Dim => return self.turn_dim(false),
-            Action::Right if row == Row::Dim => return self.turn_dim(true),
-            Action::Left if row == Row::Upscaling => return self.turn_upscaling(false),
-            Action::Right if row == Row::Upscaling => return self.turn_upscaling(true),
-            Action::Ok => return self.choose(row),
-            _ => {}
+        match self.place {
+            Place::Closed => None,
+            Place::Quick => self.press_quick(action),
+            Place::Settings => self.press_settings(action),
         }
-        None
     }
 
     fn choose(&mut self, row: Row) -> Option<Task> {
@@ -293,10 +309,26 @@ impl Menu {
                 self.wants_remote = true;
                 None
             }
+            Row::Settings => {
+                self.place = Place::Settings;
+                self.group = if self.has_update() { UPDATES } else { 0 };
+                self.row = None;
+                None
+            }
             Row::Update => match self.updates {
                 Updates::Looking | Updates::Loading(..) | Updates::Opening(_) => None,
                 _ => Some(Task::Update),
             },
+        }
+    }
+
+    /// Left and Right on a row with more than two values.
+    fn turn_row(&mut self, row: Row, forward: bool) -> Option<Task> {
+        match row {
+            Row::OpenAt => self.turn_open_at(forward),
+            Row::Dim => self.turn_dim(forward),
+            Row::Upscaling => self.turn_upscaling(forward),
+            _ => None,
         }
     }
 
@@ -442,7 +474,7 @@ impl Menu {
                     }
                 }
                 // Whoever left the menu may be watching something.
-                Message::Loaded(found, Ok(file)) if self.open => self.install(found, file),
+                Message::Loaded(found, Ok(file)) if self.is_open() => self.install(found, file),
                 Message::Loaded(found, Ok(file)) => self.updates = Updates::Ready(found, file),
                 Message::Loaded(found, Err(e)) => self.update_failed(found, &e),
                 // The installer cannot replace a program that runs.
@@ -453,72 +485,34 @@ impl Menu {
         }
     }
 
-    pub fn draw(&self, c: &Canvas) {
-        let target = if self.open { 1.0 } else { 0.0 };
-        let (k, _) = c.spring("menu", target, 0.36, 1.0);
-        let k = k.clamp(0.0, 1.0);
-        if k < 0.01 {
-            return;
-        }
-        c.opacity(k).scrim();
-        let x = 1280.0 - 24.0 - WIDTH;
-        let panel = c.translated((WIDTH + 48.0) * (1.0 - k), 0.0);
-        panel.sheet(panel.r(x, 24.0, WIDTH, 672.0), 30.0);
-        self.draw_rows(&panel, x + 24.0);
-        if let Some(sure) = self.asking {
-            draw_question(c, sure);
-        }
-    }
-
-    fn draw_rows(&self, c: &Canvas, x: f32) {
-        widgets::title(c, x + 4.0, 40.0, "Menu", 27.0);
-        widgets::section(c, x + 4.0, 95.0, "Power");
-        widgets::section(c, x + 4.0, 254.0, "Settings");
-        for (i, row) in ROWS.iter().enumerate() {
-            let y = 111.0 + i as f32 * 43.0 + if i < 3 { 0.0 } else { 30.0 };
-            let focused = self.open && self.asking.is_none() && i == self.index;
-            let t = c.anim(("menu-row", i), if focused { 1.0 } else { 0.0 });
-            self.draw_row(c, c.r(x, y, WIDTH - 48.0, 39.0), *row, t);
-        }
-        let (text, color) = match &self.error {
-            Some(error) => (error.clone(), theme::rgb(theme::DANGER)),
-            None => (format!("BeaverTV {VERSION}"), theme::text2()),
+    fn face(&self, row: Row) -> Face<'_> {
+        let plain = |icon, title| Face {
+            icon,
+            title,
+            value: "".into(),
+            kind: None,
+            on: false,
         };
-        let line = |y, text: &str, size, color| {
-            let text = c.fit(text, WIDTH - 56.0, size, Weight::Medium);
-            c.text(
-                x + 4.0,
-                y,
-                Align2::LEFT_CENTER,
-                &text,
-                size,
-                color,
-                Weight::Medium,
-            );
+        let toggle = |icon, title, on| Face {
+            value: if on { "On" } else { "Off" }.into(),
+            kind: Some(RowKind::Toggle(Some(on))),
+            on,
+            ..plain(icon, title)
         };
-        line(635.0, &text, 15.0, color);
-        line(
-            657.0,
-            r"Log: %LOCALAPPDATA%\BeaverTV\logs",
-            13.0,
-            theme::text3(),
-        );
-        line(676.0, "Back closes the menu", 13.0, theme::text3());
-    }
-
-    fn draw_row(&self, c: &Canvas, rect: egui::Rect, row: Row, t: f32) {
-        let update = self.update_text();
-        let (title, subtitle, value, kind, icon) = match row {
-            Row::Exit => ("Exit BeaverTV", "", "", None, "close"),
-            Row::Sleep => ("Sleep", "", "", None, "moon"),
-            Row::ShutDown => ("Shut down", "", "", None, "power"),
-            Row::Autostart => {
-                let on = RowKind::Toggle(Some(self.autostart));
-                ("Start with Windows", "", "", Some(on), "tv")
-            }
+        let choice = |icon, title, value: &'static str| Face {
+            value: value.into(),
+            kind: Some(RowKind::Choice),
+            on: value != "Off",
+            ..plain(icon, title)
+        };
+        match row {
+            Row::Exit => plain("close", "Exit"),
+            Row::Sleep => plain("moon", "Sleep"),
+            Row::ShutDown => plain("power", "Shut down"),
+            Row::Autostart => toggle("power", "Start with Windows", self.autostart),
             Row::OpenAt => {
                 let name = self.open_at.map_or("Home", |i| self.apps[i]);
-                ("Open at start", "", name, Some(RowKind::Choice), "home")
+                choice("home", "Open at start", name)
             }
             Row::Dim => {
                 let value = match self.dim {
@@ -526,7 +520,7 @@ impl Menu {
                     5 => "5 min",
                     _ => "15 min",
                 };
-                ("Dim when idle", "", value, Some(RowKind::Choice), "moon")
+                choice("moon", "Dim when idle", value)
             }
             Row::Upscaling => {
                 let value = match self.upscaling {
@@ -534,35 +528,25 @@ impl Menu {
                     Mode::Fast => "Fast",
                     Mode::Best => "Best",
                 };
-                ("Upscaling", "", value, Some(RowKind::Choice), "spark")
+                choice("spark", "Upscaling", value)
             }
-            Row::MatchRate => {
-                let on = RowKind::Toggle(Some(self.match_rate));
-                ("Match frame rate", "", "", Some(on), "sync")
-            }
-            Row::Passthrough => {
-                let on = RowKind::Toggle(Some(self.passthrough));
-                ("Audio passthrough", "", "", Some(on), "speaker")
-            }
-            Row::Remote => {
-                let value = self.remote.as_str();
-                ("Phone remote", "", value, Some(RowKind::Action), "phone")
-            }
-            Row::Update => (update.0.as_str(), update.1.as_str(), "", None, "download"),
-        };
-        let notice = row == Row::Update && self.has_update();
-        let row = ListRow {
-            title,
-            subtitle,
-            value,
-            kind,
-            icon: Some(icon),
-            disabled: false,
-        };
-        widgets::list_row(c, rect, &row, t);
-        if notice {
-            let (right, middle) = c.to_design(rect.right_center());
-            widgets::notice_dot(c, right - 26.0, middle);
+            Row::MatchRate => toggle("sync", "Match frame rate", self.match_rate),
+            Row::Passthrough => toggle("speaker", "Audio passthrough", self.passthrough),
+            Row::Remote => Face {
+                value: self.remote.as_str().into(),
+                kind: Some(RowKind::Action),
+                on: self.remote.starts_with("On"),
+                ..plain("phone", "Phone remote")
+            },
+            Row::Update => plain("download", "Check for updates"),
+            Row::Settings => Face {
+                value: if self.has_update() {
+                    self.update_text().0.into()
+                } else {
+                    "".into()
+                },
+                ..plain("gear", "All settings")
+            },
         }
     }
 
@@ -651,11 +635,16 @@ fn parse_dim(text: &str) -> u32 {
 mod tests {
     use super::*;
     use Action::*;
+    use quick::SPOTS;
+    use settings::GROUPS;
 
     fn menu() -> Menu {
         Menu {
-            open: true,
-            index: 0,
+            place: Place::Quick,
+            before: Place::Quick,
+            spot: 0,
+            group: 0,
+            row: None,
             asking: None,
             autostart: false,
             apps: vec!["YouTube", "Jellyfin"],
@@ -672,8 +661,21 @@ mod tests {
         }
     }
 
-    fn place(row: Row) -> usize {
-        ROWS.iter().position(|r| *r == row).unwrap()
+    /// The settings page with `row` selected.
+    fn on(row: Row) -> Menu {
+        let mut m = menu();
+        m.place = Place::Settings;
+        let has = |g: &settings::Group| g.rows.contains(&row);
+        m.group = GROUPS.iter().position(has).unwrap();
+        m.row = GROUPS[m.group].rows.iter().position(|r| *r == row);
+        m
+    }
+
+    /// The tiles with `row` selected.
+    fn tile(row: Row) -> Menu {
+        let mut m = menu();
+        m.spot = SPOTS.iter().position(|r| *r == row).unwrap();
+        m
     }
 
     fn press(menu: &mut Menu, actions: &[Action]) -> Option<Task> {
@@ -681,22 +683,10 @@ mod tests {
     }
 
     #[test]
-    fn moves_one_row_per_step_and_stops_at_the_ends() {
-        let mut m = menu();
-        press(&mut m, &[Up]);
-        assert_eq!(m.index, 0);
-        press(&mut m, &[Down, Down]);
-        assert_eq!(m.index, 2);
-        press(&mut m, &[Down; ROWS.len()]);
-        assert_eq!(ROWS[m.index], Row::Update);
-    }
-
-    #[test]
-    fn an_accidental_ok_ends_nothing_and_back_only_closes_the_menu() {
+    fn the_first_tile_ends_nothing_and_back_only_closes_the_menu() {
         let mut m = menu();
         m.show();
-        assert_eq!(ROWS[m.index], Row::Autostart);
-        assert_eq!(press(&mut m, &[Up, Ok]), Some(Task::Exit));
+        assert_eq!(SPOTS[m.spot], Row::Upscaling);
         for action in [Back, Home, Options] {
             let mut m = menu();
             assert_eq!(press(&mut m, &[action]), None);
@@ -706,17 +696,116 @@ mod tests {
 
     #[test]
     fn shutting_down_needs_a_second_deliberate_step() {
-        let mut m = menu();
-        assert_eq!(press(&mut m, &[Down, Ok, Ok]), None);
+        let mut m = tile(Row::ShutDown);
+        assert_eq!(press(&mut m, &[Ok, Ok]), None);
         assert_eq!(press(&mut m, &[Ok, Right, Back]), None);
         assert!(m.is_open());
         assert_eq!(press(&mut m, &[Ok, Right, Ok]), Some(Task::ShutDown));
+        assert_eq!(tile(Row::Sleep).press(Ok), Some(Task::Sleep));
+        assert_eq!(tile(Row::Exit).press(Ok), Some(Task::Exit));
+    }
+
+    #[test]
+    fn ok_on_a_tile_takes_the_next_value_and_arrows_only_move() {
+        let mut m = tile(Row::Upscaling);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(m.press(Ok), Some(Task::Save));
+            seen.push(m.upscaling);
+        }
+        assert_eq!(seen, [Mode::Fast, Mode::Best, Mode::Off]);
+        assert_eq!(press(&mut m, &[Right]), None);
+        assert_eq!((SPOTS[m.spot], m.upscaling), (Row::MatchRate, Mode::Off));
+        let mut m = tile(Row::Dim);
+        assert_eq!(m.press(Ok), Some(Task::Save));
+        assert_eq!(m.dim, 15);
+    }
+
+    #[test]
+    fn back_leads_from_the_settings_to_their_tile_and_home_closes_all() {
+        let mut m = tile(Row::Settings);
+        press(&mut m, &[Ok]);
+        assert!(m.on_settings() && m.is_open());
+        assert_eq!((m.group, m.row), (0, None));
+        press(&mut m, &[Down, Ok, Down]);
+        assert_eq!((m.group, m.row), (1, Some(1)));
+        press(&mut m, &[Back]);
+        assert_eq!((m.group, m.row), (1, None));
+        press(&mut m, &[Back]);
+        assert!(m.is_open() && !m.on_settings());
+        assert_eq!(SPOTS[m.spot], Row::Settings);
+        press(&mut m, &[Ok, Right, Home]);
+        assert!(!m.is_open());
+    }
+
+    #[test]
+    fn the_settings_stop_at_the_ends_and_left_leads_to_the_groups() {
+        let mut m = on(Row::MatchRate);
+        press(&mut m, &[Down, Down, Down]);
+        assert_eq!(m.row, Some(2));
+        press(&mut m, &[Up, Up, Up]);
+        assert_eq!(m.row, Some(0));
+        // Here Left is the value before.
+        assert_eq!(m.press(Left), Some(Task::Save));
+        assert_eq!((m.row, m.upscaling), (Some(0), Mode::Best));
+        press(&mut m, &[Down, Left]);
+        assert_eq!((m.group, m.row, m.match_rate), (0, None, false));
+        press(&mut m, &[Up]);
+        assert_eq!(m.group, 0);
+        press(&mut m, &[Down; GROUPS.len() + 1]);
+        assert_eq!(m.group, UPDATES);
+    }
+
+    #[test]
+    fn the_phone_remote_leads_back_to_where_it_was_opened() {
+        for (mut m, settings) in [(tile(Row::Remote), false), (on(Row::Remote), true)] {
+            assert_eq!(m.press(Ok), None);
+            assert!(m.wants_remote());
+            m.close();
+            // The shell closes everything once more when a section opens.
+            m.close();
+            m.show_again();
+            assert!(m.is_open());
+            assert_eq!(m.on_settings(), settings);
+        }
+    }
+
+    #[test]
+    fn a_new_version_shows_on_the_tile_and_leads_to_the_updates() {
+        let mut m = tile(Row::Settings);
+        assert_eq!(m.face(Row::Settings).value, "");
+        m.updates = Updates::Found(Update::sample("9.0.0"));
+        assert_eq!(m.face(Row::Settings).value, "Update to 9.0.0");
+        assert_eq!(m.press(Ok), None);
+        assert_eq!((m.group, m.row), (UPDATES, None));
+        assert_eq!(press(&mut m, &[Ok, Ok]), Some(Task::Update));
+    }
+
+    #[test]
+    fn a_download_is_installed_only_while_the_menu_or_the_settings_are_open() {
+        for (place, opens) in [
+            (Place::Closed, false),
+            (Place::Quick, true),
+            (Place::Settings, true),
+        ] {
+            let mut m = menu();
+            m.place = place;
+            let new = Update::sample("9.0.0");
+            m.updates = Updates::Loading(new.clone(), 100);
+            let file = PathBuf::from("no-such-setup.exe");
+            m.jobs
+                .sender()
+                .0
+                .send(Message::Loaded(new, Result::Ok(file)))
+                .unwrap();
+            m.update(&egui::Context::default());
+            assert_eq!(matches!(m.updates, Updates::Opening(_)), opens, "{place:?}");
+        }
     }
 
     #[test]
     fn open_at_goes_around_and_is_read_back() {
-        let mut m = menu();
-        m.index = place(Row::OpenAt);
+        let mut m = on(Row::OpenAt);
         let mut seen = Vec::new();
         for action in [Right, Ok, Right, Left] {
             assert_eq!(m.press(action), Some(Task::Save));
@@ -730,8 +819,7 @@ mod tests {
 
     #[test]
     fn dimming_goes_around_and_is_read_back() {
-        let mut m = menu();
-        m.index = place(Row::Dim);
+        let mut m = on(Row::Dim);
         let mut seen = Vec::new();
         for action in [Right, Ok, Left] {
             assert_eq!(m.press(action), Some(Task::Save));
@@ -745,8 +833,7 @@ mod tests {
 
     #[test]
     fn upscaling_goes_from_off_to_best_and_around() {
-        let mut m = menu();
-        m.index = place(Row::Upscaling);
+        let mut m = on(Row::Upscaling);
         let mut seen = Vec::new();
         for action in [Right, Ok, Right, Left] {
             assert_eq!(m.press(action), Some(Task::Save));
@@ -757,8 +844,7 @@ mod tests {
 
     #[test]
     fn matching_the_frame_rate_is_off_until_it_is_turned_on() {
-        let mut m = menu();
-        m.index = place(Row::MatchRate);
+        let mut m = on(Row::MatchRate);
         for on in [true, false] {
             assert_eq!(m.press(Ok), Some(Task::Save));
             assert_eq!(m.match_rate, on);
@@ -767,8 +853,7 @@ mod tests {
 
     #[test]
     fn the_passthrough_is_off_until_it_is_turned_on() {
-        let mut m = menu();
-        m.index = place(Row::Passthrough);
+        let mut m = on(Row::Passthrough);
         for on in [true, false] {
             assert_eq!(m.press(Ok), Some(Task::Save));
             assert_eq!(m.passthrough, on);
@@ -814,14 +899,16 @@ mod tests {
         m.update(&egui::Context::default());
         assert_eq!(m.updates, Updates::Found(new));
         assert_eq!(m.error.as_deref(), Some("The download failed"));
-        m.index = place(Row::Update);
+        m = Menu {
+            updates: m.updates,
+            ..on(Row::Update)
+        };
         assert_eq!(m.press(Ok), Some(Task::Update));
     }
 
     #[test]
     fn an_update_that_runs_is_not_started_twice() {
-        let mut m = menu();
-        m.index = place(Row::Update);
+        let mut m = on(Row::Update);
         m.updates = Updates::Looking;
         assert_eq!(m.press(Ok), None);
         m.updates = Updates::Failed("no");

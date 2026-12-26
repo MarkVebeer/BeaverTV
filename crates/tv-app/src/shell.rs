@@ -75,6 +75,11 @@ impl Shell {
         !self.open && self.remote.is_open()
     }
 
+    /// The settings are there instead of the home screen.
+    pub fn on_settings(&self) -> bool {
+        !self.open && self.menu.on_settings()
+    }
+
     pub fn on_menu(&self) -> bool {
         self.on_menu
     }
@@ -299,6 +304,20 @@ mod tests {
         // In a section the button belongs to the section.
         run(&mut s, &[Ok, Options]);
         assert!(!s.menu().is_open());
+    }
+
+    #[test]
+    fn the_phone_remote_opens_from_the_settings_and_leads_back_to_them() {
+        let mut s = shell();
+        // All settings, then the third group and its only row.
+        run(&mut s, &[Options, Down, Down, Right, Ok]);
+        assert!(s.on_settings());
+        run(&mut s, &[Down, Down, Ok, Ok]);
+        assert!(s.on_remote() && !s.on_settings());
+        run(&mut s, &[Back]);
+        assert!(s.on_settings() && !s.on_remote());
+        run(&mut s, &[Ok, Home]);
+        assert!(!s.on_settings() && !s.on_remote() && !s.menu().is_open());
     }
 
     #[test]

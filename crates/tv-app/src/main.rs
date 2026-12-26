@@ -193,13 +193,16 @@ impl Window {
         // own pictures behind their content.
         c.background_at(Some(tint), !open && !self.hidden, now);
         let phones = self.shell.on_remote();
-        let place = (open, phones, self.shell.focus() * usize::from(open));
+        let settings = self.shell.on_settings();
+        let focus = self.shell.focus() * usize::from(open);
+        let place = (open, phones, settings, focus);
         let enter = c.entrance("place", place, motion::PAGE);
         let content = c.translated(0.0, 14.0 * (1.0 - enter)).opacity(enter);
         match self.shell.open_section() {
             Some(section) => section.draw(&content, now),
             None if self.hidden => {}
             None if phones => remote::view::draw(&content, self.shell.remote(), now),
+            None if settings => self.shell.menu().draw_settings(&content),
             None => home::draw(&content, &self.shell),
         }
         // Over the whole page, also while it glides away.
