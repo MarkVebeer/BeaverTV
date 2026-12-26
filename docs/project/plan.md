@@ -28,16 +28,11 @@ They hold on every screen, also on new ones.
 
 ## Where it stands
 
-Version 1.3.2 is out (2026-12-25). `main` is 1.4.0, which is not released. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
+Version 1.4.0 is out (2026-12-26), and `main` has nothing for users that is not in it. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
 
-## Waiting for the owner's yes
+## Open after 1.4.0
 
-### The release of 1.4.0
-
-**Sharp**, a fourth choice of Upscaling, is in `main` (2026-12-26), with the version, the changelog and the README. The strength was chosen by measuring ([player.md](player.md#upscaling)), because the owner left that to Claude. It has not run on a real graphics card yet. Before the release, on the owner's PC:
-
-- `cargo test -p tv-app upscaling -- --ignored`, which also goes through Sharp.
-- Sharp with a 1080p film and with a YouTube video: whether the strength is right on the TV, and whether the card keeps up (the log says so).
+**Sharp** went out with the owner's yes before it ran on a real graphics card. On the owner's PC, `cargo test -p tv-app upscaling -- --ignored` goes through it. Its strength was chosen by measuring ([player.md](player.md#upscaling)), not on the TV. If it is too strong or too weak there, change `STOPS` in `RCAS.glsl`.
 
 ## Only the owner can do
 
