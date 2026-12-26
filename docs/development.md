@@ -41,6 +41,8 @@ flowchart TD
 | [`assets`](../assets) | Control bars and shaders for mpv |
 | [`docs/remote`](remote) | The page of the phone remote. The app has it inside and gives it to phones; GitHub Pages serves the same files for Android |
 | [`installer`](../installer) | The installer and what goes into it |
+| [`tools`](../tools) | Scripts for pictures and icons, and for running the app with made-up films |
+| [`docs/project`](project) | The memory of the project: plan, decisions and what was learned, by subject |
 
 - YouTube and Jellyfin each have their own mpv process. It waits between videos, so the next one doesn't have to start a program.
 - mpv and Moonlight are separate programs. Their code is not in this repository.
