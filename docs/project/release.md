@@ -17,6 +17,10 @@ The steps and the workflow are in [development.md](../development.md#releases). 
 4. After the yes: `gh workflow run release.yml --repo MarkVebeer/BeaverTV --ref main -f publish=true`. It takes 6 to 10 minutes.
 5. Check that the release has the installer, the source of mpv and the text.
 
+**To publish exactly the file that was tested** (done for 1.5.0): the publishing run builds again, so its file is another one. Take the installer of step 3 instead, try it, and put it with the source of mpv into `gh release create vX --draft --target COMMIT --notes-file …` (the text comes from `installer/notes.py`). Compare the `digest` of the files, then `gh release edit vX --draft=false --latest`. The new tag starts **Release** once more. That run stops at "is out already", which is right.
+
+**Way back:** set the release before it as *Latest* and the bad one as a pre-release (`gh release edit`). The app then offers the bad one to nobody. Whoever has it opens the older installer over it: settings stay, tried with 1.4.1 over 1.5.0. The app itself never goes back, so a repair needs a higher number.
+
 ## Decisions
 
 - Installed for one user, without administrator rights, in `%LOCALAPPDATA%\Programs\BeaverTV`. Uninstalling keeps the sign-ins and removes pictures and tools.

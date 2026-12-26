@@ -28,7 +28,7 @@ They hold on every screen, also on new ones.
 
 ## Where it stands
 
-Version 1.4.1 is out (2026-12-26), and 1.5.0 with the new menu and the settings page is on `main`. It waits for the owner's yes. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
+Version 1.5.0 with the new menu and the settings page is out (2026-12-26). The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
 
 ## Only the owner can do
 

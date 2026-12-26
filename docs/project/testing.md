@@ -40,4 +40,6 @@ The tests and their commands are in [development.md](../development.md#tests). T
 ### GitHub Actions
 
 - Its PCs have no graphics card, so the app starts itself again with another renderer there. That is not an error (2026-12-24).
+- Without a graphics card the picture comes seconds after the keys, and after Exit the app first draws what waits: 4 to 32 s, in 1.4.1 as well as in 1.5.0. A script has to wait for the end of the process (2026-12-26).
+- YouTube's videos do not play there: it asks for a sign-in, or the video is not for that country (2026-12-26).
 - The tests with mpv all start at once, so the first video may take longer than 2 s. A test with a shorter limit fails there for no good reason (2026-12-23).
