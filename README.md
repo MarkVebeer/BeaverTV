@@ -117,6 +117,8 @@ While a video plays, OK shows the controls and a second OK pauses. Left and Righ
 ### The menu
 
 <img src="docs/menu.jpg" alt="The menu on the right side of the home screen: tiles for the settings, and Sleep, Shut down and Exit below them" width="520">
+<br><br>
+<img src="docs/settings.jpg" alt="The page Settings: four groups on the left, and the settings of the selected one on the right" width="620">
 
 The menu has tiles for what is changed often: OK takes the next value. Sleep, Shut down and Exit are below them. A yellow dot beside **Menu** and on **All settings** says that there is a new version.
 
