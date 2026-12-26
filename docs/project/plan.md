@@ -32,20 +32,6 @@ Version 1.3.2 is out (2026-12-25), and `main` has nothing that is not in it. The
 
 ## Waiting for the owner's yes
 
-### Speed
-
-The aim is an app that feels faster, not one that uses less memory or processor. Nothing may be cut or made simpler for it. The list comes from reading the code on 2026-12-26. The gains are guesses, only the two YouTube times are measured. The first four are the ones to begin with, and none is started.
-
-1. **YouTube videos start faster.** Now 2.7 s, or 0.7 s when the selection rested on the video before. yt-dlp is the slow part. The app could ask YouTube for the links itself and keep yt-dlp for when that fails: about 1 to 1.5 s. It could also fetch the links of the videos next to the selection. Risk: when YouTube changes something, it falls back to today's speed.
-2. **Jellyfin videos start faster.** Two requests run one after the other, and the player's window opens only after the video has loaded. Both could happen earlier: about 0.2 to 0.5 s.
-3. **Pictures ahead.** Only pictures on the screen are loaded. With the next rows loaded too, scrolling would show no empty cards.
-4. **Jellyfin pages ahead.** Films, seasons and libraries load when they open. Loaded before, most would be there at once.
-5. Smoother scrolling: unpacking small pictures and cutting long titles hold up the drawing now.
-6. The app itself: the home screen first, everything else after it. Some tenths of a second.
-7. Start with Windows: Windows may delay programs that start this way. A scheduled task may be earlier. This has to be tried.
-
-Buttons already react at once, so there is nothing to gain there.
-
 ### Sharper Upscaling
 
 **Best** is hard to tell from **Off** in many scenes. Sharpening after it would be easy to see, but it also lifts noise and moves the picture away from the original ([measured](player.md#upscaling)). The owner was asked and has not chosen. Build it only on request.
