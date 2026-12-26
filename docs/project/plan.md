@@ -34,7 +34,14 @@ Version 1.3.2 is out (2026-12-25), and `main` has nothing that is not in it. The
 
 ### Sharper Upscaling
 
-**Best** is hard to tell from **Off** in many scenes. Sharpening after it would be easy to see, but it also lifts noise and moves the picture away from the original ([measured](player.md#upscaling)). The owner was asked and has not chosen. Build it only on request.
+Asked for as a plan on 2026-12-26, not approved yet. **Best** is hard to tell from **Off** in many scenes. The aim is a choice that is easy to see from the sofa.
+
+- **A fourth choice, "Sharp"**, after Best: ArtCNN as now, then AMD RCAS on the finished picture. Off, Fast and Best stay as they are, and Off stays the default. No second setting for the strength.
+- **One strength, picked by the owner** from pictures of the same scenes in three strengths beside Best. It is not the strongest one: that lifts noise and is 1.2 dB further from the original ([measured](player.md#upscaling)). The part of RCAS that spares noise is on.
+- **Only where Upscaling runs today:** not for HDR, not for a video about as large as the screen, not in Moonlight. The sharpening is loaded only once the size is known, so that it never touches other videos.
+- **A card that is too slow** goes from Sharp to Fast without sharpening, then to Off. Without Vulkan it is Fast, too.
+
+Steps, one commit each: the pictures and the yes to a strength, the shader with its license, the level in `upscaling.rs` with tests, the choice in the menu and in the player, README and changelog. To be tried on a real graphics card: that it runs (`vo-passes`), its load, and film grain and strongly compressed video.
 
 ## Only the owner can do
 
