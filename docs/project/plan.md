@@ -28,7 +28,7 @@ They hold on every screen, also on new ones.
 
 ## Where it stands
 
-Version 1.4.0 is out (2026-12-26). Version 1.4.1 takes **Sharp** out of Upscaling again. It is ready and waits for the owner's yes. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
+Version 1.4.1 is out (2026-12-26), and `main` has nothing for users that is not in it. The first stable version was 1.0.0. What each version brought is in the [changelog](../../CHANGELOG.md).
 
 ## Only the owner can do
 
