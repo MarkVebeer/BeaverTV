@@ -2,6 +2,12 @@
 
 Every release has a section here, with **New**, **Changed** and **Fixed** as needed. The text goes into the release on GitHub, and there is no release without it.
 
+## 1.4.0
+
+### New
+
+- **Upscaling has a fourth choice, Sharp**, in the menu and under **Quality** in the player. It enlarges the video like Best and then sharpens the finished picture with RCAS from AMD FSR 1, so the difference is easier to see from the sofa. Film grain and the marks of strong compression get clearer, too. Best stays closer to the original. Off, Fast and Best work as before.
+
 ## 1.3.2
 
 ### Changed
